@@ -1,0 +1,66 @@
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+Text = Annotated[str, Field(min_length=1, max_length=16_384, pattern=r"\S")]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+class Limits(Model):
+    max_steps: int = Field(default=4, ge=1, le=32)
+    max_tool_calls: int = Field(default=2, ge=0, le=16)
+    max_total_tokens: int = Field(default=32_768, ge=1, le=1_000_000)
+    max_output_tokens: int = Field(default=2_048, ge=1, le=16_384)
+    max_context_bytes: int = Field(default=65_536, ge=1, le=1_000_000)
+    max_tool_output_bytes: int = Field(default=4_096, ge=1, le=65_536)
+    timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
+    # Phase 1 is deliberately free-only. Paid adapters need reservation accounting first.
+    max_cost_usd: Literal[0] = 0
+
+
+class AgentConfig(Model):
+    version: Literal[1] = 1
+    id: Identifier
+    name: Annotated[str, Field(min_length=1, max_length=80, pattern=r"\S")]
+    purpose: Text
+    personality: Text
+    instructions: Text
+    provider: Identifier
+    model: Identifier
+    allowed_tools: tuple[Identifier, ...] = ()
+    limits: Limits = Field(default_factory=Limits)
+
+
+class ToolCall(Model):
+    id: Annotated[str, Field(min_length=1, max_length=128)]
+    name: Identifier
+    arguments: dict[str, object]
+
+
+class Message(Model):
+    role: Literal["user", "assistant", "tool"]
+    content: str
+    tool_calls: tuple[ToolCall, ...] = ()
+    tool_call_id: str | None = None
+
+
+class Usage(Model):
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    cost_usd: Literal[0] = 0
+
+
+class ProviderResponse(Model):
+    request_id: Annotated[str, Field(min_length=1, max_length=128)]
+    content: Annotated[str, Field(max_length=65_536)] = ""
+    tool_calls: Annotated[tuple[ToolCall, ...], Field(max_length=16)] = ()
+    finish_reason: Literal["stop", "tool_calls", "length"]
+    usage: Usage
+
+
+class SendMessage(Model):
+    content: Text
