@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+ModelName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")]
 Text = Annotated[str, Field(min_length=1, max_length=16_384, pattern=r"\S")]
 
 
@@ -18,7 +19,7 @@ class Limits(Model):
     max_context_bytes: int = Field(default=65_536, ge=1, le=1_000_000)
     max_tool_output_bytes: int = Field(default=4_096, ge=1, le=65_536)
     timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
-    # Phase 1 is deliberately free-only. Paid adapters need reservation accounting first.
+    # Paid adapters need reservation accounting and operator authorization first.
     max_cost_usd: Literal[0] = 0
 
 
@@ -30,9 +31,17 @@ class AgentConfig(Model):
     personality: Text
     instructions: Text
     provider: Identifier
-    model: Identifier
+    model: ModelName
     allowed_tools: tuple[Identifier, ...] = ()
+    skills: tuple[Identifier, ...] = ()
     limits: Limits = Field(default_factory=Limits)
+
+
+class Skill(Model):
+    """Host-approved instructions; project development skills are not runtime skills."""
+
+    description: Text
+    instructions: Text
 
 
 class ToolCall(Model):
@@ -44,6 +53,7 @@ class ToolCall(Model):
 class Message(Model):
     role: Literal["user", "assistant", "tool"]
     content: str
+    thinking: Annotated[str, Field(max_length=65_536)] | None = None
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
 
@@ -57,6 +67,7 @@ class Usage(Model):
 class ProviderResponse(Model):
     request_id: Annotated[str, Field(min_length=1, max_length=128)]
     content: Annotated[str, Field(max_length=65_536)] = ""
+    thinking: Annotated[str, Field(max_length=65_536)] | None = None
     tool_calls: Annotated[tuple[ToolCall, ...], Field(max_length=16)] = ()
     finish_reason: Literal["stop", "tool_calls", "length"]
     usage: Usage

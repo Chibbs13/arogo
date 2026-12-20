@@ -2,17 +2,24 @@ import asyncio
 from dataclasses import replace
 
 from .errors import ArogoError
-from .models import AgentConfig, Message, ProviderResponse, SendMessage
+from .models import AgentConfig, Message, ProviderResponse, SendMessage, Skill
 from .providers import Provider, Request
 from .store import Store
 from .tools import ToolRegistry
 
 
 class Engine:
-    def __init__(self, store: Store, providers: dict[str, Provider], tools: ToolRegistry):
+    def __init__(
+        self,
+        store: Store,
+        providers: dict[str, Provider],
+        tools: ToolRegistry,
+        skills: dict[str, Skill] | None = None,
+    ):
         self.store = store
         self.providers = providers
         self.tools = tools
+        self.skills = dict(skills or {})
 
     async def send(self, agent_id: str, content: str) -> dict:
         content = SendMessage(content=content).content
@@ -47,7 +54,8 @@ class Engine:
         self.store.finish(run_id, "succeeded")
         return {"run_id": run_id, "response": text, "run": self.store.run(run_id)}
 
-    async def _loop(self, agent: AgentConfig, run_id: str) -> str:
+    def validate_agent(self, agent: AgentConfig) -> tuple[Provider, tuple[dict, ...]]:
+        """Shared capability validation for execution and profile proposals."""
         provider = self.providers.get(agent.provider)
         if provider is None:
             raise ArogoError(
@@ -61,14 +69,22 @@ class Engine:
                 "unsupported_model", "Model is not declared by the configured provider."
             )
         if capabilities.cost != "free":
-            raise ArogoError(
-                "spending_disabled", "Paid or unknown-cost providers are disabled in Phase 1."
-            )
+            raise ArogoError("spending_disabled", "Paid or unknown-cost providers are disabled.")
         schemas = self.tools.schemas(agent)
         if schemas and not capabilities.supports_tools:
             raise ArogoError(
                 "unsupported_tools", "Configured provider does not support assigned tools."
             )
+        if any(skill not in self.skills for skill in agent.skills):
+            raise ArogoError("skill_unavailable", "Assign only host-approved runtime skills.")
+        return provider, schemas
+
+    async def _loop(self, agent: AgentConfig, run_id: str) -> str:
+        provider, schemas = self.validate_agent(agent)
+        capabilities = provider.capabilities
+        instructions = f"{agent.name}\n{agent.purpose}\n{agent.personality}\n{agent.instructions}"
+        for skill in agent.skills:
+            instructions += f"\nApproved skill {skill}:\n{self.skills[skill].instructions}"
 
         used_tokens = 0
         tool_calls = 0
@@ -77,7 +93,7 @@ class Engine:
         for _ in range(limits.max_steps):
             request = Request(
                 model=agent.model,
-                instructions=f"{agent.name}\n{agent.purpose}\n{agent.personality}\n{agent.instructions}",
+                instructions=instructions,
                 messages=self.store.context(agent.id, run_id, limits.max_context_bytes),
                 tools=schemas,
                 max_output_tokens=limits.max_output_tokens,
@@ -127,6 +143,7 @@ class Engine:
                 )
             if (
                 len(response.content.encode())
+                + len((response.thinking or "").encode())
                 + sum(len(c.model_dump_json().encode()) for c in response.tool_calls)
                 > limits.max_context_bytes
             ):
@@ -139,7 +156,9 @@ class Engine:
                         "provider_protocol", "Provider returned an invalid final response.", 502
                     )
                 self.store.append(
-                    agent.id, run_id, Message(role="assistant", content=response.content)
+                    agent.id,
+                    run_id,
+                    Message(role="assistant", content=response.content, thinking=response.thinking),
                 )
                 return response.content
             if not response.tool_calls:
@@ -168,7 +187,12 @@ class Engine:
             self.store.append(
                 agent.id,
                 run_id,
-                Message(role="assistant", content=response.content, tool_calls=response.tool_calls),
+                Message(
+                    role="assistant",
+                    content=response.content,
+                    tool_calls=response.tool_calls,
+                    thinking=response.thinking,
+                ),
             )
             for call, tool, args in validated:
                 # No await between authorization and execution; operator grants are immutable.

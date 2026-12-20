@@ -14,8 +14,11 @@ from urllib.request import Request, urlopen
 
 
 @contextmanager
-def server(db_path: Path, port: int):
-    env = {**os.environ, "AROGO_DB_PATH": str(db_path)}
+def server(db_path: Path, port: int, model: str | None = None):
+    env = {key: value for key, value in os.environ.items() if key != "AROGO_OLLAMA_MODEL"}
+    env["AROGO_DB_PATH"] = str(db_path)
+    if model is not None:
+        env["AROGO_OLLAMA_MODEL"] = model
     process = subprocess.Popen(
         [
             sys.executable,

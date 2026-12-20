@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -31,9 +32,9 @@ class Tool:
     output_model: type[Model]
     handler: Callable[[Any], Awaitable[Model]]
     timeout_seconds: float = 1.0
-    risk: Literal["read"] = "read"
+    risk: Literal["read", "local_write"] = "read"
     idempotent: Literal[True] = True
-    # All Phase 1 tools are trusted, bounded, in-process, read-only and idempotent.
+    # Trusted, bounded host code. Only read tools may be assigned to specialists.
 
 
 class ToolRegistry:
@@ -73,8 +74,8 @@ class ToolRegistry:
     def validate(self, agent: AgentConfig, call: ToolCall) -> tuple[Tool, Model]:
         tool = self.authorized(agent, call.name)
         try:
-            args = tool.input_model.model_validate(call.arguments)
-        except ValidationError as exc:
+            args = tool.input_model.model_validate_json(json.dumps(call.arguments, allow_nan=False))
+        except (ValidationError, ValueError, TypeError) as exc:
             raise ArogoError(
                 "tool_arguments", "Invalid tool arguments; check the tool schema."
             ) from exc

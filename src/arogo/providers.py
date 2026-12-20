@@ -13,7 +13,8 @@ class Capabilities:
     models: tuple[str, ...]
     supports_tools: bool
     context_tokens: int
-    cost: str  # Only "free" is accepted in Phase 1; "unknown" is never free.
+    cost: str  # Only "free" is accepted; "unknown" is never free.
+    inference: bool = False
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,7 @@ class Provider(Protocol):
     capabilities: Capabilities
 
     def count_input_tokens(self, request: Request) -> int:
-        """Return a safe upper bound before execution, including schemas and instructions."""
+        """Conservative preflight token bound including schemas; actual usage is reconciled."""
         ...
 
     async def complete(self, request: Request) -> ProviderResponse:

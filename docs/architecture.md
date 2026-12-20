@@ -1,5 +1,8 @@
 # Phase 1 architecture
 
+This records the original foundation. Phase 2 additions are documented below;
+historical Phase 1 exclusions are not restrictions on the Phase 2 implementation.
+
 ## Decision: one Python engine with a thin FastAPI boundary
 
 Python 3.12+ provides asynchronous deadlines, SQLite and data modeling without an
@@ -106,3 +109,79 @@ queues, services, schedulers, vector stores or delegation infrastructure.
 
 The user approved Apache-2.0. The six supplied project skills are included as
 development guidance. No Dr. Eggbot/Pstack source code, scripts or assets were reused.
+
+## Phase 2: master, proposals and one local provider
+
+`Architect` owns proposal policy and its two registered tools; it does not execute
+conversations. Arogo and every specialist call the same `Engine.send()`. The master
+is seeded only after an operator explicitly enables a verified inference model.
+Pip remains the offline starting point. Persisted profiles stay authoritative on
+restart; an environment change cannot silently replace a master's model.
+
+`read_catalog` returns bounded profile summaries without conversations, plus the
+host's assignable tools, approved runtime skills and enabled model IDs. `create_agent`
+validates a full `AgentConfig` and persists an immutable pending proposal. It grants
+no authority. The human/operator API decision revalidates current capabilities and
+permissions, then inserts the agent and approves the proposal in one SQLite
+transaction. A unique proposed agent ID and the registry primary key prevent
+duplicate identities. Exact retries are idempotent; conflicting profiles are denied.
+Rejected proposals reserve their agent IDs in this deliberately small workflow.
+
+The schema-2 migration adds only proposals. Effective, approved profiles continue
+to live in `agents.config`, and no separate service or mutable profile cache is
+introduced. Pending proposal drafts are not executable configurations. Specialist
+creation cannot assign management tools or exceed the master's execution ceilings.
+All creations require approval, including agents with no tool grants; this makes
+the activation boundary visible and deterministic. This local, unauthenticated
+API treats its caller as the operator, as in Phase 1; it is not a multiuser approval
+system. Never expose it to a network.
+
+`AgentConfig.skills` references host-approved, typed instruction entries. Missing
+skills fail validation; assigned instructions enter only that agent's context.
+The catalog is empty by default. The repository's six development skills are not
+automatically imported or granted runtime capabilities. No skill authoring,
+discovery, filesystem loading or generated skill infrastructure is added.
+
+Ollama implements the existing provider protocol through HTTPX2, promoted from an
+existing development dependency to a runtime dependency. No vendor SDK is needed.
+The client disables proxy-environment inheritance and redirects; the adapter also
+rejects redirects on each request. Only credential-free HTTP loopback endpoints
+and installed local GGUF models are accepted. `/api/tags` and `/api/show` verify the
+explicit model, digest, completion/tool capability and context capacity. Verification
+is repeated before each model request; model replacement, cloud metadata and
+unknown capabilities stop visibly. A trusted local Ollama process and its model
+configuration remain part of the operator's trust boundary.
+
+The adapter maps system/history messages, tool schemas, function arguments and
+tool-result names to Ollama's native protocol. It uses non-streaming responses with
+a 1 MiB transport bound, explicit `num_predict`, a context cap of at most 32,768
+tokens, and cooperative deadlines/cancellation. Thinking is disabled only when
+the model explicitly advertises `false` as supported. For thinking-only models,
+bounded thinking data is retained in assistant history for tool-turn continuity;
+it is not returned as the visible answer. Thinking consumes the output budget.
+The master allows at most 8,192 output tokens per request; the initial 2,048-token
+cap was insufficient for the observed local model's reasoning before a tool call.
+Raw token usage is preserved; input preflight is a conservative byte estimate with
+template headroom, not an exact tokenizer. An actual overrun fails before tool
+execution and further inference. Arbitrary custom templates cannot be proven safe
+by this estimate alone. There is no claim of exact pre-request token prediction.
+API cost is exactly zero for local inference; electricity/hardware costs are outside
+API accounting. Paid and unknown-cost providers remain disabled and the profile's
+spending cap still accepts only zero.
+Ollama does not provide request IDs in this response format; the adapter's request
+IDs are local correlation identifiers rather than claimed provider-issued IDs.
+
+Official provider references checked for Phase 2:
+
+- [Authentication](https://docs.ollama.com/api/authentication): local API requires no key;
+  local endpoints can also proxy cloud models, so loopback alone is insufficient.
+- [Native chat](https://docs.ollama.com/api/chat): messages, tools, generation options,
+  finish reasons and actual prompt/output usage.
+- [Model details](https://docs.ollama.com/api-reference/show-model-details): capabilities,
+  model architecture and context metadata.
+- [Tool calling](https://docs.ollama.com/capabilities/tool-calling): function arguments
+  and tool-result name mapping.
+- [Thinking controls](https://docs.ollama.com/capabilities/thinking): discover supported
+  values rather than assuming `think=false` suppresses thinking on every model.
+- [Qwen3 4B](https://ollama.com/library/qwen3:4b): installed local model selected for
+  the explicitly authorized verification; not a hard-coded provider default.

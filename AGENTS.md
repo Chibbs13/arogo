@@ -11,8 +11,8 @@ Start with `skills/platform-build/SKILL.md`. Load companion skills only as neede
 - `build-chat-ui`: messaging interface and interaction design.
 - `verify-build`: tests, debugging, review and evidence for completion claims.
 
-Current scope is Phase 1: Python engine, SQLite, FastAPI and offline tests. Do not
-add later phases without a request. Keep provider logic behind the shared contract;
+Current scope is Phase 2: the shared engine, local inference, master proposals and
+approved agent creation. Do not begin Phase 3 without a request. Keep provider logic behind the shared contract;
 deny unknown capabilities and permissions. Never silently select a paid provider.
 
 Use `src/arogo` and `tests`. Run `.venv/bin/python -m pytest -q` (Windows:
@@ -22,3 +22,7 @@ in `docs/verification.md`. Review staged changes before committing; keep secrets
 runtime state and personal configuration out of Git. The approved license is
 Apache-2.0. Verify the authenticated personal GitHub destination with the user
 before publishing. This project has no Axiom dependency or repository relationship.
+
+Keep routine tests offline. Live smoke checks require an explicitly selected local
+model and isolated temporary data. A proposal is not an agent: activation requires
+an API decision from the user. Chat text and model output cannot grant permissions.

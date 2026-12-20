@@ -17,13 +17,17 @@ class Store:
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
-                sql = files("arogo").joinpath("migrations/001_initial.sql").read_text()
-                db.executescript("BEGIN IMMEDIATE;\n" + sql + "\nPRAGMA user_version=1;\nCOMMIT;")
-            elif version != 1:
+            migrations = ("001_initial.sql", "002_agent_proposals.sql")
+            if version > len(migrations):
                 raise ArogoError(
                     "schema_version", "Database version unsupported; use matching Arogo."
                 )
+            for target, name in enumerate(migrations, start=1):
+                if version < target:
+                    sql = files("arogo").joinpath(f"migrations/{name}").read_text()
+                    db.executescript(
+                        "BEGIN IMMEDIATE;\n" + sql + f"\nPRAGMA user_version={target};\nCOMMIT;"
+                    )
 
     @contextmanager
     def connect(self):
@@ -181,4 +185,80 @@ class Store:
                 """UPDATE runs SET status='failed', error_code='interrupted',
                    error_message='Application stopped during execution; inspect before retrying.',
                    finished_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status='running'"""
+            )
+
+    def propose(self, config: AgentConfig, created_by: str) -> dict:
+        encoded = config.model_dump_json()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute(
+                "SELECT * FROM agent_proposals WHERE agent_id=?", (config.id,)
+            ).fetchone()
+            if existing is not None:
+                if existing["config"] != encoded or existing["status"] == "rejected":
+                    raise ArogoError(
+                        "proposal_conflict", "Agent ID already has a different proposal.", 409
+                    )
+                return dict(existing)
+            if db.execute("SELECT 1 FROM agents WHERE id=?", (config.id,)).fetchone():
+                raise ArogoError("agent_exists", "Agent ID already exists; choose another ID.", 409)
+            proposal_id = str(uuid4())
+            db.execute(
+                "INSERT INTO agent_proposals(id, agent_id, config, created_by) VALUES (?, ?, ?, ?)",
+                (proposal_id, config.id, encoded, created_by),
+            )
+            return dict(
+                db.execute("SELECT * FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
+            )
+
+    def proposal(self, proposal_id: str) -> dict:
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
+        if row is None:
+            raise ArogoError("proposal_not_found", "Proposal does not exist; check its ID.", 404)
+        return dict(row)
+
+    def proposals(self) -> list[dict]:
+        with self.connect() as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    "SELECT * FROM agent_proposals ORDER BY rowid DESC LIMIT 100"
+                ).fetchall()
+            ]
+
+    def decide_proposal(self, proposal_id: str, approve: bool) -> dict:
+        """Exact immutable proposal and registry insert commit together, once."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
+            if row is None:
+                raise ArogoError(
+                    "proposal_not_found", "Proposal does not exist; check its ID.", 404
+                )
+            target = "approved" if approve else "rejected"
+            if row["status"] == target:
+                return dict(row)
+            if row["status"] != "pending":
+                raise ArogoError(
+                    "proposal_decided", "Proposal already has a different decision.", 409
+                )
+            if approve:
+                config = AgentConfig.model_validate_json(row["config"])
+                try:
+                    db.execute(
+                        "INSERT INTO agents(id, config) VALUES (?, ?)",
+                        (config.id, config.model_dump_json()),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ArogoError(
+                        "agent_exists", "Agent ID already exists; no profile changed.", 409
+                    ) from exc
+            db.execute(
+                """UPDATE agent_proposals SET status=?,
+                   decided_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id=?""",
+                (target, proposal_id),
+            )
+            return dict(
+                db.execute("SELECT * FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
             )
