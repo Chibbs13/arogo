@@ -124,6 +124,7 @@ def main():
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--speech-test", action="store_true")
+    parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
     app = create_app(
         args.db,
@@ -141,6 +142,20 @@ def main():
             store.append(
                 "arogo", run, Message(role="assistant", content=f"Earlier answer {number}")
             )
+            store.finish(run, "succeeded")
+    if args.full and not args.db.exists():
+        from importlib.resources import files
+
+        from arogo.store import Store
+
+        # Pip's history alone exceeds its 64 KiB context, so every new message fails.
+        store = Store(args.db)
+        store.seed(
+            AgentConfig.model_validate_json(files("arogo").joinpath("demo.json").read_text())
+        )
+        for number in range(5):
+            run = store.start("pip", f"Long note {number}: " + "x" * 15_000)
+            store.append("pip", run, Message(role="assistant", content=f"Noted {number}."))
             store.finish(run, "succeeded")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 

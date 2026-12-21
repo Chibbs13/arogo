@@ -162,7 +162,8 @@ class Engine:
                 request = replace(request, messages=messages)
             if len(request.context_bytes()) > limits.max_context_bytes:
                 raise ArogoError(
-                    "context_limit", "Request exceeds context limit; reduce history or profile."
+                    "context_limit",
+                    "Conversation is full; start a new conversation for this agent.",
                 )
             input_tokens = provider.count_input_tokens(request)
             if type(input_tokens) is not int or input_tokens < 0:

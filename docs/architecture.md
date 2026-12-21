@@ -522,3 +522,12 @@ A new local model becomes available after it is installed and either `POST
 /models/refresh` or a restart. A future provider (Phase 4C) would implement
 `model_capabilities` and `profiles` on the same contract and remain subject to the
 spending policy.
+
+## Phase 4B.1: conversation and runtime refinements
+
+### Full conversations have their own message
+
+`context_limit` is persistent rather than temporary: once an agent's history exceeds its
+byte limit, every later message fails the same way. The UI no longer groups it with
+execution limits ("try a shorter or simpler request"). It says the conversation is full
+and points to New conversation in the header. The backend messages say the same.

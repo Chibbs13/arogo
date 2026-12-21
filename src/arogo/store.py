@@ -142,7 +142,7 @@ class Store:
         if sum(len(m.model_dump_json().encode()) for m in messages) > byte_limit:
             raise ArogoError(
                 "context_limit",
-                "History exceeds context limit; start with a new agent identity.",
+                "Conversation history is full; start a new conversation for this agent.",
             )
         return tuple(messages)
 
