@@ -7,3 +7,5 @@ class ArogoError(Exception):
         self.message = message
         self.status = status
         self.run_id: str | None = None
+        # Adapters may preserve metered usage even when the response content is invalid.
+        self.metered = None

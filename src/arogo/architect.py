@@ -122,6 +122,15 @@ class Architect:
         }
 
     def validate(self, config: AgentConfig) -> None:
+        if (
+            config.limits.max_cost_usd != 0
+            or self.engine.provider(config).capabilities.cost != "free"
+        ):
+            raise ArogoError(
+                "spending_disabled",
+                "New agents must use a free provider with a $0 spending limit.",
+                403,
+            )
         if config.id == "arogo" or any(
             t not in self.specialist_tools() for t in config.allowed_tools
         ):
@@ -133,7 +142,8 @@ class Architect:
         ) != len(config.skills):
             raise ArogoError("duplicate_assignment", "Tools and skills must be unique.")
         ceiling = self.engine.store.agent("arogo").limits
-        for key, value in config.limits.model_dump().items():
+        for key in type(config.limits).model_fields:
+            value = getattr(config.limits, key)
             if value > getattr(ceiling, key):
                 raise ArogoError(
                     "limit_escalation", "Specialist limits cannot exceed Arogo's limits.", 403

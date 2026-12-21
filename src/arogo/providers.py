@@ -14,7 +14,7 @@ class Capabilities:
     models: tuple[str, ...]
     supports_tools: bool
     context_tokens: int
-    cost: str  # Only "free" is accepted; "unknown" is never free.
+    cost: str  # "paid" requires independent authorization and a reservation; unknown is denied.
     inference: bool = False
     # Set only when the provider reports full-prompt input tokens even with prompt caching
     # (verified for Ollama); identifies the exact model build. Enables calibrated estimates.

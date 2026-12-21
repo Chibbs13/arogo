@@ -1,6 +1,6 @@
 # Phase 1 architecture
 
-This records the original foundation and subsequent Phase 2/3 additions below.
+This records the original foundation and subsequent additions below.
 Historical exclusions describe their original phase, not later authorized work.
 
 ## Decision: one Python engine with a thin FastAPI boundary
@@ -49,8 +49,10 @@ One UTF-8 byte is one test token. Reported usage and exactly zero cost are persi
 per returned response. The engine checks actual usage against its reserved token
 bound and reduces each request's output allowance to the remaining budget.
 
-There is no model discovery, provider fallback, routing, retry policy or cloud SDK.
-Missing providers, unsupported models/tools and unknown/paid costs fail explicitly.
+The initial foundation had no discovery, routing or paid adapters. Later local
+selection and Phase 4C additions are documented below; there is still no cloud SDK
+or automatic paid fallback. Missing providers, unsupported models/tools and
+unknown-cost calls fail explicitly.
 Paid inference is disabled: configuration accepts only a zero-dollar cap. Paid
 adapters require verified capabilities, operator spending approval, atomic shared
 cost reservations and reconciliation before they can be enabled. This avoids
@@ -624,3 +626,52 @@ while a reply is in progress.
 `skill_revisions()` ordered by `created_at DESC, skill_id`. Two revisions of one skill
 created in the same millisecond had no defined order, which made a Phase 4A test fail
 intermittently on WSL. `revision DESC` now breaks the tie.
+
+## Phase 4C: explicitly authorized cloud inference
+
+OpenAI Responses and Anthropic Messages share a small HTTPX2 adapter with separate
+wire normalization. They implement the existing provider contract and run through
+`Engine._loop`, its token limits and tool registry. No SDK, second engine, routing
+inference or background service is needed. Explicit provider-qualified preferences
+reuse the existing selection flow. Profile/Automatic continue using the profile's
+original free provider. Agent creation cannot inherit a paid model or spending cap.
+
+Host configuration declares exact model IDs, text/tools/context/output capabilities,
+standard-tier prices and their expiry. No account access or capability is inferred
+from a model name. Credentials are read only for configured adapters, used as
+server-side headers to fixed first-party HTTPS origins, and never persisted or exposed.
+No cloud request occurs on startup. Both cloud egress and spending remain unauthorized
+until separate operator API decisions. The existing loopback/same-origin trust boundary
+is unchanged. [Cloud setup](cloud-inference.md) records protocol sources and limits.
+
+Migration 008 preserves usage IDs, prompt calibration, preferences and all existing
+state while extending the usage table. Agent limits still live in `agents.config`.
+`Billing` owns price calculation, cumulative application policy, profile-bound cloud
+grants, immutable operator decisions and per-request exposure in that same SQLite
+database. Approval updates a run cap and its decision atomically. Monetary arithmetic
+uses integer nanoUSD; decimal strings avoid float conversion at API boundaries.
+
+Each paid request reserves full configured input context at the highest applicable
+input/cache rate plus its bounded output, inside `BEGIN IMMEDIATE`. Admission checks
+the application's total settled-plus-held exposure and this run's exposure. The
+dispatch marker commits before awaiting HTTP. Actual token counts settle against the
+price snapshot in the same transaction as the existing usage record. Unknown pricing
+or usage cannot settle as free. Cumulative/run caps both default to zero and never
+reset with conversation boundaries or restart. Concurrent agents share one budget.
+
+OpenAI input usage includes cached reads and implicit 30-minute writes; Anthropic
+normalizes uncached/read/5-minute-write/1-hour-write input into a non-overlapping total.
+Reasoning is a subset of output. Missing OpenAI write counts remain uncertain; no
+assumption of zero writes is made. Price ceilings must cover every applicable context
+tier. Provider-specific signed/encrypted output items are bounded and persisted for
+same-provider/model tool continuation; previous runs resend ordinary visible history
+and tool records, omitting that continuation state. Local calibration is unchanged.
+
+Cancellation, malformed/unmetered errors and restart retain potentially billed
+dispatches as uncertain. No automatic retry, cloud escalation, hold expiry/refund,
+reconciliation or suspension reset is introduced. Metered invalid answers and denied
+tools still settle. Bound violations suspend cloud use; they do not erase charges.
+The cap enforces dispatch under reviewed model/rate contracts, not a guarantee about
+the provider's account invoice or unrelated clients. UI controls under About show
+sharing scope, prices, exact profile, budgets and holds. They never receive keys;
+model selection cannot create authority. Revocation is checked at every paid step.

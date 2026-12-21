@@ -54,3 +54,4 @@ jobs:
             frontend/test-results
             .local/phase3/screenshots
             .local/phase31/screenshots
+            .local/phase4c/screenshots

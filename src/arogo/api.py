@@ -23,10 +23,19 @@ from .architect import (
     public_proposal,
     public_skill,
 )
+from .cloud import CloudProvider, configured_models
 from .engine import Engine
 from .errors import ArogoError
 from .instance import single_instance
-from .models import AgentConfig, ModelPreference, SendMessage, Skill, VoicePreference
+from .models import (
+    AgentConfig,
+    BudgetApproval,
+    CloudApproval,
+    ModelPreference,
+    SendMessage,
+    Skill,
+    VoicePreference,
+)
 from .ollama import LocalModels, local_url
 from .providers import DeterministicProvider, Provider
 from .speech import MAX_AUDIO_BYTES, OfflineSpeech
@@ -83,6 +92,39 @@ def create_app(
                 else {"deterministic": DeterministicProvider()}
             )
             configured_master = master
+            app.state.cloud_error = None
+            if providers is None:
+                try:
+                    cloud_models = configured_models()
+                    for provider_id, variable in (
+                        ("openai", "OPENAI_API_KEY"),
+                        ("anthropic", "ANTHROPIC_API_KEY"),
+                    ):
+                        offers = [m for m in cloud_models if m.provider == provider_id]
+                        if not offers:
+                            continue
+                        key = os.environ.get(variable)
+                        if not key:
+                            app.state.cloud_error = {
+                                "code": "cloud_credentials",
+                                "message": f"Configured {provider_id} requires its API key; "
+                                "local chat remains available.",
+                            }
+                            continue
+                        headers = {"Authorization": f"Bearer {key}"}
+                        if provider_id == "anthropic" and os.environ.get("ANTHROPIC_WORKSPACE_ID"):
+                            headers["anthropic-workspace-id"] = os.environ["ANTHROPIC_WORKSPACE_ID"]
+                        cloud_client = await resources.enter_async_context(
+                            httpx.AsyncClient(
+                                headers=headers,
+                                timeout=120.0,
+                                trust_env=False,
+                                follow_redirects=False,
+                            )
+                        )
+                        enabled[provider_id] = CloudProvider(provider_id, offers, cloud_client)
+                except ArogoError as exc:
+                    app.state.cloud_error = {"code": exc.code, "message": exc.message}
             waiting_provider = None
             app.state.provider_error = None
             selected = os.environ.get("AROGO_OLLAMA_MODEL") if providers is None else None
@@ -208,6 +250,7 @@ def create_app(
             "providers": list(enabled),
             "live_inference": any(p.capabilities.inference for p in enabled.values()),
             "provider_error": request.app.state.provider_error,
+            "cloud_error": request.app.state.cloud_error,
         }
 
     @app.get("/models")
@@ -228,6 +271,27 @@ def create_app(
             "preferences": engine.store.model_preferences(),
         }
 
+    @app.get("/spending")
+    async def spending(request: Request):
+        return request.app.state.engine.billing.status() | {
+            "configuration_error": request.app.state.cloud_error
+        }
+
+    @app.post("/spending/budget")
+    async def budget(approval: BudgetApproval, request: Request):
+        request.app.state.engine.billing.budget(approval)
+        return await spending(request)
+
+    @app.post("/agents/{agent_id}/cloud-authorization")
+    async def authorize_cloud(agent_id: str, approval: CloudApproval, request: Request):
+        request.app.state.engine.billing.authorize(agent_id, approval)
+        return await spending(request)
+
+    @app.delete("/agents/{agent_id}/cloud-authorization")
+    async def revoke_cloud(agent_id: str, request: Request):
+        request.app.state.engine.billing.revoke(agent_id)
+        return await spending(request)
+
     @app.post("/models/refresh")
     async def refresh_models(request: Request):
         # Explicit operator action; discovery never runs per execution step.
@@ -242,11 +306,15 @@ def create_app(
         engine = request.app.state.engine
         agent = engine.store.agent(agent_id)
         if preference.mode == "model":
-            if agent.allowed_models and preference.model not in agent.allowed_models:
+            if (
+                not preference.provider
+                and agent.allowed_models
+                and preference.model not in agent.allowed_models
+            ):
                 raise ArogoError(
                     "model_restricted", "This agent's profile does not allow that model.", 403
                 )
-            engine.validate_agent(agent, preference.model)
+            engine.validate_agent(agent, preference.model, preference.provider)
         engine.store.save_model_preference(agent_id, preference)
         return preference
 

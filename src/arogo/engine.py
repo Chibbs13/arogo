@@ -4,6 +4,7 @@ import json
 import time
 from dataclasses import replace
 
+from .billing import Billing
 from .errors import ArogoError
 from .models import AgentConfig, Message, ProviderResponse, SendMessage, Skill
 from .providers import Provider, Request
@@ -25,6 +26,9 @@ class Engine:
         self.providers = providers
         self.tools = tools
         self.skills = dict(skills or {})
+        self.billing = Billing(
+            store, self.providers, self.skills, lambda agent: self.tools.schemas(agent)
+        )
 
     async def send(self, agent_id: str, content: str) -> dict:
         content = SendMessage(content=content).content
@@ -59,8 +63,8 @@ class Engine:
         self.store.finish(run_id, "succeeded")
         return {"run_id": run_id, "response": text, "run": self.store.run(run_id)}
 
-    def provider(self, agent: AgentConfig) -> Provider:
-        provider = self.providers.get(agent.provider)
+    def provider(self, agent: AgentConfig, provider_id: str | None = None) -> Provider:
+        provider = self.providers.get(provider_id or agent.provider)
         if provider is None:
             raise ArogoError(
                 "provider_unavailable",
@@ -70,12 +74,14 @@ class Engine:
         return provider
 
     def validate_agent(
-        self, agent: AgentConfig, model: str | None = None
+        self, agent: AgentConfig, model: str | None = None, provider_id: str | None = None
     ) -> tuple[Provider, tuple[dict, ...]]:
         """Shared capability validation for execution and profile proposals."""
-        provider = self.provider(agent)
+        provider = self.provider(agent, provider_id)
         capabilities = provider.model_capabilities(model or agent.model)
-        if capabilities.cost != "free":
+        if capabilities.cost == "paid":
+            self.billing.check(agent, provider_id or agent.provider, model or agent.model)
+        elif capabilities.cost != "free":
             raise ArogoError("spending_disabled", "Paid or unknown-cost providers are disabled.")
         schemas = self.tools.schemas(agent)
         if schemas and not capabilities.supports_tools:
@@ -142,7 +148,16 @@ class Engine:
         return calibrated, prompt | {"basis": "calibrated"}
 
     async def _loop(self, agent: AgentConfig, run_id: str, content: str) -> str:
-        provider = self.provider(agent)
+        preference = self.store.model_preference(agent.id)
+        provider_id = preference.provider or agent.provider
+        provider = self.provider(agent, provider_id)
+        routing_agent = (
+            agent
+            if not preference.provider
+            else agent.model_copy(
+                update={"provider": provider_id, "model": preference.model, "allowed_models": ()}
+            )
+        )
         schemas = self.tools.schemas(agent)
         instructions = f"{agent.name}\n{agent.purpose}\n{agent.personality}\n{agent.instructions}"
         # Host skills load as before. Stored revisions load only when this message activates them.
@@ -170,14 +185,14 @@ class Engine:
         rows = self.store.context_rows(agent.id, run_id, limits.max_context_bytes)
         ids = [message_id for message_id, _ in rows]
         first = Request(
-            model=agent.model,
+            model=routing_agent.model,
             instructions=instructions,
             messages=tuple(message for _, message in rows),
             tools=schemas,
             max_output_tokens=limits.max_output_tokens,
         )
         # Deterministic selection once per run, from the registry discovered at startup.
-        profiles = provider.profiles(agent.provider)
+        profiles = provider.profiles(provider_id)
         budget = getattr(provider, "memory_budget", None)
         reserve = min(limits.max_output_tokens, 1_024)
         # Each candidate gets its own estimate: a measurement on one model bounds only it.
@@ -190,18 +205,16 @@ class Engine:
             agent,
             content,
             schemas,
-            estimates.get(agent.model, self._conservative(provider, first)),
+            estimates.get(routing_agent.model, self._conservative(provider, first)),
             max((p.context_tokens for p in profiles if p.available), default=0),
             estimates,
         )
-        selection = select(
-            agent, self.store.model_preference(agent.id), assessment, profiles, reserve, budget
-        )
+        selection = select(routing_agent, preference, assessment, profiles, reserve, budget)
         selection.estimated_input_tokens = estimates.get(
             selection.model, selection.estimated_input_tokens
         )
-        self.store.record_selection(run_id, selection.record())
-        provider, schemas = self.validate_agent(agent, selection.model)
+        self.store.record_selection(run_id, selection.record() | {"provider": provider_id})
+        provider, schemas = self.validate_agent(agent, selection.model, provider_id)
         capabilities = provider.model_capabilities(selection.model)
 
         def escalated(code: str, capacity: bool = False) -> bool:
@@ -213,7 +226,7 @@ class Engine:
             if target is None:
                 return False
             self.validate_agent(agent, target)  # Same capability checks as the first model.
-            self.store.record_selection(run_id, selection.record())
+            self.store.record_selection(run_id, selection.record() | {"provider": provider_id})
             capabilities = provider.model_capabilities(target)
             return True
 
@@ -241,30 +254,15 @@ class Engine:
                 if capabilities.context_tokens - input_tokens <= 0 and escalated("", True):
                     continue
                 raise ArogoError("token_limit", "Token budget exhausted; shorten the conversation.")
+            if capabilities.cost == "paid":
+                remaining = min(
+                    remaining, self.billing.offer(provider_id, selection.model).max_output_tokens
+                )
             request = replace(request, max_output_tokens=remaining)
             try:
                 # Model request and output validation only: no tool has run in this block.
-                started = time.monotonic()
-                try:
-                    response = await provider.complete(request)
-                    if not isinstance(response, ProviderResponse):
-                        raise ValueError("Expected normalized ProviderResponse")
-                except ArogoError:
-                    raise
-                except Exception as exc:
-                    raise ArogoError(
-                        "provider_failed",
-                        "Provider failed; check adapter, availability and credentials.",
-                        502,
-                    ) from exc
-                self.store.record_usage(
-                    run_id,
-                    agent.provider,
-                    request.model,
-                    response,
-                    input_tokens,
-                    round((time.monotonic() - started) * 1000),
-                    prompt,
+                response = await self._complete(
+                    agent, run_id, step, provider_id, provider, request, input_tokens, prompt
                 )
                 used_tokens += response.usage.input_tokens + response.usage.output_tokens
                 if (
@@ -283,6 +281,11 @@ class Engine:
                     len(response.content.encode())
                     + len((response.thinking or "").encode())
                     + sum(len(c.model_dump_json().encode()) for c in response.tool_calls)
+                    + (
+                        len(json.dumps(response.provider_state).encode())
+                        if response.provider_state
+                        else 0
+                    )
                     > limits.max_context_bytes
                 ):
                     raise ArogoError(
@@ -327,7 +330,12 @@ class Engine:
                 self.store.append(
                     agent.id,
                     run_id,
-                    Message(role="assistant", content=response.content, thinking=response.thinking),
+                    Message(
+                        role="assistant",
+                        content=response.content,
+                        thinking=response.thinking,
+                        provider_state=response.provider_state,
+                    ),
                 )
                 return response.content
             self.store.append(
@@ -338,6 +346,7 @@ class Engine:
                     content=response.content,
                     tool_calls=response.tool_calls,
                     thinking=response.thinking,
+                    provider_state=response.provider_state,
                 ),
             )
             for call, tool, args in validated:
@@ -359,3 +368,45 @@ class Engine:
         raise ArogoError(
             "step_limit", "Maximum provider steps reached; run stopped without a final answer."
         )
+
+    async def _complete(
+        self, agent, run_id, step, provider_id, provider, request, estimate, prompt
+    ):
+        attempt = None
+        started = time.monotonic()
+        if provider.model_capabilities(request.model).cost == "paid":
+            attempt = self.billing.reserve(
+                agent, run_id, step, provider_id, request.model, request.max_output_tokens
+            )
+        try:
+            try:
+                response = await provider.complete(request)
+                if not isinstance(response, ProviderResponse):
+                    raise ValueError("Expected normalized ProviderResponse")
+            except ArogoError as exc:
+                if attempt and exc.metered is not None:
+                    self.billing.settle(
+                        attempt,
+                        exc.metered,
+                        estimate,
+                        round((time.monotonic() - started) * 1000),
+                        prompt,
+                    )
+                raise
+            except Exception as exc:
+                raise ArogoError(
+                    "provider_failed",
+                    "Provider failed; check adapter, availability and credentials.",
+                    502,
+                ) from exc
+            duration = round((time.monotonic() - started) * 1000)
+            if attempt:
+                self.billing.settle(attempt, response, estimate, duration, prompt)
+            else:
+                self.store.record_usage(
+                    run_id, provider_id, request.model, response, estimate, duration, prompt
+                )
+            return response
+        finally:
+            if attempt:
+                self.billing.uncertain(attempt)

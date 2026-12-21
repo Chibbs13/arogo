@@ -342,6 +342,13 @@ def test_schema_3_database_migrates_without_changing_profiles(tmp_path, config):
     store.finish(run_id, "succeeded")
     before = store.history("pip")
     with store.connect() as db:
+        for table in (
+            "cloud_attempts",
+            "spending_decisions",
+            "cloud_authorizations",
+            "spending_policy",
+        ):
+            db.execute(f"DROP TABLE {table}")
         db.execute("DROP INDEX provider_calls_by_prompt")
         db.execute("ALTER TABLE provider_calls DROP COLUMN prompt_key")
         db.execute("ALTER TABLE provider_calls DROP COLUMN context_first_id")
@@ -362,7 +369,7 @@ def test_schema_3_database_migrates_without_changing_profiles(tmp_path, config):
     assert migrated.history("pip") == before
     assert migrated.skill_revisions() == []
     with migrated.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
 
 
 def test_revisions_with_identical_timestamps_list_newest_first(store):

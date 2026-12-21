@@ -10,9 +10,11 @@ dark themes, and a compact agent sidebar. **Arogo**, the conversational master,
 proposes specialist agents.
 A user reviews and approves the exact proposal before an agent or permission is
 activated. Specialists share the same engine and have independent persistent chats.
-Real inference uses an explicitly selected local Ollama model; paid/cloud inference
-is disabled. Pip's deterministic offline demonstration remains available without a model.
-There is no automatic model routing, scheduling, delegation or desktop packaging.
+Local Ollama inference remains the default. Optional OpenAI and Anthropic inference
+requires host configuration, explicit context authorization, a cumulative budget,
+a per-run limit and explicit model selection. Both spending limits default to **$0**.
+Pip's deterministic offline demonstration remains available without a model.
+Automatic selection stays local. There is no scheduling, delegation or desktop packaging.
 
 ## Start the existing Windows installation
 
@@ -380,7 +382,10 @@ Character ownership and the stable appearance recipe are documented in
 Read [AGENTS.md](AGENTS.md) and the relevant project skills under `skills/` before
 changing behavior. Keep changes small, test observable behavior, and document
 significant decisions. Phases 4A (runtime skills) and 4B (local model selection) are
-implemented; Phase 4C (paid providers) has not started.
+implemented. Phase 4C adds optional explicitly selected cloud providers with persistent
+spending and context approvals; live cloud integration remains unverified. See
+[cloud setup and limits](docs/cloud-inference.md) and
+[Phase 4C verification](docs/phase4c-verification.md). Phase 5 has not started.
 
 Licensed under [Apache-2.0](LICENSE). Arogo is independent of Axiom and has no Axiom
 dependency. Dr. Eggbot's conversational agent creation and selected Pstack engineering

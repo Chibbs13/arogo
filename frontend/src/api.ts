@@ -15,7 +15,7 @@ export interface Agent {
   limits: {
     max_steps: number; max_tool_calls: number; max_total_tokens: number;
     max_output_tokens: number; max_context_bytes: number; max_tool_output_bytes: number;
-    timeout_seconds: number; max_cost_usd: number;
+    timeout_seconds: number; max_cost_usd: 0 | string;
   };
 }
 export interface HistoryRow {
@@ -29,6 +29,7 @@ export interface HistoryRow {
   run_usage: {
     calls: number; input_tokens: number | null; output_tokens: number | null;
     estimated_input_tokens: number | null; duration_ms: number | null;
+    cost_usd: 0 | string; held_usd: 0 | string;
   };
   payload: {
     role: 'user' | 'assistant' | 'tool'; content: string;
@@ -50,7 +51,16 @@ export interface SkillAssignment {
   status: Decision; created_at: string; decided_at: string | null;
 }
 export interface SkillCatalog { revisions: SkillRevision[]; assignments: SkillAssignment[] }
-export interface ModelPreference { mode: 'profile' | 'auto' | 'model'; model: string | null }
+export interface ModelPreference { mode: 'profile' | 'auto' | 'model'; model: string | null; provider?: 'openai' | 'anthropic' | null }
+export interface Spending {
+  limit_usd: 0 | string; spent_usd: 0 | string; held_usd: 0 | string; available_usd: 0 | string;
+  revision: number; suspended: boolean; profiles: Record<string, string>;
+  configuration_error: { code: string; message: string } | null;
+  authorizations: Record<string, { provider: 'openai' | 'anthropic'; model: string; active: number; profile_digest: string; price_revision: string }>;
+  models: { provider: 'openai' | 'anthropic'; model: string; digest: string; current: boolean;
+    price_revision: string; valid_until: string; input_bound: number; max_output_tokens: number;
+    rates_usd_per_million: Record<string, 0 | string> }[];
+}
 export interface LocalModel {
   provider: string; model: string; available: boolean; unavailable_reason: string | null;
   context_tokens: number; tools: boolean; thinking: boolean; parameters: string | null;

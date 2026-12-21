@@ -81,6 +81,13 @@ h1, h2, h3, p { margin: 0; }
 .profile-panel dl { margin: 18px 0 0; padding-top: 16px; border-top: 1px solid var(--line); font-size: 12px; }
 .profile-panel dt { color: var(--muted); margin-top: 12px; }
 .profile-panel dd { margin: 4px 0; overflow-wrap: anywhere; }
+.cloud-controls { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; }
+.cloud-controls fieldset { margin: 12px 0; padding: 10px; border: 1px solid var(--line); border-radius: 7px; min-width: 0; }
+.cloud-controls label { display: block; margin-bottom: 10px; }
+.cloud-controls input:not([type="checkbox"]), .cloud-controls select { width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--ink); font: inherit; }
+.cloud-controls button { margin-top: 8px; }
+.cloud-controls pre { max-height: 200px; overflow: auto; font-size: 11px; }
+.cloud-consent { line-height: 1.6; }
 .messages { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
 .thread { max-width: 848px; margin: 0 auto; padding: 36px 28px 25px; min-height: 100%; display: flex; flex-direction: column; }
 .welcome { margin: auto; width: 100%; padding: 32px 0 66px; display: flex; flex-direction: column; align-items: center; text-align: center; }

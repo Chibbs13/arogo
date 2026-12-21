@@ -157,6 +157,13 @@ def test_voice_migration_preserves_existing_identities_and_history(tmp_path):
     store.finish(run, "succeeded")
     before = store.history("arogo")
     with store.connect() as connection:
+        for table in (
+            "cloud_attempts",
+            "spending_decisions",
+            "cloud_authorizations",
+            "spending_policy",
+        ):
+            connection.execute(f"DROP TABLE {table}")
         connection.execute("DROP INDEX provider_calls_by_prompt")
         connection.execute("ALTER TABLE provider_calls DROP COLUMN prompt_key")
         connection.execute("ALTER TABLE provider_calls DROP COLUMN context_first_id")

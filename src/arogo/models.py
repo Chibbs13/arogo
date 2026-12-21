@@ -1,6 +1,15 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_serializer,
+    model_validator,
+)
+
+from .money import USD
 
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 ModelName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")]
@@ -8,6 +17,15 @@ Text = Annotated[str, Field(min_length=1, max_length=16_384, pattern=r"\S")]
 # A bare ID names a host-configured skill; ID@revision pins an operator-approved stored revision.
 SkillRef = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}(@[1-9][0-9]{0,5})?$")]
 Keyword = Annotated[str, Field(max_length=64, pattern=r"^[a-z0-9]+( [a-z0-9]+){0,3}$")]
+
+
+def explicit_true(value):
+    if value is not True:
+        raise ValueError("Explicit true approval is required")
+    return value
+
+
+ApprovalTrue = Annotated[Literal[True], BeforeValidator(explicit_true)]
 
 
 class Model(BaseModel):
@@ -22,8 +40,7 @@ class Limits(Model):
     max_context_bytes: int = Field(default=65_536, ge=1, le=1_000_000)
     max_tool_output_bytes: int = Field(default=4_096, ge=1, le=65_536)
     timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
-    # Paid adapters need reservation accounting and operator authorization first.
-    max_cost_usd: Literal[0] = 0
+    max_cost_usd: USD = 0
 
 
 class AgentConfig(Model):
@@ -71,12 +88,40 @@ class Message(Model):
     thinking: Annotated[str, Field(max_length=65_536)] | None = None
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
+    provider_state: dict[str, object] | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialized(self, handler):
+        data = handler(self)
+        if self.provider_state is None:
+            data.pop("provider_state", None)
+        return data
 
 
 class Usage(Model):
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
-    cost_usd: Literal[0] = 0
+    # Legacy free providers report zero; cloud tokens remain unpriced here.
+    # Only Billing prices them into the durable usage ledger.
+    cost_usd: Literal[0] | None = 0
+    cache_read_input_tokens: int = Field(default=0, ge=0)
+    cache_write_5m_input_tokens: int = Field(default=0, ge=0)
+    cache_write_1h_input_tokens: int = Field(default=0, ge=0)
+    cache_write_30m_input_tokens: int = Field(default=0, ge=0)
+    reasoning_tokens: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _categories(self):
+        if (
+            self.cache_read_input_tokens
+            + self.cache_write_5m_input_tokens
+            + self.cache_write_1h_input_tokens
+            + self.cache_write_30m_input_tokens
+            > self.input_tokens
+            or self.reasoning_tokens > self.output_tokens
+        ):
+            raise ValueError("Usage categories exceed their total")
+        return self
 
 
 class ProviderResponse(Model):
@@ -86,6 +131,7 @@ class ProviderResponse(Model):
     tool_calls: Annotated[tuple[ToolCall, ...], Field(max_length=16)] = ()
     finish_reason: Literal["stop", "tool_calls", "length"]
     usage: Usage
+    provider_state: dict[str, object] | None = None
 
 
 class SendMessage(Model):
@@ -97,12 +143,38 @@ class ModelPreference(Model):
 
     mode: Literal["profile", "auto", "model"] = "profile"
     model: ModelName | None = None
+    provider: Literal["openai", "anthropic"] | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialized(self, handler):
+        data = handler(self)
+        if self.provider is None:
+            data.pop("provider", None)
+        return data
 
     @model_validator(mode="after")
     def _explicit_model(self):
         if (self.mode == "model") != (self.model is not None):
             raise ValueError("model is required exactly when mode is 'model'")
+        if self.provider is not None and self.mode != "model":
+            raise ValueError("Cloud providers require explicit model selection")
         return self
+
+
+class BudgetApproval(Model):
+    limit_usd: USD
+    expected_revision: int = Field(ge=0)
+    approve: ApprovalTrue
+
+
+class CloudApproval(Model):
+    provider: Literal["openai", "anthropic"]
+    model: ModelName
+    run_limit_usd: USD
+    profile_digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    offer_digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    approve: ApprovalTrue
+    share_context: ApprovalTrue
 
 
 class VoicePreference(Model):

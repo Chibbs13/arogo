@@ -14,6 +14,7 @@ from .models import (
     SkillDraft,
     VoicePreference,
 )
+from .money import usd
 from .skills import encode, split_ref
 
 
@@ -34,6 +35,7 @@ class Store:
                 "005_model_selection.sql",
                 "006_context_starts.sql",
                 "007_prompt_calibration.sql",
+                "008_spending.sql",
             )
             if version > len(migrations):
                 raise ArogoError(
@@ -148,8 +150,8 @@ class Store:
         messages = []
         for row in rows:
             message = Message.model_validate_json(row["payload"])
-            if row["run_id"] != run_id and message.thinking is not None:
-                message = message.model_copy(update={"thinking": None})
+            if row["run_id"] != run_id:
+                message = message.model_copy(update={"thinking": None, "provider_state": None})
             messages.append((row["id"], message))
         if sum(len(m.model_dump_json().encode()) for _, m in messages) > byte_limit:
             raise ArogoError(
@@ -181,23 +183,31 @@ class Store:
                 "r.selection AS run_selection, (SELECT json_object('calls', count(*), "
                 "'input_tokens', sum(input_tokens), 'output_tokens', sum(output_tokens), "
                 "'estimated_input_tokens', sum(estimated_input_tokens), "
-                "'duration_ms', sum(duration_ms)) FROM provider_calls p WHERE p.run_id=r.id) "
-                "AS run_usage FROM messages m JOIN runs r ON r.id=m.run_id "
+                "'duration_ms', sum(duration_ms), 'costs', json_group_array(cost_nanos)) "
+                "FROM provider_calls p WHERE p.run_id=r.id) "
+                "AS run_usage, (SELECT COALESCE(sum(reserved_nanos),0) FROM cloud_attempts "
+                "WHERE run_id=r.id AND status IN ('reserved','sent','uncertain')) AS held_nanos "
+                "FROM messages m JOIN runs r ON r.id=m.run_id "
                 f"WHERE {where} ORDER BY m.id {direction} LIMIT ?",
                 (*args, limit),
             ).fetchall()
         if descending:
             rows.reverse()
-        return [
-            {
-                **dict(row),
-                "payload": Message.model_validate_json(row["payload"]).model_dump(),
-                "run_skills": json.loads(row["run_skills"] or "[]"),
-                "run_selection": json.loads(row["run_selection"] or "null"),
-                "run_usage": json.loads(row["run_usage"]),
-            }
-            for row in rows
-        ]
+        result = []
+        for row in rows:
+            usage = json.loads(row["run_usage"])
+            usage["cost_usd"] = usd(sum(usage.pop("costs")))
+            usage["held_usd"] = usd(row["held_nanos"])
+            result.append(
+                {
+                    **dict(row),
+                    "payload": Message.model_validate_json(row["payload"]).model_dump(),
+                    "run_skills": json.loads(row["run_skills"] or "[]"),
+                    "run_selection": json.loads(row["run_selection"] or "null"),
+                    "run_usage": usage,
+                }
+            )
+        return result
 
     def finish(self, run_id: str, status: str, error: ArogoError | None = None) -> None:
         with self.connect() as db:
@@ -221,36 +231,53 @@ class Store:
         estimated_input_tokens: int | None = None,
         duration_ms: int | None = None,
         prompt: dict | None = None,
+        *,
+        cost_nanos: int = 0,
+        db=None,
     ) -> None:
         """Tokens are provider-reported; the estimate is the preflight bound; time is measured.
 
         `prompt` records the prompt key, context range and estimate basis for calibration.
         """
         prompt = prompt or {}
-        with self.connect() as db:
-            db.execute(
-                """INSERT INTO provider_calls
-                   (run_id, provider, model, request_id, input_tokens, output_tokens, cost_usd,
-                    estimated_input_tokens, duration_ms, prompt_key, context_first_id,
-                    context_last_id, context_count, estimate_basis)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
+        if db is None:
+            with self.connect() as connection:
+                self.record_usage(
                     run_id,
                     provider,
                     model,
-                    response.request_id,
-                    response.usage.input_tokens,
-                    response.usage.output_tokens,
-                    response.usage.cost_usd,
+                    response,
                     estimated_input_tokens,
                     duration_ms,
-                    prompt.get("key"),
-                    prompt.get("first"),
-                    prompt.get("last"),
-                    prompt.get("count"),
-                    prompt.get("basis"),
-                ),
-            )
+                    prompt,
+                    cost_nanos=cost_nanos,
+                    db=connection,
+                )
+            return
+        db.execute(
+            """INSERT INTO provider_calls
+                   (run_id, provider, model, request_id, input_tokens, output_tokens, cost_nanos,
+                    estimated_input_tokens, duration_ms, prompt_key, context_first_id,
+                    context_last_id, context_count, estimate_basis, usage_details)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                run_id,
+                provider,
+                model,
+                response.request_id,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+                cost_nanos,
+                estimated_input_tokens,
+                duration_ms,
+                prompt.get("key"),
+                prompt.get("first"),
+                prompt.get("last"),
+                prompt.get("count"),
+                prompt.get("basis"),
+                response.usage.model_dump_json(),
+            ),
+        )
 
     def calibration_base(self, agent_id: str, run_id: str, prompt_key: str) -> dict | None:
         """Latest measured call with this exact prompt shape, from this run or an earlier
@@ -275,21 +302,25 @@ class Store:
     def model_preference(self, agent_id: str) -> ModelPreference:
         with self.connect() as db:
             row = db.execute(
-                "SELECT mode, model FROM model_preferences WHERE agent_id=?", (agent_id,)
+                "SELECT mode, model, provider FROM model_preferences WHERE agent_id=?", (agent_id,)
             ).fetchone()
         return ModelPreference(**dict(row)) if row else ModelPreference()
 
     def model_preferences(self) -> dict[str, ModelPreference]:
         with self.connect() as db:
             rows = db.execute("SELECT * FROM model_preferences").fetchall()
-        return {r["agent_id"]: ModelPreference(mode=r["mode"], model=r["model"]) for r in rows}
+        return {
+            r["agent_id"]: ModelPreference(mode=r["mode"], model=r["model"], provider=r["provider"])
+            for r in rows
+        }
 
     def save_model_preference(self, agent_id: str, preference: ModelPreference) -> None:
         with self.connect() as db:
             db.execute(
-                "INSERT INTO model_preferences(agent_id, mode, model) VALUES (?, ?, ?) "
-                "ON CONFLICT(agent_id) DO UPDATE SET mode=excluded.mode, model=excluded.model",
-                (agent_id, preference.mode, preference.model),
+                "INSERT INTO model_preferences(agent_id, mode, model, provider) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(agent_id) DO UPDATE SET "
+                "mode=excluded.mode, model=excluded.model, provider=excluded.provider",
+                (agent_id, preference.mode, preference.model, preference.provider),
             )
 
     def model_stats(self) -> dict[str, dict]:
@@ -336,13 +367,33 @@ class Store:
             **dict(row),
             "skills": json.loads(row["skills"] or "[]"),
             "selection": json.loads(row["selection"] or "null"),
-            "provider_calls": [dict(r) for r in usage],
+            "provider_calls": [{**dict(r), "cost_usd": usd(r["cost_nanos"])} for r in usage],
             "tool_receipts": [dict(r) for r in tools],
+            "cloud_attempts": self.attempts(run_id),
         }
+
+    def attempts(self, run_id: str) -> list[dict]:
+        with self.connect() as db:
+            return [
+                dict(r)
+                | {
+                    "reserved_usd": usd(r["reserved_nanos"]),
+                    "actual_usd": usd(r["actual_nanos"]) if r["actual_nanos"] is not None else None,
+                    "price": json.loads(r["price"]),
+                }
+                for r in db.execute(
+                    "SELECT id, provider, model, status, input_bound, output_bound, "
+                    "reserved_nanos, actual_nanos, request_id, price FROM cloud_attempts "
+                    "WHERE run_id=? ORDER BY step",
+                    (run_id,),
+                )
+            ]
 
     def recover(self) -> None:
         """Called once at startup by the sole application process; never replay tools."""
         with self.connect() as db:
+            db.execute("UPDATE cloud_attempts SET status='released' WHERE status='reserved'")
+            db.execute("UPDATE cloud_attempts SET status='uncertain' WHERE status='sent'")
             db.execute(
                 """UPDATE tool_receipts SET status='interrupted', result='Execution interrupted.'
                    WHERE status='running'"""

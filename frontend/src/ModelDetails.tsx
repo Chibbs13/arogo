@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { errorText, request } from './api';
-import type { Agent, HistoryRow, LocalModel, ModelCatalog, ModelPreference } from './api';
+import type { Agent, HistoryRow, LocalModel, ModelCatalog, ModelPreference, Spending } from './api';
 
 const label = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const count = (value: number | null | undefined) => value == null ? 'not reported' : value.toLocaleString();
@@ -24,20 +24,24 @@ export function RunDetails({ row }: { row: HistoryRow }) {
       <dt>Tokens (measured)</dt><dd>{count(usage.input_tokens)} in, {count(usage.output_tokens)} out</dd>
       <dt>Input estimate (preflight bound)</dt><dd>{count(usage.estimated_input_tokens)}</dd>
       <dt>Inference time (measured)</dt><dd>{seconds ? `${seconds} s` : 'not recorded'}</dd>
+      {(usage.cost_usd !== 0 || usage.held_usd !== 0) && <><dt>Cloud spending</dt><dd>${usage.cost_usd} metered; ${usage.held_usd} held (may be billed)</dd></>}
     </dl>
   </details>;
 }
 
-export function ModelControl({ agent, catalog, onSaved }: {
-  agent: Agent; catalog: ModelCatalog | null; onSaved: () => Promise<unknown>;
+export function ModelControl({ agent, catalog, spending, onSaved }: {
+  agent: Agent; catalog: ModelCatalog | null; spending: Spending | null; onSaved: () => Promise<unknown>;
 }) {
   const [state, setState] = useState<{ pending: boolean; error?: string }>({ pending: false });
   const preference: ModelPreference = catalog?.preferences[agent.id] ?? { mode: 'profile', model: null };
   const choices = (catalog?.models ?? []).filter(m => m.provider === agent.provider && m.available &&
     (!agent.allowed_models.length || agent.allowed_models.includes(m.model)));
-  const value = preference.mode === 'model' ? `model:${preference.model}` : preference.mode;
+  const grant = spending?.authorizations[agent.id];
+  const cloudChoices = (catalog?.models ?? []).filter(m => m.available && grant?.active &&
+    grant.provider === m.provider && grant.model === m.model && grant.profile_digest === spending?.profiles[agent.id]);
+  const value = preference.mode === 'model' ? preference.provider ? `cloud:${preference.provider}/${preference.model}` : `model:${preference.model}` : preference.mode;
   async function save(choice: string) {
-    const body = choice.startsWith('model:') ? { mode: 'model', model: choice.slice(6) } : { mode: choice };
+    const body = choice.startsWith('cloud:') ? { mode: 'model', provider: choice.slice(6).split('/')[0], model: choice.slice(choice.indexOf('/') + 1) } : choice.startsWith('model:') ? { mode: 'model', model: choice.slice(6) } : { mode: choice };
     setState({ pending: true });
     try {
       await request(`/agents/${encodeURIComponent(agent.id)}/model`, body);
@@ -52,6 +56,8 @@ export function ModelControl({ agent, catalog, onSaved }: {
       <option value="profile">Profile model ({agent.model})</option>
       <option value="auto">Automatic (local)</option>
       {choices.map(m => <option key={m.model} value={`model:${m.model}`}>Always {m.model}</option>)}
+      {cloudChoices.map(m => <option key={`${m.provider}/${m.model}`} value={`cloud:${m.provider}/${m.model}`}>{m.provider} / {m.model} (paid)</option>)}
+      {preference.provider && !cloudChoices.some(m => m.provider === preference.provider && m.model === preference.model) && <option value={value}>Selected cloud model (authorization unavailable)</option>}
     </select>
     {state.error && <span className="inline-error" role="alert">{state.error}</span>}
   </>;
@@ -59,8 +65,9 @@ export function ModelControl({ agent, catalog, onSaved }: {
 
 export function LocalModels({ catalog }: { catalog: ModelCatalog | null }) {
   if (!catalog) return null;
-  return <details className="local-models"><summary>Local models ({catalog.models.filter(m => m.available).length} available)</summary>
-    <ul>{catalog.models.map((m: LocalModel) => <li key={`${m.provider}/${m.model}`}>
+  const local = catalog.models.filter(m => !['openai', 'anthropic'].includes(m.provider));
+  return <details className="local-models"><summary>Local models ({local.filter(m => m.available).length} available)</summary>
+    <ul>{local.map((m: LocalModel) => <li key={`${m.provider}/${m.model}`}>
       <strong>{m.model}</strong>{m.available ? <>
         <span>{[m.parameters, m.quantization, `${m.context_tokens.toLocaleString()} context`,
           m.tools && 'tools', m.thinking && 'reasoning'].filter(Boolean).join(' · ')}</span>

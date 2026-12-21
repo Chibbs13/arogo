@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import { agentPath, ApiError, errorText, request } from './api';
-import type { Agent, Health, HistoryRow, ModelCatalog, Proposal, SkillAssignment, SkillCatalog, SkillRevision } from './api';
+import type { Agent, Health, HistoryRow, ModelCatalog, Proposal, SkillAssignment, SkillCatalog, SkillRevision, Spending } from './api';
+import CloudControls from './CloudControls';
 import ProposalCard from './ProposalCard';
 import { SkillAssignmentCard, SkillRevisionCard } from './SkillCard';
 import { LocalModels, ModelControl, RunDetails } from './ModelDetails';
@@ -39,6 +40,7 @@ export default function App() {
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [skills, setSkills] = useState<SkillCatalog>({ revisions: [], assignments: [] });
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
+  const [spending, setSpending] = useState<Spending | null>(null);
   const [starts, setStarts] = useState<Record<string, number>>({});
   const [resetting, setResetting] = useState<{ agent: string; pending: boolean; error?: string } | null>(null);
   const [activeId, setActiveId] = useState(() => new URLSearchParams(location.search).get('agent') ?? 'arogo');
@@ -67,14 +69,16 @@ export default function App() {
 
   const loadRegistry = useCallback(async () => {
     const version = ++registryVersion.current;
-    const [people, drafts, status, catalog, localModels, boundaries] = await Promise.all([
+    const [people, drafts, status, catalog, localModels, boundaries, money] = await Promise.all([
       request<Agent[]>('/agents'), request<Proposal[]>('/agent-proposals'), request<Health>('/health'),
       request<SkillCatalog>('/skills'), request<ModelCatalog>('/models'),
       request<Record<string, number>>('/conversation-starts'),
+      request<Spending>('/spending'),
     ]);
     if (registryVersion.current !== version) return;
     setAgents(people); setProposals(drafts); setHealth(status); setSkills(catalog); setModelCatalog(localModels);
     setStarts(boundaries);
+    setSpending(money);
     return people;
   }, []);
 
@@ -324,7 +328,7 @@ export default function App() {
           New conversation</button>)}
         {agent && <details className="profile" key={agent.id}><summary aria-label={`About ${agent.name}`}>About</summary>
           <div className="profile-panel"><Robot id={agent.id} size={56} /><h2>{agent.name}</h2>
-            <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd><ModelControl agent={agent} catalog={modelCatalog} onSaved={loadRegistry} /></dd>
+            <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd><ModelControl agent={agent} catalog={modelCatalog} spending={spending} onSaved={loadRegistry} /></dd>
               <dt>Tools</dt><dd>{agent.allowed_tools.join(', ') || 'None'}</dd>
               <dt>Skills</dt><dd>{agent.skills.length ? <ul className="skill-list">{agent.skills.map(ref => {
                 const [skillId, revision] = ref.split('@');
@@ -335,6 +339,7 @@ export default function App() {
                   {decisions[key]?.error && <span className="inline-error" role="alert">{decisions[key]?.error}</span>}</li>;
               })}</ul> : 'None'}</dd></dl>
             <LocalModels catalog={modelCatalog} />
+            <CloudControls key={agent.id} agent={agent} spending={spending} onSaved={loadRegistry} />
             <VoiceSettings voice={voice} name={agent.name} /></div>
         </details>}</div>
       </header>

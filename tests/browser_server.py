@@ -7,10 +7,12 @@ import re
 from pathlib import Path
 from uuid import uuid4
 
+import httpx2 as httpx
 import uvicorn
 
 from arogo.api import create_app
 from arogo.architect import master_config
+from arogo.cloud import CloudModel, CloudProvider
 from arogo.errors import ArogoError
 from arogo.models import AgentConfig, Message, ProviderResponse, ToolCall, Usage
 from arogo.providers import DeterministicProvider
@@ -125,10 +127,68 @@ def main():
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--speech-test", action="store_true")
     parser.add_argument("--full", action="store_true")
+    parser.add_argument("--cloud-test", action="store_true")
     args = parser.parse_args()
+    providers = {"deterministic": BrowserProvider(args.unavailable)}
+    if args.cloud_test:
+
+        async def respond(request):
+            async with asyncio.timeout(20):
+                while (args.unavailable.parent / "pause").exists():  # noqa: ASYNC110
+                    await asyncio.sleep(0.05)
+            if args.unavailable.exists():
+                return httpx.Response(503, text="Test provider unavailable")
+            return httpx.Response(
+                200,
+                json={
+                    "id": "mock_response",
+                    "model": "mock-cloud",
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": "Mock cloud reply. No paid inference.",
+                                }
+                            ],
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 10,
+                        "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                    },
+                },
+            )
+
+        offer = CloudModel.model_validate(
+            {
+                "provider": "openai",
+                "model": "mock-cloud",
+                "context_tokens": 20000,
+                "max_output_tokens": 2048,
+                "tools": True,
+                "price_revision": "test-only",
+                "valid_until": "2099-01-01T00:00:00Z",
+                "rates": {
+                    "input": "1",
+                    "output": "2",
+                    "cache_read": "0.1",
+                    "cache_write_5m": "1.25",
+                    "cache_write_1h": "2",
+                    "cache_write_30m": "1.25",
+                },
+            }
+        )
+        providers["openai"] = CloudProvider(
+            "openai", [offer], httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        )
     app = create_app(
         args.db,
-        providers={"deterministic": BrowserProvider(args.unavailable)},
+        providers=providers,
         master=master_config("deterministic", "deterministic-v1"),
         speech=BrowserSpeech(None) if args.speech_test else None,
     )

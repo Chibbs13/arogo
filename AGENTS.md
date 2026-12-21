@@ -11,11 +11,16 @@ Start with `skills/platform-build/SKILL.md`. Load companion skills only as neede
 - `build-chat-ui`: messaging interface and interaction design.
 - `verify-build`: tests, debugging, review and evidence for completion claims.
 
-Current scope is Phase 4B: deterministic local model selection (complete; Phase 4A
-skills remain). Do not begin Phase 4C (paid providers) or later work without a request.
+Current scope is Phase 4C: optional explicitly selected cloud inference, cumulative
+and run spending limits, and context authorization. Local remains the default;
+both spending limits default to $0. Do not begin Phase 5 without a request.
 Model selection never grants tools, skills or permissions. Keep provider
 logic behind the shared contract; deny unknown capabilities and permissions. Never
 silently select a paid provider. Skills are instructions only and never grant tools.
+Paid attempts reserve exposure atomically before dispatch; cancellation and restart
+must retain uncertain charges. Keys and model preferences never grant spending or
+context sharing. Use mocked cloud transports in tests; live paid calls require
+separate operator approval. Never reset spending when starting a new conversation.
 
 Use `src/arogo`, `tests` and `frontend`. In this checkout `.venv` is a WSL environment:
 run `.venv/bin/python -m pytest -q` from WSL. The native Windows environment is
