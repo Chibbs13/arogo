@@ -364,7 +364,24 @@ Persisted masters created before this phase have exactly `read_catalog, create_a
 On startup with live inference, that exact profile receives the two propose-only tools
 and the current host instructions through a compare-and-swap update. Name, personality,
 model, limits and history are preserved; any other master profile is left unchanged.
-The tools and guidance add about 2 KB to each master request. The existing conservative
-byte-based preflight against a 32K local context still bounds a long Arogo conversation;
-a live multi-step request after a full creation exchange reached `token_limit`. This
-phase does not change the estimator.
+The tools and guidance add about 2 KB to each master request.
+
+### Follow-up: thinking from earlier runs is not resent
+
+A live multi-step skill request after one full creation exchange reached `token_limit`.
+With the model unloaded before each request (no prompt cache), Ollama counted 2,354
+prompt tokens where the preflight estimated 24,568. Of the counted bytes, 53% was
+thinking from the earlier run. Qwen3's template does not render it: one-token probes
+counted 2,354 tokens with and without it. Thinking from the current run's tool steps
+is rendered (4,177 vs 2,479 tokens), so it is real continuation context.
+
+`Store.context` therefore omits `thinking` only from messages of earlier runs. The
+history API and the database still contain it. Every visible message, tool call and
+tool result is still sent in order, and `max_context_bytes` measures that sent context.
+The one-byte-per-token estimate, reconciliation against actual usage and all limits are
+unchanged, and no inference is added. With this change the same conversation completed
+all three steps, with a peak estimate of 23,132 against 4,641 actual tokens.
+
+Visible history is still counted as one byte per token, about 4.5 times actual for
+this model. A long conversation therefore still stops explicitly near 30 KB of visible
+text. Lifting that safely would need exact tokenization, which is not implemented.

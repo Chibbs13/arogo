@@ -113,24 +113,30 @@ class Store:
             )
 
     def context(self, agent_id: str, run_id: str, byte_limit: int) -> tuple[Message, ...]:
-        query = """
-            FROM messages m JOIN runs r ON r.id=m.run_id
-            WHERE m.agent_id=? AND (r.status='succeeded' OR r.id=?)
+        """Model context: complete history, with thinking only from the current run.
+
+        Earlier runs' thinking stays persisted and visible in history, but is not resent:
+        chat templates such as Qwen3 do not render it, and counting it exhausted the
+        conservative preflight. Current-run thinking is kept for tool-turn continuity.
         """
         with self.connect() as db:
-            size = db.execute(
-                "SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) " + query,
-                (agent_id, run_id),
-            ).fetchone()[0]
-            if size > byte_limit:
-                raise ArogoError(
-                    "context_limit",
-                    "History exceeds context limit; start with a new agent identity.",
-                )
             rows = db.execute(
-                "SELECT payload " + query + " ORDER BY m.id", (agent_id, run_id)
+                """SELECT m.run_id, m.payload FROM messages m JOIN runs r ON r.id=m.run_id
+                   WHERE m.agent_id=? AND (r.status='succeeded' OR r.id=?) ORDER BY m.id""",
+                (agent_id, run_id),
             ).fetchall()
-        return tuple(Message.model_validate_json(row["payload"]) for row in rows)
+        messages = []
+        for row in rows:
+            message = Message.model_validate_json(row["payload"])
+            if row["run_id"] != run_id and message.thinking is not None:
+                message = message.model_copy(update={"thinking": None})
+            messages.append(message)
+        if sum(len(m.model_dump_json().encode()) for m in messages) > byte_limit:
+            raise ArogoError(
+                "context_limit",
+                "History exceeds context limit; start with a new agent identity.",
+            )
+        return tuple(messages)
 
     def history(
         self,

@@ -370,3 +370,56 @@ def test_run_cannot_complete_twice(store):
     with pytest.raises(ArogoError) as caught:
         store.finish(run_id, "succeeded")
     assert caught.value.code == "run_state"
+
+
+class ThinkingToolProvider(DeterministicProvider):
+    """Returns thinking on both the tool-call step and the final step, like Qwen3."""
+
+    def __init__(self):
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        last = request.messages[-1]
+        if last.role == "user":
+            calls = (ToolCall(id=str(uuid4()), name="add", arguments={"a": 2, "b": 3}),)
+            content, thinking = "", "Step reasoning for this run."
+        else:
+            calls, content, thinking = (), f"Result: {last.content}", "Final reasoning."
+        return ProviderResponse(
+            request_id=str(uuid4()),
+            content=content,
+            thinking=thinking,
+            tool_calls=calls,
+            finish_reason="tool_calls" if calls else "stop",
+            usage=Usage(input_tokens=self.count_input_tokens(request), output_tokens=10),
+        )
+
+
+def test_context_resends_only_current_run_thinking_and_keeps_tool_sequences(engine, store):
+    provider = ThinkingToolProvider()
+    engine.providers["deterministic"] = provider
+    send(engine, "add please")
+    tool_turn = provider.requests[1].messages
+    assert tool_turn[1].thinking == "Step reasoning for this run."
+    assert [m.role for m in tool_turn] == ["user", "assistant", "tool"]
+
+    send(engine, "again")
+    later = provider.requests[2].messages
+    assert [m.role for m in later] == ["user", "assistant", "tool", "assistant", "user"]
+    assert later[1].tool_calls and later[2].tool_call_id == later[1].tool_calls[0].id
+    assert all(m.thinking is None for m in later)
+    assert provider.requests[3].messages[-2].thinking == "Step reasoning for this run."
+    persisted = [r["payload"]["thinking"] for r in store.history("pip")]
+    assert persisted.count("Step reasoning for this run.") == 2
+    assert persisted.count("Final reasoning.") == 2
+
+
+def test_large_prior_thinking_no_longer_exhausts_preflight_budget(engine, store):
+    from arogo.models import Message
+
+    run_id = store.start("pip", "Earlier question")
+    store.append("pip", run_id, Message(role="assistant", content="Answer.", thinking="x" * 40_000))
+    store.finish(run_id, "succeeded")
+    assert send(engine, "Hello")["response"] == "Offline demo: Hello"
+    assert store.history("pip")[1]["payload"]["thinking"] == "x" * 40_000
