@@ -1,9 +1,10 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import { agentPath, ApiError, errorText, request } from './api';
-import type { Agent, Health, HistoryRow, Proposal, SkillAssignment, SkillCatalog, SkillRevision } from './api';
+import type { Agent, Health, HistoryRow, ModelCatalog, Proposal, SkillAssignment, SkillCatalog, SkillRevision } from './api';
 import ProposalCard from './ProposalCard';
 import { SkillAssignmentCard, SkillRevisionCard } from './SkillCard';
+import { LocalModels, ModelControl, RunDetails } from './ModelDetails';
 import Robot from './Robot';
 import type { RobotState } from './Robot';
 import Dictation from './Dictation';
@@ -33,6 +34,7 @@ export default function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [skills, setSkills] = useState<SkillCatalog>({ revisions: [], assignments: [] });
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
   const [activeId, setActiveId] = useState(() => new URLSearchParams(location.search).get('agent') ?? 'arogo');
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -58,12 +60,12 @@ export default function App() {
 
   const loadRegistry = useCallback(async () => {
     const version = ++registryVersion.current;
-    const [people, drafts, status, catalog] = await Promise.all([
+    const [people, drafts, status, catalog, localModels] = await Promise.all([
       request<Agent[]>('/agents'), request<Proposal[]>('/agent-proposals'), request<Health>('/health'),
-      request<SkillCatalog>('/skills'),
+      request<SkillCatalog>('/skills'), request<ModelCatalog>('/models'),
     ]);
     if (registryVersion.current !== version) return;
-    setAgents(people); setProposals(drafts); setHealth(status); setSkills(catalog);
+    setAgents(people); setProposals(drafts); setHealth(status); setSkills(catalog); setModelCatalog(localModels);
     return people;
   }, []);
 
@@ -280,7 +282,7 @@ export default function App() {
         <div className="header-actions">{voice.speaking && <button className="quiet" onClick={voice.stop}>Stop speech</button>}
         {agent && <details className="profile" key={agent.id}><summary aria-label={`About ${agent.name}`}>About</summary>
           <div className="profile-panel"><Robot id={agent.id} size={56} /><h2>{agent.name}</h2>
-            <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd>{agent.model}</dd>
+            <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd><ModelControl agent={agent} catalog={modelCatalog} onSaved={loadRegistry} /></dd>
               <dt>Tools</dt><dd>{agent.allowed_tools.join(', ') || 'None'}</dd>
               <dt>Skills</dt><dd>{agent.skills.length ? <ul className="skill-list">{agent.skills.map(ref => {
                 const [skillId, revision] = ref.split('@');
@@ -290,6 +292,7 @@ export default function App() {
                     onClick={() => { void decideSkill(key, `/agents/${encodeURIComponent(agent.id)}/skills/${encodeURIComponent(skillId)}`); }}>Remove</button>
                   {decisions[key]?.error && <span className="inline-error" role="alert">{decisions[key]?.error}</span>}</li>;
               })}</ul> : 'None'}</dd></dl>
+            <LocalModels catalog={modelCatalog} />
             <VoiceSettings voice={voice} name={agent.name} /></div>
         </details>}</div>
       </header>
@@ -322,6 +325,7 @@ export default function App() {
                     {proposalRuns.has(row.run_id) ? <details className="model-note">
                       <summary>Arogo’s original note</summary><MessageText content={row.payload.content} />
                     </details> : <MessageText content={row.payload.content} />}
+                    <RunDetails row={row} />
                     {row.run_skills.length > 0 && <span className="skill-note">Used skill: {row.run_skills.map(ref =>
                       ref.replace(/@(\d+)$/, ' (revision $1)')).join(', ')}</span>}
                     <button className="read-reply" aria-label={voice.speaking === String(row.id) ? 'Stop reading reply' : 'Read reply aloud'}

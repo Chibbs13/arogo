@@ -10,6 +10,8 @@ export interface Agent {
   model: string;
   allowed_tools: string[];
   skills: string[];
+  allowed_models: string[];
+  min_difficulty: 'simple' | 'moderate' | 'complex';
   limits: {
     max_steps: number; max_tool_calls: number; max_total_tokens: number;
     max_output_tokens: number; max_context_bytes: number; max_tool_output_bytes: number;
@@ -20,6 +22,14 @@ export interface HistoryRow {
   id: number; run_id: string; created_at: string;
   run_status: 'running' | 'succeeded' | 'failed' | 'cancelled';
   run_error_code: string | null; run_error_message: string | null; run_skills: string[];
+  run_selection: {
+    mode: string; model: string; reason: string; difficulty: string; signals: string[];
+    escalations: { from: string; to: string; cause: string }[];
+  } | null;
+  run_usage: {
+    calls: number; input_tokens: number | null; output_tokens: number | null;
+    estimated_input_tokens: number | null; duration_ms: number | null;
+  };
   payload: {
     role: 'user' | 'assistant' | 'tool'; content: string;
     tool_calls: { id: string; name: string; arguments: Record<string, unknown> }[];
@@ -40,6 +50,17 @@ export interface SkillAssignment {
   status: Decision; created_at: string; decided_at: string | null;
 }
 export interface SkillCatalog { revisions: SkillRevision[]; assignments: SkillAssignment[] }
+export interface ModelPreference { mode: 'profile' | 'auto' | 'model'; model: string | null }
+export interface LocalModel {
+  provider: string; model: string; available: boolean; unavailable_reason: string | null;
+  context_tokens: number; tools: boolean; thinking: boolean; parameters: string | null;
+  quantization: string | null; tier: string; tier_source: string; memory_estimate_bytes: number | null;
+  observed: { calls: number; output_tokens_per_second: number | null; mean_duration_ms: number } | null;
+}
+export interface ModelCatalog {
+  models: LocalModel[]; memory_budget_bytes: number | null; memory_budget_source: string | null;
+  preferences: Record<string, ModelPreference>;
+}
 export interface Health {
   live_inference: boolean;
   provider_error: { code: string; message: string } | null;
@@ -81,6 +102,7 @@ export function errorText(error: unknown): string {
     if (error.code === 'interrupted') return 'The app restarted before this reply finished. You can send a new message.';
     if (error.code === 'cancelled') return 'This reply was cancelled.';
     if (error.code === 'skill_unapproved') return 'Approve the skill first, then its assignment.';
+    if (['model_unavailable', 'no_compatible_model'].includes(error.code)) return error.message;
   }
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 }

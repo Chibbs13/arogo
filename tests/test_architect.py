@@ -245,4 +245,4 @@ def test_phase1_database_migrates_without_losing_state(tmp_path, config):
     assert upgraded.agent("pip") == config
     assert upgraded.proposals() == []
     with upgraded.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5

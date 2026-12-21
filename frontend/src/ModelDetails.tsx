@@ -1,0 +1,74 @@
+import { useState } from 'react';
+import { errorText, request } from './api';
+import type { Agent, HistoryRow, LocalModel, ModelCatalog, ModelPreference } from './api';
+
+const label = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
+const count = (value: number | null | undefined) => value == null ? 'not reported' : value.toLocaleString();
+const gigabytes = (bytes: number | null) => bytes == null ? 'unknown' : `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+
+// Measured values come from the provider or a clock; the preflight figure is a conservative estimate.
+export function RunDetails({ row }: { row: HistoryRow }) {
+  const selection = row.run_selection;
+  const usage = row.run_usage;
+  if (!selection) return null;
+  const seconds = usage.duration_ms == null ? null : (usage.duration_ms / 1000).toFixed(1);
+  return <details className="run-details"><summary>
+    {selection.model} · {label(selection.difficulty)}{seconds && ` · ${seconds} s`}
+    {selection.escalations.length > 0 && ' · escalated'}</summary>
+    <dl>
+      <dt>Why this model</dt><dd>{selection.reason}</dd>
+      <dt>Difficulty signals</dt><dd>{selection.signals.join(', ') || 'none'}</dd>
+      {selection.escalations.map(e => <div key={`${e.from}-${e.to}`}><dt>Escalation</dt>
+        <dd>{e.from} → {e.to}: {e.cause}</dd></div>)}
+      <dt>Model requests</dt><dd>{usage.calls}</dd>
+      <dt>Tokens (measured)</dt><dd>{count(usage.input_tokens)} in, {count(usage.output_tokens)} out</dd>
+      <dt>Input estimate (preflight bound)</dt><dd>{count(usage.estimated_input_tokens)}</dd>
+      <dt>Inference time (measured)</dt><dd>{seconds ? `${seconds} s` : 'not recorded'}</dd>
+    </dl>
+  </details>;
+}
+
+export function ModelControl({ agent, catalog, onSaved }: {
+  agent: Agent; catalog: ModelCatalog | null; onSaved: () => Promise<unknown>;
+}) {
+  const [state, setState] = useState<{ pending: boolean; error?: string }>({ pending: false });
+  const preference: ModelPreference = catalog?.preferences[agent.id] ?? { mode: 'profile', model: null };
+  const choices = (catalog?.models ?? []).filter(m => m.provider === agent.provider && m.available &&
+    (!agent.allowed_models.length || agent.allowed_models.includes(m.model)));
+  const value = preference.mode === 'model' ? `model:${preference.model}` : preference.mode;
+  async function save(choice: string) {
+    const body = choice.startsWith('model:') ? { mode: 'model', model: choice.slice(6) } : { mode: choice };
+    setState({ pending: true });
+    try {
+      await request(`/agents/${encodeURIComponent(agent.id)}/model`, body);
+      await onSaved();
+      setState({ pending: false });
+    } catch (error) { setState({ pending: false, error: errorText(error) }); }
+  }
+  return <>
+    <label className="sr-only" htmlFor={`model-${agent.id}`}>Model for {agent.name}</label>
+    <select id={`model-${agent.id}`} value={value} disabled={state.pending || !catalog}
+      onChange={event => { void save(event.target.value); }}>
+      <option value="profile">Profile model ({agent.model})</option>
+      <option value="auto">Automatic (local)</option>
+      {choices.map(m => <option key={m.model} value={`model:${m.model}`}>Always {m.model}</option>)}
+    </select>
+    {state.error && <span className="inline-error" role="alert">{state.error}</span>}
+  </>;
+}
+
+export function LocalModels({ catalog }: { catalog: ModelCatalog | null }) {
+  if (!catalog) return null;
+  return <details className="local-models"><summary>Local models ({catalog.models.filter(m => m.available).length} available)</summary>
+    <ul>{catalog.models.map((m: LocalModel) => <li key={`${m.provider}/${m.model}`}>
+      <strong>{m.model}</strong>{m.available ? <>
+        <span>{[m.parameters, m.quantization, `${m.context_tokens.toLocaleString()} context`,
+          m.tools && 'tools', m.thinking && 'reasoning'].filter(Boolean).join(' · ')}</span>
+        <span>Tier {m.tier} ({m.tier_source}); memory about {gigabytes(m.memory_estimate_bytes)} (estimate)</span>
+        {m.observed && <span>Observed: {m.observed.calls} requests
+          {m.observed.output_tokens_per_second != null && `, ${m.observed.output_tokens_per_second} output tokens/s`}</span>}
+      </> : <span>Unavailable: {m.unavailable_reason}</span>}
+    </li>)}</ul>
+    {catalog.memory_budget_bytes != null && <p>Memory limit {gigabytes(catalog.memory_budget_bytes)} ({catalog.memory_budget_source}).</p>}
+  </details>;
+}

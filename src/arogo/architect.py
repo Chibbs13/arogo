@@ -139,6 +139,13 @@ class Architect:
                     "limit_escalation", "Specialist limits cannot exceed Arogo's limits.", 403
                 )
         self.engine.validate_agent(config)
+        declared = self.engine.provider(config).capabilities.models
+        if any(m not in declared for m in config.allowed_models) or (
+            config.allowed_models and config.model not in config.allowed_models
+        ):
+            raise ArogoError(
+                "unsupported_model", "allowed_models must be enabled models including model."
+            )
 
     async def catalog(self, args: Empty) -> Catalog:
         agents = self.engine.store.agents()
@@ -170,11 +177,22 @@ class Architect:
                     if row["status"] != "rejected"
                 ],
                 "models": [
-                    {"provider": key, "model": model, "inference": p.capabilities.inference}
+                    {
+                        "provider": key,
+                        "model": m.model,
+                        "inference": p.capabilities.inference,
+                        "tools": m.tools,
+                        "tier": m.tier,
+                        "parameters": m.parameters,
+                    }
                     for key, p in self.engine.providers.items()
                     if p.capabilities.cost == "free"
-                    for model in p.capabilities.models
+                    for m in p.profiles(key)
+                    if m.available
                 ],
+                "model_routing": "Set model to the default. Optionally restrict automatic "
+                "selection with allowed_models and set min_difficulty for demanding roles; "
+                "the operator decides whether automatic selection is on.",
                 "limits": self.engine.store.agent("arogo").limits.model_dump(),
                 "approval": "Every creation needs explicit API approval of the immutable proposal.",
             }

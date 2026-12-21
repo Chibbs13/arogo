@@ -257,6 +257,31 @@ containing `#skill-id` or one of its keywords as whole words; replies show which
 was used. Skills never change tools, limits or permissions, and Arogo cannot assign
 skills to itself.
 
+## Local model selection
+
+At startup Arogo discovers installed Ollama models (`/api/tags`, `/api/show`) and
+verifies each one. The `--model` model must verify; others that fail (for example cloud
+models) are listed as unavailable. Nothing is downloaded or removed.
+`POST /models/refresh` rediscovers after you install a model. Optional settings:
+
+| Variable | Effect |
+| --- | --- |
+| `AROGO_OLLAMA_MODELS` | Comma-separated allow-list (the `--model` model is always kept) |
+| `AROGO_MODEL_TIERS` | Comma-separated `model=tier` pairs (tier: simple, moderate or complex) overriding inferred tiers |
+| `AROGO_MODEL_MEMORY_GB` | Memory ceiling for estimated model memory (default: system memory) |
+
+Each agent's About panel has a Model control. **Profile model** (the default)
+always uses the agent's configured model. **Automatic** assesses each message
+deterministically and picks the smallest suitable local model. **Always <model>**
+uses exactly that model and fails visibly instead of substituting another. The same
+control is `POST /agents/{id}/model` with `{"mode":"profile"}`, `{"mode":"auto"}` or
+`{"mode":"model","model":"qwen3:4b"}`. `GET /models` lists each model's verified,
+configured, inferred and observed values. Each reply's run details show the model,
+difficulty, reason, any escalation, measured tokens and time, and the preflight
+estimate. Agent profiles may restrict automatic selection with `allowed_models` and
+raise its floor with `min_difficulty`. Selection never changes tools, skills or
+permissions.
+
 Each agent has one conversation. History is paginated with `after_id` and `limit`
 (maximum 200); `latest=true` reads the newest page and `before_id` reads earlier
 messages. History includes durable run status and errors. `GET /runs/{run_id}`
@@ -354,8 +379,8 @@ Character ownership and the stable appearance recipe are documented in
 
 Read [AGENTS.md](AGENTS.md) and the relevant project skills under `skills/` before
 changing behavior. Keep changes small, test observable behavior, and document
-significant decisions. Phase 4A (persistent runtime skills) is implemented; model
-choice and later Phase 4 work have not started.
+significant decisions. Phases 4A (runtime skills) and 4B (local model selection) are
+implemented; Phase 4C (paid providers) has not started.
 
 Licensed under [Apache-2.0](LICENSE). Arogo is independent of Axiom and has no Axiom
 dependency. Dr. Eggbot's conversational agent creation and selected Pstack engineering

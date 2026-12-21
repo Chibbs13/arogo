@@ -1,6 +1,8 @@
 """Ollama's local native API. Cloud models, redirects and credentials are excluded."""
 
 import json
+import os
+import re
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -10,6 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 from .errors import ArogoError
 from .models import ModelName, ProviderResponse, ToolCall, Usage
 from .providers import Capabilities, Request
+from .routing import ModelProfile
 
 
 def local_url(value: str) -> str:
@@ -29,6 +32,11 @@ def local_url(value: str) -> str:
     return value.rstrip("/")
 
 
+def estimate_tokens(request: Request) -> int:
+    # Conservative byte-based preflight with chat-template headroom. Actual usage is reconciled.
+    return len(request.context_bytes()) + 1024 + 128 * len(request.messages)
+
+
 class OllamaProvider:
     def __init__(self, client: httpx.AsyncClient, model: str):
         local_url(str(client.base_url))
@@ -37,6 +45,8 @@ class OllamaProvider:
         self.digest: str | None = None
         self.think: bool | None = None
         self.capabilities = Capabilities((), False, 0, "unknown", inference=True)
+        self.details: dict = {}
+        self.size: int | None = None
 
     async def _json(self, path: str, payload: dict | None = None) -> dict:
         try:
@@ -116,6 +126,13 @@ class OllamaProvider:
                     "unsupported_model", "Ollama model cannot generate chat responses."
                 )
             self.digest = digest
+            details = info.get("details", {})
+            self.details = {
+                key: details[key]
+                for key in ("parameter_size", "quantization_level", "family")
+                if isinstance(details.get(key), str)
+            }
+            self.size = entry["size"]
             self.think = None
             if "thinking" in supported:
                 controls = info.get("thinking", {}).get("values", [])
@@ -133,8 +150,12 @@ class OllamaProvider:
             ) from exc
 
     def count_input_tokens(self, request: Request) -> int:
-        # Conservative byte-based preflight with chat-template headroom. Actual usage is reconciled.
-        return len(request.context_bytes()) + 1024 + 128 * len(request.messages)
+        return estimate_tokens(request)
+
+    def model_capabilities(self, model: str) -> Capabilities:
+        if model not in self.capabilities.models:
+            raise ArogoError("unsupported_model", "Model is not enabled on this Ollama adapter.")
+        return self.capabilities
 
     def _messages(self, request: Request) -> list[dict]:
         messages = [{"role": "system", "content": request.instructions}]
@@ -216,3 +237,164 @@ class OllamaProvider:
             raise ArogoError(
                 "provider_protocol", "Ollama returned an invalid chat response or usage.", 502
             ) from exc
+
+
+def physical_memory_bytes() -> int | None:
+    """Detected system memory, the default ceiling for estimated model memory."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [
+                    ("length", ctypes.c_ulong),
+                    ("load", ctypes.c_ulong),
+                    ("total", ctypes.c_ulonglong),
+                    ("available", ctypes.c_ulonglong),
+                    ("page_total", ctypes.c_ulonglong),
+                    ("page_available", ctypes.c_ulonglong),
+                    ("virtual_total", ctypes.c_ulonglong),
+                    ("virtual_available", ctypes.c_ulonglong),
+                    ("extended", ctypes.c_ulonglong),
+                ]
+
+            status = Status(length=ctypes.sizeof(Status))
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return int(status.total)
+            return None
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def parameters_billions(value: str | None) -> float | None:
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)([MBT])", value or "")
+    if match is None:
+        return None
+    return float(match[1]) * {"M": 0.001, "B": 1, "T": 1000}[match[2]]
+
+
+class LocalModels:
+    """Registry of installed local Ollama models behind the existing provider contract.
+
+    Discovery runs at startup and on explicit refresh, never per execution step. Each model
+    keeps its own verified adapter, which still re-verifies before every request. Nothing is
+    downloaded, installed or deleted.
+    """
+
+    MAX_MODELS = 32
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        selected: str,
+        *,
+        allowed: tuple[str, ...] = (),
+        tiers: dict[str, str] | None = None,
+        memory_limit: int | None = None,
+    ):
+        self.client = client
+        self.selected = TypeAdapter(ModelName).validate_python(selected)
+        self.allowed = allowed
+        self.tiers = dict(tiers or {})
+        self.memory_budget = memory_limit or physical_memory_bytes()
+        self.memory_source = "configured" if memory_limit else "detected system memory"
+        self.adapters: dict[str, OllamaProvider] = {}
+        self.unavailable: dict[str, str] = {}
+        self.capabilities = Capabilities((), False, 0, "unknown", inference=True)
+
+    async def verify(self) -> None:
+        """Discover installed models; fail like one adapter if `selected` is unusable."""
+        tags = await OllamaProvider(self.client, self.selected)._json("/api/tags")
+        try:
+            names = [m["name"] for m in tags["models"] if isinstance(m["name"], str)]
+        except (KeyError, TypeError) as exc:
+            raise ArogoError(
+                "provider_protocol", "Ollama returned an invalid model list.", 502
+            ) from exc
+        if self.allowed:
+            names = [n for n in names if n in self.allowed or n == self.selected]
+        adapters, unavailable, failure = {}, {}, None
+        for name in names[: self.MAX_MODELS]:
+            try:
+                adapter = OllamaProvider(self.client, name)
+                await adapter.verify()
+                adapters[name] = adapter
+            except (ArogoError, ValidationError) as exc:
+                unavailable[name] = exc.code if isinstance(exc, ArogoError) else "invalid_name"
+                if name == self.selected:
+                    failure = exc
+        if self.selected not in adapters:
+            if isinstance(failure, ArogoError):
+                raise failure
+            raise ArogoError(
+                "model_not_installed",
+                "Configured model is absent; pull it explicitly in Ollama.",
+                503,
+            )
+        self.adapters, self.unavailable = adapters, unavailable
+        self.capabilities = Capabilities(
+            tuple(adapters),
+            any(a.capabilities.supports_tools for a in adapters.values()),
+            max(a.capabilities.context_tokens for a in adapters.values()),
+            "free",
+            inference=True,
+        )
+
+    def _adapter(self, model: str) -> OllamaProvider:
+        adapter = self.adapters.get(model)
+        if adapter is None:
+            raise ArogoError("unsupported_model", "Model is not an enabled local model.")
+        return adapter
+
+    def model_capabilities(self, model: str) -> Capabilities:
+        return self._adapter(model).capabilities
+
+    def count_input_tokens(self, request: Request) -> int:
+        return estimate_tokens(request)
+
+    async def complete(self, request: Request) -> ProviderResponse:
+        return await self._adapter(request.model).complete(request)
+
+    def profiles(self, provider_id: str) -> list[ModelProfile]:
+        result = []
+        for name, adapter in self.adapters.items():
+            details = adapter.details
+            billions = parameters_billions(details.get("parameter_size"))
+            if name in self.tiers:
+                tier, source = self.tiers[name], "configured"
+            elif billions is None:
+                tier, source = "moderate", "inferred default (size unknown)"
+            else:
+                tier = "simple" if billions < 2.5 else "moderate" if billions < 10 else "complex"
+                source = "inferred from parameters"
+            label = f"{name} {details.get('family', '')}".lower()
+            domains = tuple(
+                domain
+                for domain, words in (("code", ("coder", "code")), ("math", ("math",)))
+                if any(word in label for word in words)
+            )
+            result.append(
+                ModelProfile(
+                    provider_id,
+                    name,
+                    True,
+                    context_tokens=adapter.capabilities.context_tokens,
+                    tools=adapter.capabilities.supports_tools,
+                    thinking=adapter.think is not None,
+                    parameters=details.get("parameter_size"),
+                    quantization=details.get("quantization_level"),
+                    family=details.get("family"),
+                    size_bytes=adapter.size,
+                    tier=tier,
+                    tier_source=source,
+                    domains=domains,
+                    # Weights plus 20% for context cache and runtime: an estimate.
+                    memory_estimate_bytes=int(adapter.size * 1.2) if adapter.size else None,
+                )
+            )
+        result += [
+            ModelProfile(provider_id, name, False, unavailable_reason=code)
+            for name, code in self.unavailable.items()
+        ]
+        return result

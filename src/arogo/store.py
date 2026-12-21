@@ -6,7 +6,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from .errors import ArogoError
-from .models import AgentConfig, Message, ProviderResponse, SkillDraft, VoicePreference
+from .models import (
+    AgentConfig,
+    Message,
+    ModelPreference,
+    ProviderResponse,
+    SkillDraft,
+    VoicePreference,
+)
 from .skills import encode, split_ref
 
 
@@ -24,6 +31,7 @@ class Store:
                 "002_agent_proposals.sql",
                 "003_voice_preferences.sql",
                 "004_runtime_skills.sql",
+                "005_model_selection.sql",
             )
             if version > len(migrations):
                 raise ArogoError(
@@ -157,8 +165,12 @@ class Store:
         with self.connect() as db:
             rows = db.execute(
                 "SELECT m.*, r.status AS run_status, r.error_code AS run_error_code, "
-                "r.error_message AS run_error_message, r.skills AS run_skills "
-                "FROM messages m JOIN runs r ON r.id=m.run_id "
+                "r.error_message AS run_error_message, r.skills AS run_skills, "
+                "r.selection AS run_selection, (SELECT json_object('calls', count(*), "
+                "'input_tokens', sum(input_tokens), 'output_tokens', sum(output_tokens), "
+                "'estimated_input_tokens', sum(estimated_input_tokens), "
+                "'duration_ms', sum(duration_ms)) FROM provider_calls p WHERE p.run_id=r.id) "
+                "AS run_usage FROM messages m JOIN runs r ON r.id=m.run_id "
                 f"WHERE {where} ORDER BY m.id {direction} LIMIT ?",
                 (*args, limit),
             ).fetchall()
@@ -169,6 +181,8 @@ class Store:
                 **dict(row),
                 "payload": Message.model_validate_json(row["payload"]).model_dump(),
                 "run_skills": json.loads(row["run_skills"] or "[]"),
+                "run_selection": json.loads(row["run_selection"] or "null"),
+                "run_usage": json.loads(row["run_usage"]),
             }
             for row in rows
         ]
@@ -187,13 +201,21 @@ class Store:
                 )
 
     def record_usage(
-        self, run_id: str, provider: str, model: str, response: ProviderResponse
+        self,
+        run_id: str,
+        provider: str,
+        model: str,
+        response: ProviderResponse,
+        estimated_input_tokens: int | None = None,
+        duration_ms: int | None = None,
     ) -> None:
+        """Tokens are provider-reported; the estimate is the preflight bound; time is measured."""
         with self.connect() as db:
             db.execute(
                 """INSERT INTO provider_calls
-                   (run_id, provider, model, request_id, input_tokens, output_tokens, cost_usd)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                   (run_id, provider, model, request_id, input_tokens, output_tokens, cost_usd,
+                    estimated_input_tokens, duration_ms)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     run_id,
                     provider,
@@ -202,8 +224,53 @@ class Store:
                     response.usage.input_tokens,
                     response.usage.output_tokens,
                     response.usage.cost_usd,
+                    estimated_input_tokens,
+                    duration_ms,
                 ),
             )
+
+    def record_selection(self, run_id: str, selection: dict) -> None:
+        with self.connect() as db:
+            db.execute("UPDATE runs SET selection=? WHERE id=?", (json.dumps(selection), run_id))
+
+    def model_preference(self, agent_id: str) -> ModelPreference:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT mode, model FROM model_preferences WHERE agent_id=?", (agent_id,)
+            ).fetchone()
+        return ModelPreference(**dict(row)) if row else ModelPreference()
+
+    def model_preferences(self) -> dict[str, ModelPreference]:
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM model_preferences").fetchall()
+        return {r["agent_id"]: ModelPreference(mode=r["mode"], model=r["model"]) for r in rows}
+
+    def save_model_preference(self, agent_id: str, preference: ModelPreference) -> None:
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO model_preferences(agent_id, mode, model) VALUES (?, ?, ?) "
+                "ON CONFLICT(agent_id) DO UPDATE SET mode=excluded.mode, model=excluded.model",
+                (agent_id, preference.mode, preference.model),
+            )
+
+    def model_stats(self) -> dict[str, dict]:
+        """Observed performance from measured provider calls."""
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT provider, model, count(*) AS calls, sum(output_tokens) AS output_tokens,
+                   sum(duration_ms) AS duration_ms FROM provider_calls
+                   WHERE duration_ms IS NOT NULL GROUP BY provider, model"""
+            ).fetchall()
+        return {
+            f"{r['provider']}/{r['model']}": {
+                "calls": r["calls"],
+                "output_tokens_per_second": round(r["output_tokens"] * 1000 / r["duration_ms"], 1)
+                if r["duration_ms"]
+                else None,
+                "mean_duration_ms": round(r["duration_ms"] / r["calls"]),
+            }
+            for r in rows
+        }
 
     def receipt(self, run_id: str, call_id: str, tool: str, status: str, result=None) -> None:
         with self.connect() as db:
@@ -229,6 +296,7 @@ class Store:
         return {
             **dict(row),
             "skills": json.loads(row["skills"] or "[]"),
+            "selection": json.loads(row["selection"] or "null"),
             "provider_calls": [dict(r) for r in usage],
             "tool_receipts": [dict(r) for r in tools],
         }
@@ -496,9 +564,13 @@ class Store:
     def upgrade_agent(self, expected: AgentConfig, config: AgentConfig) -> None:
         """Compare-and-swap for host-defined profile upgrades; never overwrites other edits."""
         with self.connect() as db:
-            changed = db.execute(
-                "UPDATE agents SET config=? WHERE id=? AND config=?",
-                (config.model_dump_json(), expected.id, expected.model_dump_json()),
-            ).rowcount
-        if changed != 1:
-            raise ArogoError("profile_changed", "Agent profile changed; upgrade not applied.", 409)
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT config FROM agents WHERE id=?", (expected.id,)).fetchone()
+            # Compare parsed profiles: older rows lack fields that later versions add by default.
+            if row is None or AgentConfig.model_validate_json(row["config"]) != expected:
+                raise ArogoError(
+                    "profile_changed", "Agent profile changed; upgrade not applied.", 409
+                )
+            db.execute(
+                "UPDATE agents SET config=? WHERE id=?", (config.model_dump_json(), expected.id)
+            )

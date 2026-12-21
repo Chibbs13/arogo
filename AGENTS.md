@@ -11,8 +11,9 @@ Start with `skills/platform-build/SKILL.md`. Load companion skills only as neede
 - `build-chat-ui`: messaging interface and interaction design.
 - `verify-build`: tests, debugging, review and evidence for completion claims.
 
-Current scope is Phase 4A: persistent, operator-approved runtime skills (complete).
-Do not begin Phase 4B (model choice) or later work without a request. Keep provider
+Current scope is Phase 4B: deterministic local model selection (complete; Phase 4A
+skills remain). Do not begin Phase 4C (paid providers) or later work without a request.
+Model selection never grants tools, skills or permissions. Keep provider
 logic behind the shared contract; deny unknown capabilities and permissions. Never
 silently select a paid provider. Skills are instructions only and never grant tools.
 

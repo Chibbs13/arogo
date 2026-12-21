@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 ModelName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")]
@@ -38,6 +38,9 @@ class AgentConfig(Model):
     allowed_tools: tuple[Identifier, ...] = ()
     skills: tuple[SkillRef, ...] = ()
     limits: Limits = Field(default_factory=Limits)
+    # Automatic selection may use only these models (empty: any enabled model of `provider`).
+    allowed_models: Annotated[tuple[ModelName, ...], Field(max_length=16)] = ()
+    min_difficulty: Literal["simple", "moderate", "complex"] = "simple"
 
 
 class Skill(Model):
@@ -87,6 +90,19 @@ class ProviderResponse(Model):
 
 class SendMessage(Model):
     content: Text
+
+
+class ModelPreference(Model):
+    """Operator choice: the profile model, automatic selection, or one explicit model."""
+
+    mode: Literal["profile", "auto", "model"] = "profile"
+    model: ModelName | None = None
+
+    @model_validator(mode="after")
+    def _explicit_model(self):
+        if (self.mode == "model") != (self.model is not None):
+            raise ValueError("model is required exactly when mode is 'model'")
+        return self
 
 
 class VoicePreference(Model):

@@ -1,11 +1,12 @@
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import uuid4
 
 from .errors import ArogoError
 from .models import Message, ProviderResponse, ToolCall, Usage
+from .routing import ModelProfile
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,14 @@ class Request:
 class Provider(Protocol):
     capabilities: Capabilities
 
+    def model_capabilities(self, model: str) -> Capabilities:
+        """Capabilities of one declared model; raise unsupported_model otherwise."""
+        ...
+
+    def profiles(self, provider_id: str) -> list[ModelProfile]:
+        """Registry entries for model selection; built once, not per execution step."""
+        ...
+
     def count_input_tokens(self, request: Request) -> int:
         """Conservative preflight token bound including schemas; actual usage is reconciled."""
         ...
@@ -53,6 +62,26 @@ class DeterministicProvider:
     """Offline protocol demonstration, not an AI model. One UTF-8 byte is one test token."""
 
     capabilities = Capabilities(("deterministic-v1",), True, 1_000_000, "free")
+
+    def model_capabilities(self, model: str) -> Capabilities:
+        if model not in self.capabilities.models:
+            raise ArogoError(
+                "unsupported_model", "Model is not declared by the configured provider."
+            )
+        return replace(self.capabilities, models=(model,))
+
+    def profiles(self, provider_id: str) -> list[ModelProfile]:
+        return [
+            ModelProfile(
+                provider_id,
+                model,
+                True,
+                context_tokens=self.capabilities.context_tokens,
+                tools=self.capabilities.supports_tools,
+                tier_source="default (no model metadata)",
+            )
+            for model in self.capabilities.models
+        ]
 
     def count_input_tokens(self, request: Request) -> int:
         return len(request.context_bytes())

@@ -385,3 +385,140 @@ all three steps, with a peak estimate of 23,132 against 4,641 actual tokens.
 Visible history is still counted as one byte per token, about 4.5 times actual for
 this model. A long conversation therefore still stops explicitly near 30 KB of visible
 text. Lifting that safely would need exact tokenization, which is not implemented.
+
+## Phase 4B: deterministic local model selection
+
+### Registry
+
+`LocalModels` (in `ollama.py`) implements the existing provider contract for every
+installed Ollama model. At startup, and only on explicit `POST /models/refresh`, it
+reads `/api/tags` and verifies each model with the existing single-model adapter.
+That adapter still re-verifies its own model before every request (Phase 2 rule).
+Discovery never runs per execution step and never pulls, installs or deletes models.
+The `--model` model must verify, and startup failure semantics are unchanged. Other
+models that fail verification, such as cloud models, are listed as unavailable with
+their error code.
+
+Each `ModelProfile` separates its sources:
+
+- **Verified from Ollama metadata:** context capacity (capped at 32,768), tool and
+  thinking support, parameter size, quantization, family and file size.
+- **Configured:** tier (`AROGO_MODEL_TIERS`), allow-list (`AROGO_OLLAMA_MODELS`) and
+  memory limit (`AROGO_MODEL_MEMORY_GB`).
+- **Inferred:** tier from parameter count (<2.5B simple, <10B moderate, otherwise
+  complex; unknown sizes default to moderate), code or math specialty from the
+  name or family, and a memory estimate of 1.2 × the file size.
+- **Detected:** system memory, the default memory limit when none is configured.
+  GPU memory is not detected.
+- **Observed:** requests and output tokens per second, aggregated from measured
+  `provider_calls`. These are informational and do not affect selection.
+
+Structured output is not listed as a model capability. Tool-argument validity is
+enforced by the engine instead.
+
+The provider contract gains `model_capabilities(model)` and `profiles(provider_id)`.
+The engine now checks the selected model's own capabilities rather than one
+provider-wide value. No second engine, loop or inference path was added.
+
+### Difficulty assessment
+
+`routing.assess()` adds up explainable signals:
+
+| Signal | Points |
+| --- | --- |
+| Code block | +2 |
+| Coding request | +1 |
+| Proof or advanced mathematics | +2 |
+| Equation | +1 |
+| Three or more requested parts or steps | +2 |
+| Two requested parts or steps | +1 |
+| Planning or analysis | +1 |
+| Tool-assisted agent | +1 |
+| Structured (nested) tool arguments | +1 |
+| Estimated input above half of capacity | +1 |
+| Message over 1,500 characters | +1 |
+
+Totals of 0–1 are simple, 2–3 moderate and 4 or more complex. The agent's
+`min_difficulty` raises the floor. Length and vocabulary are individual signals among
+structural ones (tools, schemas, context and agent profile), so neither alone decides.
+The signals are recorded with each run.
+
+### Selection precedence
+
+1. **Explicit user selection** (`mode=model`): exactly that model. If it is
+   unavailable or incompatible, the run fails with `model_unavailable`; no other
+   model is substituted.
+2. **Profile model** (`mode=profile`, the default for every agent, including those
+   existing before this phase): the agent's configured `model`, exactly as before.
+3. **Automatic** (`mode=auto`). Hard filters run first: availability, the agent's
+   `allowed_models`, verified tool support when tools are assigned, conservative
+   input estimate plus a 1,024-token output reserve within capacity, and estimated
+   memory within the limit. Among models whose tier meets the difficulty, the choice
+   prefers a matching specialty, then thinking support for complex work, then the
+   smallest file size. If no model is rated high enough, the highest-rated eligible
+   model is used and the reason says so. With one eligible model the reason is
+   "Only compatible local model".
+
+Preferences are operator choices stored in `model_preferences` (migration 005), like
+voice preferences. They are not profile edits. Selection runs once per run, costs
+about 19 µs for eight models, adds no inference, and is recorded in `runs.selection`.
+Selection cannot change tools, skills, limits or grants: schemas still come from
+`allowed_tools` and operator grants, and pinned skills load exactly as in Phase 4A.
+Arogo may propose `allowed_models` and `min_difficulty` in a new profile. Approval
+validates that the listed models are enabled and include `model`.
+
+### Bounded escalation
+
+Escalation applies only in automatic mode, at most once per run, to a model with a
+higher tier or larger size, or to a larger context for capacity failures. The causes are:
+
+- invalid model output (`provider_protocol`);
+- malformed tool arguments (`tool_arguments`);
+- inference failure (`provider_failed`);
+- the model becoming unavailable (`model_not_installed`);
+- preflight context capacity, when it is the binding limit.
+
+`tool_denied`, `duplicate_tool_call`, output-length, timeout and budget failures stay
+fatal. Escalation happens only inside the model-request and validation block, before
+any tool in that response runs. Earlier completed tool calls and results stay in
+context and are never replayed. The escalated request uses the run's next normal
+step, so the step, token, tool and time limits are unchanged. Each attempt's usage
+is recorded, and the escalation's source, target and cause are stored with the run.
+An identical failure is not retried on the same model, since temperature 0 would
+reproduce it.
+
+### Observability
+
+`GET /models` lists the registry, memory limit and preferences.
+`POST /agents/{id}/model` sets a preference; an explicit model is validated against
+the profile's restriction and its capabilities. `provider_calls` now records
+`duration_ms` (engine-measured) and `estimated_input_tokens` (the preflight upper
+bound) beside the provider-reported tokens. History rows include the run's selection
+and a usage summary. The UI shows these in a collapsible line under each reply, plus
+a Model control and a local model list in About. Each value is labelled as measured
+or estimated.
+
+### Compatibility
+
+`AgentConfig` gained optional `allowed_models` and `min_difficulty` with defaults,
+so existing profiles validate unchanged. The Phase 4A master-upgrade compare-and-swap
+now compares parsed profiles rather than JSON text, because older rows lack the new
+default fields.
+
+### Known limitations and future models
+
+- Tiers are inferred from parameter count unless configured; that is a weak proxy,
+  and a larger model is not assumed better for every task. Configure tiers for
+  models whose quality is known.
+- Assessment uses fixed heuristics and can misjudge requests. Profile mode
+  bypasses selection entirely.
+- Neither GPU memory nor current load is measured. The memory filter uses a file-size
+  estimate.
+- Because every model shares the 32K context cap, capacity escalation helps only when
+  a model's native context is smaller than the cap.
+- Escalation cannot help when only one model is installed.
+
+A new local model becomes available after it is installed and either `POST
+/models/refresh` or a restart. A future provider (Phase 4C) would implement
+`model_capabilities` and `profiles` on the same contract and remain subject to the
+spending policy.

@@ -2,6 +2,7 @@ import asyncio
 import os
 import sqlite3
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import asdict
 from importlib.resources import files
 from pathlib import Path
 from typing import Annotated
@@ -25,12 +26,33 @@ from .architect import (
 from .engine import Engine
 from .errors import ArogoError
 from .instance import single_instance
-from .models import AgentConfig, SendMessage, Skill, VoicePreference
-from .ollama import OllamaProvider, local_url
+from .models import AgentConfig, ModelPreference, SendMessage, Skill, VoicePreference
+from .ollama import LocalModels, local_url
 from .providers import DeterministicProvider, Provider
 from .speech import MAX_AUDIO_BYTES, OfflineSpeech
 from .store import Store
 from .tools import ToolRegistry, default_registry
+
+
+def local_model_settings() -> dict:
+    """Operator restrictions: AROGO_OLLAMA_MODELS allow-list, AROGO_MODEL_TIERS
+    (model=simple|moderate|complex, comma-separated) and AROGO_MODEL_MEMORY_GB."""
+    allowed = tuple(
+        m.strip() for m in os.environ.get("AROGO_OLLAMA_MODELS", "").split(",") if m.strip()
+    )
+    tiers = {}
+    for item in os.environ.get("AROGO_MODEL_TIERS", "").split(","):
+        if item.strip():
+            name, _, tier = item.strip().rpartition("=")
+            if not name or tier not in {"simple", "moderate", "complex"}:
+                raise ArogoError("model_configuration", "AROGO_MODEL_TIERS uses model=tier pairs.")
+            tiers[name] = tier
+    memory = os.environ.get("AROGO_MODEL_MEMORY_GB")
+    try:
+        limit = int(float(memory) * 1024**3) if memory else None
+    except ValueError as exc:
+        raise ArogoError("model_configuration", "AROGO_MODEL_MEMORY_GB must be a number.") from exc
+    return {"allowed": allowed, "tiers": tiers, "memory_limit": limit}
 
 
 def create_app(
@@ -75,7 +97,7 @@ def create_app(
                         timeout=120.0,
                     )
                 )
-                provider = OllamaProvider(client, selected)
+                provider = LocalModels(client, selected, **local_model_settings())
                 try:
                     await provider.verify()
                     enabled["ollama"] = provider
@@ -185,6 +207,46 @@ def create_app(
             "live_inference": any(p.capabilities.inference for p in enabled.values()),
             "provider_error": request.app.state.provider_error,
         }
+
+    @app.get("/models")
+    async def models(request: Request):
+        engine = request.app.state.engine
+        stats = engine.store.model_stats()
+        listed = []
+        for key, provider in engine.providers.items():
+            for profile in provider.profiles(key):
+                entry = asdict(profile)
+                entry["observed"] = stats.get(f"{key}/{profile.model}")
+                listed.append(entry)
+        local = engine.providers.get("ollama")
+        return {
+            "models": listed,
+            "memory_budget_bytes": getattr(local, "memory_budget", None),
+            "memory_budget_source": getattr(local, "memory_source", None),
+            "preferences": engine.store.model_preferences(),
+        }
+
+    @app.post("/models/refresh")
+    async def refresh_models(request: Request):
+        # Explicit operator action; discovery never runs per execution step.
+        local = request.app.state.engine.providers.get("ollama")
+        if not isinstance(local, LocalModels):
+            raise ArogoError("provider_unavailable", "Local model discovery is not enabled.", 503)
+        await local.verify()
+        return await models(request)
+
+    @app.post("/agents/{agent_id}/model", response_model=ModelPreference)
+    async def save_model(agent_id: str, preference: ModelPreference, request: Request):
+        engine = request.app.state.engine
+        agent = engine.store.agent(agent_id)
+        if preference.mode == "model":
+            if agent.allowed_models and preference.model not in agent.allowed_models:
+                raise ArogoError(
+                    "model_restricted", "This agent's profile does not allow that model.", 403
+                )
+            engine.validate_agent(agent, preference.model)
+        engine.store.save_model_preference(agent_id, preference)
+        return preference
 
     @app.get("/agents", response_model=list[AgentConfig])
     async def agents(request: Request):
