@@ -16,6 +16,9 @@ class Capabilities:
     context_tokens: int
     cost: str  # Only "free" is accepted; "unknown" is never free.
     inference: bool = False
+    # Set only when the provider reports full-prompt input tokens even with prompt caching
+    # (verified for Ollama); identifies the exact model build. Enables calibrated estimates.
+    prompt_revision: str | None = None
 
 
 @dataclass(frozen=True)

@@ -45,6 +45,8 @@ class Assessment:
     needs_tools: bool
     domain: str | None
     estimated_input_tokens: int
+    # Per-model input estimates for the context-fit check (calibration is model-specific).
+    estimates: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -86,7 +88,12 @@ class Selection:
 
 
 def assess(
-    agent: AgentConfig, message: str, schemas: tuple[dict, ...], estimate: int, context: int
+    agent: AgentConfig,
+    message: str,
+    schemas: tuple[dict, ...],
+    estimate: int,
+    context: int,
+    estimates: dict | None = None,
 ) -> Assessment:
     """Explainable additive score over structural, content and agent signals."""
     signals: list[tuple[int, str]] = []
@@ -127,7 +134,9 @@ def assess(
     if floor > level:
         level = floor
         reasons.append(f"agent minimum {agent.min_difficulty}")
-    return Assessment(LEVELS[level], score, tuple(reasons), bool(schemas), domain, estimate)
+    return Assessment(
+        LEVELS[level], score, tuple(reasons), bool(schemas), domain, estimate, estimates or {}
+    )
 
 
 def _nested(schema: dict) -> bool:
@@ -150,7 +159,10 @@ def eligible(
             rejected[p.model] = "not allowed by agent profile"
         elif assessment.needs_tools and not p.tools:
             rejected[p.model] = "no verified tool support"
-        elif assessment.estimated_input_tokens + output_reserve > p.context_tokens:
+        elif (
+            assessment.estimates.get(p.model, assessment.estimated_input_tokens) + output_reserve
+            > p.context_tokens
+        ):
             rejected[p.model] = "insufficient context capacity"
         elif memory_budget and p.memory_estimate_bytes and p.memory_estimate_bytes > memory_budget:
             rejected[p.model] = "estimated memory exceeds the resource limit"

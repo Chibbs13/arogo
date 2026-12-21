@@ -60,3 +60,78 @@ the header at 390 px wide; the header wraps but does not overflow.
 | smoke_api.py | Passed |
 | Frontend check, build | Passed |
 | Browser Edge / Chromium | 18 / 18 passed |
+
+## 3. Calibrated input-token estimate
+
+### Prompt-cache precondition (live, Ollama 0.40.22, `qwen3:4b`)
+
+`.local/token-calibration/cache_probe.py` sent a cold request, the same request again,
+a request extending the cached prefix, and the extended request cold:
+
+| Variant | Cold | Repeated | Extended prefix | Extended, cold |
+| --- | --- | --- | --- | --- |
+| Plain | 635 | 635 (7 ms vs 127 ms) | 658 (12 ms) | 658 (139 ms) |
+| Tools and thinking | 754 | 754 (9 ms vs 160 ms) | 777 (13 ms) | 777 (149 ms) |
+
+The cache was clearly hit (prompt time fell about 15×), but `prompt_eval_count` never
+dropped below the full prompt size. Calibration was therefore built.
+
+### Tests
+
+`tests/test_calibration.py` (7 tests) uses a fake provider that reports full-prompt
+counts. It covers:
+
+- the exact formula: measured base plus added bytes plus 128 per added message;
+- the same value in the selection record and in history's usage summary;
+- tool steps calibrating from the previous step;
+- a base containing 8 KB of earlier thinking staying an upper bound once that thinking
+  is no longer sent;
+- every fallback: a different model, a new digest, changed tools, an activated skill
+  (an inactive one still calibrates), a new conversation, the first step after an
+  escalation, and a provider without `prompt_revision`;
+- failed runs never serving as a base;
+- an under-estimate still failing the run with `token_limit`.
+
+Three migration tests now expect schema 7.
+
+### Live measurements: the Phase 4B tasks repeated
+
+These ran the real engine in-process against Ollama with isolated data. For every call
+the old formula was computed on the same request beside the new estimate.
+
+| Task (calls) | Old estimate per call | New estimate (basis) | Actual input tokens | Outcome |
+| --- | --- | --- | --- | --- |
+| Euclid simple (1) | 1,403 | 1,403 (no base yet) | 42 | succeeded |
+| Euclid moderate (1) | 1,953 | 635 (calibrated) | 80 | succeeded |
+| Euclid complex (1) | 2,747 | 917 (calibrated) | 197 | succeeded |
+| Tally tool (2) | 1,738 / 3,893 | 1,738 (no base) / 2,434 (calibrated) | 236 / 747 | succeeded |
+| Arogo creation (3) | 7,418 / 15,404 / 28,180 | 7,418 / 9,540 / 15,917 | 1,511 / 3,098 / 6,019 | succeeded |
+
+The Phase 4B record, from different runs with the old code, showed the same pattern:
+Arogo creation summed to 48,005 estimated against 9,942 actual.
+
+### Live long-chat check
+
+Euclid then received twelve notes of about 4 KB each, each asking for a one-word reply.
+First-step figures:
+
+| Note | Old estimate | New estimate | Actual |
+| --- | --- | --- | --- |
+| 1 | 8,800 | 6,293 | 1,401 |
+| 6 | 31,040 | 8,704 | 4,916 |
+| 7 | **35,488** | 9,407 | 5,619 |
+| 12 | **57,730** | 12,924 | 9,136 |
+
+From note 7 the old estimate exceeds the 32,768-token cap, so the old code would have
+stopped each run with `token_limit` before calling the model. All twelve runs succeeded
+with calibration, and every new estimate stayed above the actual count.
+
+| Check | Result |
+| --- | --- |
+| pytest Windows / WSL | 193 / 193 passed |
+| ruff check, ruff format --check | Passed |
+| smoke_api.py | Passed |
+| Frontend check, build | Passed |
+| Browser Edge / Chromium | 18 / 18 passed |
+
+**Not verified:** behaviour on other Ollama versions, and models other than `qwen3:4b`.

@@ -33,6 +33,7 @@ class Store:
                 "004_runtime_skills.sql",
                 "005_model_selection.sql",
                 "006_context_starts.sql",
+                "007_prompt_calibration.sql",
             )
             if version > len(migrations):
                 raise ArogoError(
@@ -122,8 +123,13 @@ class Store:
             )
 
     def context(self, agent_id: str, run_id: str, byte_limit: int) -> tuple[Message, ...]:
-        """Model context: history after the operator's conversation start, with thinking
-        only from the current run.
+        return tuple(m for _, m in self.context_rows(agent_id, run_id, byte_limit))
+
+    def context_rows(
+        self, agent_id: str, run_id: str, byte_limit: int
+    ) -> list[tuple[int, Message]]:
+        """Model context with message IDs: history after the operator's conversation
+        start, with thinking only from the current run.
 
         Messages before a "New conversation" boundary stay in history but are not sent.
         Earlier runs' thinking stays persisted and visible in history, but is not resent:
@@ -132,7 +138,7 @@ class Store:
         """
         with self.connect() as db:
             rows = db.execute(
-                """SELECT m.run_id, m.payload FROM messages m JOIN runs r ON r.id=m.run_id
+                """SELECT m.id, m.run_id, m.payload FROM messages m JOIN runs r ON r.id=m.run_id
                    WHERE m.agent_id=? AND (r.status='succeeded' OR r.id=?)
                    AND m.id > COALESCE(
                        (SELECT after_message_id FROM context_starts WHERE agent_id=m.agent_id), 0)
@@ -144,13 +150,13 @@ class Store:
             message = Message.model_validate_json(row["payload"])
             if row["run_id"] != run_id and message.thinking is not None:
                 message = message.model_copy(update={"thinking": None})
-            messages.append(message)
-        if sum(len(m.model_dump_json().encode()) for m in messages) > byte_limit:
+            messages.append((row["id"], message))
+        if sum(len(m.model_dump_json().encode()) for _, m in messages) > byte_limit:
             raise ArogoError(
                 "context_limit",
                 "Conversation history is full; start a new conversation for this agent.",
             )
-        return tuple(messages)
+        return messages
 
     def history(
         self,
@@ -214,14 +220,20 @@ class Store:
         response: ProviderResponse,
         estimated_input_tokens: int | None = None,
         duration_ms: int | None = None,
+        prompt: dict | None = None,
     ) -> None:
-        """Tokens are provider-reported; the estimate is the preflight bound; time is measured."""
+        """Tokens are provider-reported; the estimate is the preflight bound; time is measured.
+
+        `prompt` records the prompt key, context range and estimate basis for calibration.
+        """
+        prompt = prompt or {}
         with self.connect() as db:
             db.execute(
                 """INSERT INTO provider_calls
                    (run_id, provider, model, request_id, input_tokens, output_tokens, cost_usd,
-                    estimated_input_tokens, duration_ms)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    estimated_input_tokens, duration_ms, prompt_key, context_first_id,
+                    context_last_id, context_count, estimate_basis)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     run_id,
                     provider,
@@ -232,8 +244,29 @@ class Store:
                     response.usage.cost_usd,
                     estimated_input_tokens,
                     duration_ms,
+                    prompt.get("key"),
+                    prompt.get("first"),
+                    prompt.get("last"),
+                    prompt.get("count"),
+                    prompt.get("basis"),
                 ),
             )
+
+    def calibration_base(self, agent_id: str, run_id: str, prompt_key: str) -> dict | None:
+        """Latest measured call with this exact prompt shape, from this run or an earlier
+        succeeded run, whose whole context lies after the current conversation start."""
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT p.input_tokens, p.context_first_id AS first,
+                   p.context_last_id AS last, p.context_count AS count
+                   FROM provider_calls p JOIN runs r ON r.id=p.run_id
+                   WHERE r.agent_id=? AND p.prompt_key=? AND (r.status='succeeded' OR r.id=?)
+                   AND p.context_first_id > COALESCE(
+                       (SELECT after_message_id FROM context_starts WHERE agent_id=?), 0)
+                   ORDER BY p.id DESC LIMIT 1""",
+                (agent_id, prompt_key, run_id, agent_id),
+            ).fetchone()
+        return dict(row) if row else None
 
     def record_selection(self, run_id: str, selection: dict) -> None:
         with self.connect() as db:

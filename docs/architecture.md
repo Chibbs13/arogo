@@ -552,3 +552,54 @@ cannot reach it. The UI puts New conversation in the agent header next to About,
 from the sidebar's New agent, and asks for confirmation first. A divider reading
 "Earlier messages are not sent to <name>" marks the boundary. A failed run from before
 the boundary no longer shows as the current error.
+
+### Calibrated input-token estimates
+
+**Precondition checked first.** On Ollama 0.40.22 with `qwen3:4b`, `prompt_eval_count`
+stayed the full prompt size even when the prompt cache was hit:
+
+| Request | Prompt tokens | Prompt time |
+| --- | --- | --- |
+| A, cold | 635 | 127 ms |
+| A, repeated (cache hit) | 635 | 7 ms |
+| A extended past its cached prefix | 658 | 12 ms |
+| Extended, cold | 658 | 139 ms |
+
+With tools and thinking enabled the counts were 754, 754, 777 and 777. So the measured
+count is a safe base on this Ollama version. Providers opt in through
+`Capabilities.prompt_revision`. The Ollama adapter sets it to the verified model digest;
+the deterministic provider never sets it.
+
+**Base selection.** Each provider call now records (migration 007) a prompt key, the
+first, last and number of context message IDs it sent, and the estimate basis. The
+prompt key is a SHA-256 of model, digest, instructions (including activated skills) and
+tool schemas. The engine's `_estimate` takes the latest call with the same key from this
+run or an earlier succeeded run whose whole context lies after the conversation start.
+It uses that call only if its messages are exactly the first messages of the current
+context.
+
+**The estimate.** The base's measured prompt size plus the existing byte bound (bytes
+plus 128 per message) for the messages added since. It never exceeds the conservative
+formula. Earlier runs' thinking is not resent, so the real prompt can only shrink
+relative to the base. Anything else falls back to the unchanged conservative formula:
+
+- no base;
+- a different model or digest, including the first step after an escalation;
+- changed instructions or tools;
+- a base before a new conversation;
+- a provider without `prompt_revision`.
+
+**Where it applies.** The same estimate drives the preflight, 4B's per-model context-fit
+check (each candidate model gets its own estimate) and the per-reply figure in the UI.
+The engine still fails a run whose actual input exceeds the estimate, before any tool
+runs. No inference call or tokenizer is involved.
+
+**Limitations.**
+
+- The finding is version-specific. If a future Ollama reports cached prompts as fewer
+  tokens, estimates could fall below actual, and Ollama truncates prompts over
+  `num_ctx` silently. The engine's actual-greater-than-estimate check stops such a run
+  after the request, so the probe in ignored `.local/token-calibration` should be
+  repeated after Ollama upgrades.
+- Added messages are still counted at one byte per token, so estimates stay several
+  times above actual.

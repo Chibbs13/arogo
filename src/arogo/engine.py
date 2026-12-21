@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 import time
 from dataclasses import replace
 
@@ -88,6 +90,57 @@ class Engine:
                 raise ArogoError("skill_unavailable", "Assign only host-approved runtime skills.")
         return provider, schemas
 
+    @staticmethod
+    def _conservative(provider: Provider, request: Request) -> int:
+        tokens = provider.count_input_tokens(request)
+        if type(tokens) is not int or tokens < 0:
+            raise ArogoError(
+                "provider_protocol", "Provider returned invalid input token accounting.", 502
+            )
+        return tokens
+
+    def _estimate(
+        self, agent: AgentConfig, run_id: str, provider: Provider, request: Request, ids: list
+    ) -> tuple[int, dict]:
+        """Input-token upper bound for `request`, calibrated when a measured base exists.
+
+        Base: the latest call with the same model build, instructions (including activated
+        skills) and tool schemas, whose context is an exact prefix of this one. Its measured
+        prompt size plus the conservative byte bound of the messages added since stays an
+        upper bound; dropping earlier runs' thinking only shrinks the real prompt. Otherwise
+        the conservative formula is used unchanged. No inference or tokenizer is involved.
+        """
+        conservative = self._conservative(provider, request)
+        revision = provider.model_capabilities(request.model).prompt_revision
+        if revision is None or not ids:
+            return conservative, {"basis": "conservative"}
+        shape = json.dumps(
+            [request.model, revision, request.instructions, request.tools], sort_keys=True
+        )
+        prompt = {
+            "key": hashlib.sha256(shape.encode()).hexdigest(),
+            "first": ids[0],
+            "last": ids[-1],
+            "count": len(ids),
+            "basis": "conservative",
+        }
+        base = self.store.calibration_base(agent.id, run_id, prompt["key"])
+        if (
+            base is None
+            or base["first"] != ids[0]
+            or sum(1 for message_id in ids if message_id <= base["last"]) != base["count"]
+        ):
+            return conservative, prompt
+        added = [m for i, m in zip(ids, request.messages, strict=True) if i > base["last"]]
+        calibrated = (
+            base["input_tokens"]
+            + len(Request(request.model, "", tuple(added), (), 0).context_bytes())
+            + 128 * len(added)
+        )
+        if calibrated >= conservative:
+            return conservative, prompt
+        return calibrated, prompt | {"basis": "calibrated"}
+
     async def _loop(self, agent: AgentConfig, run_id: str, content: str) -> str:
         provider = self.provider(agent)
         schemas = self.tools.schemas(agent)
@@ -114,10 +167,12 @@ class Engine:
             self.store.record_run_skills(run_id, loaded)
 
         limits = agent.limits
+        rows = self.store.context_rows(agent.id, run_id, limits.max_context_bytes)
+        ids = [message_id for message_id, _ in rows]
         first = Request(
             model=agent.model,
             instructions=instructions,
-            messages=self.store.context(agent.id, run_id, limits.max_context_bytes),
+            messages=tuple(message for _, message in rows),
             tools=schemas,
             max_output_tokens=limits.max_output_tokens,
         )
@@ -125,15 +180,25 @@ class Engine:
         profiles = provider.profiles(agent.provider)
         budget = getattr(provider, "memory_budget", None)
         reserve = min(limits.max_output_tokens, 1_024)
+        # Each candidate gets its own estimate: a measurement on one model bounds only it.
+        estimates = {
+            p.model: self._estimate(agent, run_id, provider, replace(first, model=p.model), ids)[0]
+            for p in profiles
+            if p.available
+        }
         assessment = assess(
             agent,
             content,
             schemas,
-            provider.count_input_tokens(first),
+            estimates.get(agent.model, self._conservative(provider, first)),
             max((p.context_tokens for p in profiles if p.available), default=0),
+            estimates,
         )
         selection = select(
             agent, self.store.model_preference(agent.id), assessment, profiles, reserve, budget
+        )
+        selection.estimated_input_tokens = estimates.get(
+            selection.model, selection.estimated_input_tokens
         )
         self.store.record_selection(run_id, selection.record())
         provider, schemas = self.validate_agent(agent, selection.model)
@@ -158,18 +223,15 @@ class Engine:
         for step in range(limits.max_steps):
             request = replace(first, model=selection.model)
             if step:
-                messages = self.store.context(agent.id, run_id, limits.max_context_bytes)
-                request = replace(request, messages=messages)
+                rows = self.store.context_rows(agent.id, run_id, limits.max_context_bytes)
+                ids = [message_id for message_id, _ in rows]
+                request = replace(request, messages=tuple(message for _, message in rows))
             if len(request.context_bytes()) > limits.max_context_bytes:
                 raise ArogoError(
                     "context_limit",
                     "Conversation is full; start a new conversation for this agent.",
                 )
-            input_tokens = provider.count_input_tokens(request)
-            if type(input_tokens) is not int or input_tokens < 0:
-                raise ArogoError(
-                    "provider_protocol", "Provider returned invalid input token accounting.", 502
-                )
+            input_tokens, prompt = self._estimate(agent, run_id, provider, request, ids)
             remaining = min(
                 limits.max_total_tokens - used_tokens - input_tokens,
                 capabilities.context_tokens - input_tokens,
@@ -202,6 +264,7 @@ class Engine:
                     response,
                     input_tokens,
                     round((time.monotonic() - started) * 1000),
+                    prompt,
                 )
                 used_tokens += response.usage.input_tokens + response.usage.output_tokens
                 if (

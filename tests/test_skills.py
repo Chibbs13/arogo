@@ -342,6 +342,12 @@ def test_schema_3_database_migrates_without_changing_profiles(tmp_path, config):
     store.finish(run_id, "succeeded")
     before = store.history("pip")
     with store.connect() as db:
+        db.execute("DROP INDEX provider_calls_by_prompt")
+        db.execute("ALTER TABLE provider_calls DROP COLUMN prompt_key")
+        db.execute("ALTER TABLE provider_calls DROP COLUMN context_first_id")
+        db.execute("ALTER TABLE provider_calls DROP COLUMN context_last_id")
+        db.execute("ALTER TABLE provider_calls DROP COLUMN context_count")
+        db.execute("ALTER TABLE provider_calls DROP COLUMN estimate_basis")
         db.execute("DROP TABLE context_starts")
         db.execute("DROP TABLE model_preferences")
         db.execute("ALTER TABLE runs DROP COLUMN selection")
@@ -356,4 +362,4 @@ def test_schema_3_database_migrates_without_changing_profiles(tmp_path, config):
     assert migrated.history("pip") == before
     assert migrated.skill_revisions() == []
     with migrated.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7

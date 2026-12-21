@@ -143,6 +143,7 @@ class OllamaProvider:
                 min(context, 32_768),
                 "free",
                 inference=True,
+                prompt_revision=digest,
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ArogoError(
