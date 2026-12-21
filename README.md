@@ -14,7 +14,37 @@ Real inference uses an explicitly selected local Ollama model; paid/cloud infere
 is disabled. Pip's deterministic offline demonstration remains available without a model.
 There is no automatic model routing, scheduling, delegation or desktop packaging.
 
-## Install and run
+## Start the existing Windows installation
+
+For this checkout, keep Ollama running and use this single command from PowerShell:
+
+```powershell
+.\scripts\start-windows.cmd
+```
+
+Open **http://127.0.0.1:8000**. The launcher reuses the existing native Windows Python
+environment at `.local/windows-check`, its installed Vosk dependency, and the already
+downloaded `.local/phase31/vosk-model-small-en-us-0.15` model. It selects the installed
+`qwen3:4b` through loopback Ollama and always uses **`data/arogo.sqlite3`**, preserving
+the normal application's agents, history and voice preferences. It does not use the
+isolated port 8091 acceptance database, install dependencies or download models.
+Installed local playback voices remain available through **About → Voice**; existing
+voice choices, including No voice, are preserved.
+
+The launcher resolves paths from its own location, so it also works when invoked
+by full path from a different working directory. Its environment settings apply
+only to the launched process. Stop an existing Arogo console with Ctrl+C before
+relaunching after an update; the frontend's rebuilt static files can otherwise be
+served by an old backend that still lacks new API endpoints.
+
+Check `http://127.0.0.1:8000/health` for enabled providers and `/speech` for
+`transcription.available: true`. A 404 from `/speech` means the running backend
+predates voice support. An unavailable dictation status means its selected model
+path or Python environment is missing. `.env.example` is documentation, not a
+configuration file automatically loaded by Arogo. See the
+[startup verification](docs/startup-verification.md) for the diagnosed failure.
+
+## New installation and general launch
 
 Requires Python 3.12+, Node.js 22.12+ and local Ollama with an installed tool-capable
 model. Use native Windows Python and Node when Ollama runs on Windows loopback.
