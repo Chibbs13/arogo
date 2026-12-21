@@ -363,3 +363,12 @@ def test_schema_3_database_migrates_without_changing_profiles(tmp_path, config):
     assert migrated.skill_revisions() == []
     with migrated.connect() as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+
+
+def test_revisions_with_identical_timestamps_list_newest_first(store):
+    store.propose_skill(PROOF, "pip")
+    store.propose_skill(PROOF.model_copy(update={"keywords": ("lemma",)}), "pip")
+    with store.connect() as db:
+        db.execute("DROP TRIGGER skill_revision_content_immutable")
+        db.execute("UPDATE skill_revisions SET created_at='2026-01-01T00:00:00.000Z'")
+    assert [r["revision"] for r in store.skill_revisions()] == [2, 1]

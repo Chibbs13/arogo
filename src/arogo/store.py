@@ -476,7 +476,8 @@ class Store:
     def skill_revisions(self) -> list[dict]:
         with self.connect() as db:
             rows = db.execute(
-                "SELECT * FROM skill_revisions ORDER BY created_at DESC, skill_id LIMIT 200"
+                "SELECT * FROM skill_revisions "
+                "ORDER BY created_at DESC, skill_id, revision DESC LIMIT 200"
             ).fetchall()
         return [dict(row) for row in rows]
 
