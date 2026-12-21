@@ -1,0 +1,317 @@
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import Markdown from 'react-markdown';
+import { agentPath, ApiError, errorText, request } from './api';
+import type { Agent, Health, HistoryRow, Proposal } from './api';
+import ProposalCard from './ProposalCard';
+import Robot from './Robot';
+import type { RobotState } from './Robot';
+
+type Thread = { rows: HistoryRow[]; loading: boolean; olderLoading: boolean; hasOlder: boolean; reachable: boolean; error?: string };
+type Pending = { content: string; after: number };
+const PAGE = 100;
+const emptyThread: Thread = { rows: [], loading: false, olderLoading: false, hasOlder: false, reachable: false };
+
+function initialTheme(): 'light' | 'dark' {
+  try { const value = localStorage.getItem('arogo-theme'); if (value === 'light' || value === 'dark') return value; } catch { /* storage is optional */ }
+  return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+function proposalAgent(call: HistoryRow['payload']['tool_calls'][number]): string | undefined {
+  if (call.name !== 'create_agent') return;
+  const config = call.arguments.config;
+  return config && typeof config === 'object' && 'id' in config && typeof config.id === 'string' ? config.id : undefined;
+}
+function MessageText({ content }: { content: string }) {
+  return <Markdown components={{ img: ({ alt }) => <span>{alt ? `[Image: ${alt}]` : '[Image]'}</span>,
+    a: ({ children, ...props }) => <a {...props} target="_blank" rel="noreferrer">{children}</a> }}>{content}</Markdown>;
+}
+
+export default function App() {
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [activeId, setActiveId] = useState(() => new URLSearchParams(location.search).get('agent') ?? 'arogo');
+  const [threads, setThreads] = useState<Record<string, Thread>>({});
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [pending, setPending] = useState<Record<string, Pending | undefined>>({});
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [sendErrors, setSendErrors] = useState<Record<string, string | undefined>>({});
+  const [decisions, setDecisions] = useState<Record<string, { pending: boolean; error?: string }>>({});
+  const [health, setHealth] = useState<Health | null>(null);
+  const [boot, setBoot] = useState<{ loading: boolean; error?: string }>({ loading: true });
+  const [theme, setTheme] = useState(initialTheme);
+  const locks = useRef(new Set<string>());
+  const decisionLocks = useRef(new Set<string>());
+  const versions = useRef<Record<string, number>>({});
+  const registryVersion = useRef(0);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const nearBottom = useRef(true);
+  const priorAgent = useRef(activeId);
+  const anchor = useRef<{ id: string; height: number; top: number } | null>(null);
+  const activeExists = agents.some(person => person.id === activeId);
+
+  const loadRegistry = useCallback(async () => {
+    const version = ++registryVersion.current;
+    const [people, drafts, status] = await Promise.all([
+      request<Agent[]>('/agents'), request<Proposal[]>('/agent-proposals'), request<Health>('/health'),
+    ]);
+    if (registryVersion.current !== version) return;
+    setAgents(people); setProposals(drafts); setHealth(status);
+    return people;
+  }, []);
+
+  const loadThread = useCallback(async (id: string, before?: number) => {
+    const key = `${id}:${before ?? 'latest'}`;
+    const version = (versions.current[key] ?? 0) + 1;
+    versions.current[key] = version;
+    setThreads(old => ({ ...old, [id]: { ...(old[id] ?? emptyThread),
+      loading: before === undefined && (!old[id] || old[id].loading), olderLoading: before !== undefined, error: undefined } }));
+    try {
+      const rows = await request<HistoryRow[]>(`${agentPath(id)}?limit=${PAGE}&${before === undefined ? 'latest=true' : `before_id=${before}`}`);
+      if (versions.current[key] !== version) return;
+      setThreads(old => {
+        const prior = old[id] ?? emptyThread;
+        const merged = new Map(prior.rows.map(row => [row.id, row]));
+        rows.forEach(row => merged.set(row.id, row));
+        return { ...old, [id]: { rows: [...merged.values()].sort((a, b) => a.id - b.id),
+          loading: false, olderLoading: false, reachable: true, hasOlder: before === undefined && prior.rows.length ?
+            prior.hasOlder : rows.length === PAGE } };
+      });
+      return rows;
+    } catch (error) {
+      if (versions.current[key] !== version) return;
+      setThreads(old => ({ ...old, [id]: { ...(old[id] ?? emptyThread), loading: false,
+        olderLoading: false, reachable: false, error: errorText(error) } }));
+    }
+  }, []);
+
+  const bootstrap = useCallback(async () => {
+    setBoot({ loading: true });
+    try {
+      const people = await loadRegistry();
+      if (!people) return;
+      setActiveId(id => people.some(a => a.id === id) ? id :
+        people.find(a => a.id === 'arogo')?.id ?? people[0]?.id ?? 'arogo');
+      setBoot({ loading: false });
+    } catch (error) { setBoot({ loading: false, error: errorText(error) }); }
+  }, [loadRegistry]);
+
+  const refreshRegistry = useCallback(() => {
+    void loadRegistry().then(() => setBoot({ loading: false }))
+      .catch(error => setBoot({ loading: false, error: errorText(error) }));
+  }, [loadRegistry]);
+
+  useEffect(() => { void bootstrap(); }, [bootstrap]);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('arogo-theme', theme); } catch { /* the theme still works */ }
+  }, [theme]);
+  useEffect(() => {
+    if (!activeExists) return;
+    void loadThread(activeId);
+    const url = new URL(location.href); url.searchParams.set('agent', activeId);
+    history.replaceState(null, '', url);
+    composer.current?.focus({ preventScroll: true });
+  }, [activeId, activeExists, loadThread]);
+  useEffect(() => {
+    window.addEventListener('focus', refreshRegistry);
+    return () => window.removeEventListener('focus', refreshRegistry);
+  }, [refreshRegistry]);
+
+  const agent = agents.find(a => a.id === activeId);
+  const thread = threads[activeId] ?? { ...emptyThread, loading: activeExists };
+  const last = thread.rows.at(-1);
+  const running = thread.reachable && last?.run_status === 'running';
+  const working = Boolean(busy[activeId] || running);
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => { void loadThread(activeId); }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeId, running, loadThread]);
+  useLayoutEffect(() => {
+    const element = scroll.current;
+    if (!element) return;
+    if (anchor.current?.id === activeId) {
+      element.scrollTop = anchor.current.top + element.scrollHeight - anchor.current.height;
+      anchor.current = null;
+    } else if (priorAgent.current !== activeId || nearBottom.current) {
+      element.scrollTop = element.scrollHeight;
+    }
+    priorAgent.current = activeId;
+  }, [activeId, thread.rows, pending, working]);
+
+  function select(id: string) { setActiveId(id); nearBottom.current = true; }
+  async function send() {
+    const content = (drafts[activeId] ?? '').trim();
+    if (!content || !agent || working || locks.current.has(activeId)) return;
+    const id = activeId;
+    locks.current.add(id);
+    setBusy(old => ({ ...old, [id]: true }));
+    setSendErrors(old => ({ ...old, [id]: undefined }));
+    setPending(old => ({ ...old, [id]: { content, after: thread.rows.at(-1)?.id ?? 0 } }));
+    setDrafts(old => ({ ...old, [id]: '' }));
+    nearBottom.current = true;
+    let failed = false;
+    try {
+      await request(agentPath(id), { content });
+    } catch (error) {
+      failed = true;
+      setSendErrors(old => ({ ...old, [id]: errorText(error) }));
+    } finally {
+      const [rows] = await Promise.all([loadThread(id), loadRegistry().catch(error => {
+        setSendErrors(old => ({ ...old, [id]: errorText(error) }));
+      })]);
+      if (failed && (!rows || !rows.some(row => row.payload.role === 'user' &&
+        row.id > (thread.rows.at(-1)?.id ?? 0) && row.payload.content === content))) {
+        setDrafts(old => old[id]?.trim() ? old : { ...old, [id]: content });
+      }
+      setPending(old => ({ ...old, [id]: undefined }));
+      setBusy(old => ({ ...old, [id]: false }));
+      locks.current.delete(id);
+    }
+  }
+
+  async function decide(proposal: Proposal, approve: boolean) {
+    if (decisionLocks.current.has(proposal.id)) return;
+    decisionLocks.current.add(proposal.id);
+    setDecisions(old => ({ ...old, [proposal.id]: { pending: true } }));
+    try {
+      const fresh = await request<Proposal>(`/agent-proposals/${proposal.id}`);
+      if (JSON.stringify(fresh.config) !== JSON.stringify(proposal.config)) {
+        await loadRegistry();
+        throw new Error('This proposal changed. Review its configuration again before deciding.');
+      }
+      await request(`/agent-proposals/${proposal.id}/decision`, { approve });
+      await loadRegistry();
+      setDecisions(old => ({ ...old, [proposal.id]: { pending: false } }));
+    } catch (error) {
+      setDecisions(old => ({ ...old, [proposal.id]: { pending: false, error: errorText(error) } }));
+    } finally { decisionLocks.current.delete(proposal.id); }
+  }
+
+  const related = proposals.filter(p => p.created_by === activeId);
+  const attachments = new Map<string, number>();
+  const proposalRuns = new Set<string>();
+  for (const row of thread.rows) for (const call of row.payload.tool_calls) {
+    const id = proposalAgent(call);
+    const proposal = related.find(p => p.agent_id === id);
+    if (proposal) { attachments.set(proposal.id, row.id); proposalRuns.add(row.run_id); }
+  }
+  const transient = sendErrors[activeId] ?? thread.error;
+  const durableError = last?.run_status === 'failed' || last?.run_status === 'cancelled' ?
+    errorText(new ApiError(last.run_error_code ?? 'request_failed', last.run_error_message ?? 'The reply did not finish.')) : undefined;
+  const outage = activeId === 'arogo' && health?.provider_error ?
+    errorText(new ApiError(health.provider_error.code, health.provider_error.message)) : undefined;
+  const problem = !working ? transient ?? durableError ?? outage ?? boot.error : undefined;
+  const state: RobotState = working ? 'working' : problem ? 'error' : 'idle';
+  const pendingMessage = pending[activeId];
+  const showPending = pendingMessage && !thread.rows.some(row => row.id > pendingMessage.after &&
+    row.payload.role === 'user' && row.payload.content === pendingMessage.content);
+  const visibleCount = thread.rows.filter(row => row.payload.role === 'user' ||
+    (row.payload.role === 'assistant' && row.run_status === 'succeeded' && !row.payload.tool_calls.length && row.payload.content)).length;
+
+  function card(proposal: Proposal) {
+    return <ProposalCard key={proposal.id} proposal={proposal}
+      pending={decisions[proposal.id]?.pending ?? false} error={decisions[proposal.id]?.error}
+      onDecide={(p, approve) => { void decide(p, approve); }} onOpen={select} />;
+  }
+
+  if (boot.loading && !agents.length) return <main className="boot"><Robot id="arogo" size={72} /><p role="status">Opening your space…</p></main>;
+  if (boot.error && !agents.length) return <main className="boot"><Robot id="arogo" state="error" size={72} />
+    <h1>Let’s reconnect.</h1><p role="alert">{boot.error}</p><button className="primary" onClick={() => { void bootstrap(); }}>Reconnect</button></main>;
+
+  return <div className="app-shell">
+    <aside className="sidebar" aria-label="Your agents">
+      <div className="wordmark"><span className="brand-mark" aria-hidden="true">a</span><span>arogo</span></div>
+      <nav aria-label="Agent conversations">
+        {[...agents].sort((a, b) => a.id === 'arogo' ? -1 : b.id === 'arogo' ? 1 : 0).map(person => {
+          const personLast = threads[person.id]?.rows.at(-1);
+          const personState: RobotState = busy[person.id] || (threads[person.id]?.reachable && personLast?.run_status === 'running') ? 'working' :
+            personLast?.run_status === 'failed' || sendErrors[person.id] ? 'error' : 'idle';
+          return <button className={`agent-item ${person.id === activeId ? 'selected' : ''}`} key={person.id}
+            aria-label={`Chat with ${person.name}`} aria-current={person.id === activeId ? 'page' : undefined}
+            onClick={() => select(person.id)}>
+            <Robot id={person.id} state={person.id === activeId ? state : personState} />
+            <span className="agent-label"><strong>{person.name}</strong><span>{person.id === 'arogo' ? 'Make an agent' :
+              person.id === 'pip' && person.provider === 'deterministic' ? 'Offline demo' : person.purpose}</span></span>
+          </button>;
+        })}
+      </nav>
+      <div className="sidebar-footer">
+        <button className="new-agent" aria-label="New agent" disabled={!agents.some(a => a.id === 'arogo')} onClick={() => {
+          select('arogo'); composer.current?.focus();
+        }}><span aria-hidden="true">＋</span><span className="footer-label">New agent</span></button>
+        <button className="theme-button" aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
+          title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>
+          <span aria-hidden="true">{theme === 'light' ? '◐' : '◑'}</span><span className="footer-label">{theme === 'light' ? 'Dark' : 'Light'}</span>
+        </button>
+      </div>
+    </aside>
+    <main className="conversation" aria-label={agent ? `Conversation with ${agent.name}` : 'Conversation'}>
+      <header className="conversation-header"><div className="header-identity"><Robot id={activeId} state={state} size={38} />
+        <div><h1>{agent?.name ?? 'Arogo'}</h1><p>{agent?.id === 'arogo' ? 'A little help, shaped around you.' : agent?.purpose}</p></div></div>
+        {agent && <details className="profile"><summary aria-label={`About ${agent.name}`}>About</summary>
+          <div className="profile-panel"><Robot id={agent.id} size={56} /><h2>{agent.name}</h2>
+            <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd>{agent.model}</dd>
+              <dt>Tools</dt><dd>{agent.allowed_tools.join(', ') || 'None'}</dd></dl></div>
+        </details>}
+      </header>
+      <div className="messages" ref={scroll} onScroll={() => {
+        const element = scroll.current;
+        if (element) nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 140;
+      }}>
+        <div className="thread">
+          {thread.hasOlder && <button className="older" disabled={thread.olderLoading} onClick={() => {
+            const element = scroll.current;
+            if (element) anchor.current = { id: activeId, height: element.scrollHeight, top: element.scrollTop };
+            void loadThread(activeId, thread.rows[0].id);
+          }}>{thread.olderLoading ? 'Loading…' : 'Earlier messages'}</button>}
+          {thread.loading && <p className="loading-history" role="status">Loading conversation…</p>}
+          {!thread.loading && !visibleCount && !pendingMessage && <div className="welcome">
+            <Robot id={activeId} state={state} size={108} />
+            <h2>{activeId === 'arogo' ? 'What shall we make?' : `Meet ${agent?.name ?? 'your agent'}.`}</h2>
+            <p>{activeId === 'arogo' ? 'Tell Arogo what you need. Make an agent that’s yours.' : agent?.purpose}</p>
+            {activeId === 'arogo' && agent && <button className="starter" onClick={() => {
+              setDrafts(old => ({ ...old, [activeId]: 'Create a mathematics tutor named Euclid.' })); composer.current?.focus();
+            }}>Create a mathematics tutor <span aria-hidden="true">↗</span></button>}
+          </div>}
+          {thread.rows.map(row => <Fragment key={row.id}>
+            {row.payload.role === 'user' ? <div className="message message-user" data-message-id={row.id}>
+              <span className="sr-only">You: </span><p>{row.payload.content}</p></div> :
+              row.payload.role === 'assistant' && row.run_status === 'succeeded' &&
+              !row.payload.tool_calls.length && row.payload.content ?
+                <article className="message message-agent" data-message-id={row.id}>
+                  <Robot id={activeId} size={30} /><div className="agent-prose"><span className="message-author">{agent?.name}</span>
+                    {proposalRuns.has(row.run_id) ? <details className="model-note">
+                      <summary>Arogo’s original note</summary><MessageText content={row.payload.content} />
+                    </details> : <MessageText content={row.payload.content} />}
+                  </div></article> : null}
+            {related.filter(p => attachments.get(p.id) === row.id).map(card)}
+          </Fragment>)}
+          {showPending && <div className="message message-user pending-message"><p>{pendingMessage.content}</p><span className="sr-only">Sending</span></div>}
+          {related.filter(p => p.status === 'pending' && !attachments.has(p.id)).map(card)}
+          {working && <div className="working" role="status"><Robot id={activeId} state="working" size={30} />
+            <span>{agent?.name} is working<span className="working-dots" aria-hidden="true">…</span></span></div>}
+          {problem && <div className="error-notice" role="alert"><p>{problem}</p>
+            <button className="quiet" onClick={() => {
+              setSendErrors(old => ({ ...old, [activeId]: undefined }));
+              void loadThread(activeId); refreshRegistry();
+            }}>Refresh conversation</button></div>}
+          {!agent && <p className="error-notice" role="alert">Arogo is not set up. Start the application with an installed local model.</p>}
+        </div>
+      </div>
+      <div className="composer-area"><form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
+        <label className="sr-only" htmlFor="message">Message {agent?.name ?? 'Arogo'}</label>
+        <textarea id="message" ref={composer} rows={1} maxLength={16384} value={drafts[activeId] ?? ''}
+          disabled={!agent} placeholder={`Message ${agent?.name ?? 'Arogo'}…`}
+          onChange={event => setDrafts(old => ({ ...old, [activeId]: event.target.value }))}
+          onInput={event => { event.currentTarget.style.height = 'auto'; event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 160)}px`; }}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault(); event.currentTarget.form?.requestSubmit();
+          } }} />
+        <button className="send" type="submit" aria-label="Send message" disabled={!agent || working || !(drafts[activeId] ?? '').trim()}>
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 15V5m-4 4 4-4 4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        </button>
+      </form><p className="composer-hint">A conversation, at your pace.<span>Shift + Enter for a new line</span></p></div>
+    </main>
+  </div>;
+}

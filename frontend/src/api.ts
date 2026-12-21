@@ -1,0 +1,70 @@
+// Presentation types mirror the verified Python API. Python alone validates and stores profiles.
+export interface Agent {
+  version: 1;
+  id: string;
+  name: string;
+  purpose: string;
+  personality: string;
+  instructions: string;
+  provider: string;
+  model: string;
+  allowed_tools: string[];
+  skills: string[];
+  limits: {
+    max_steps: number; max_tool_calls: number; max_total_tokens: number;
+    max_output_tokens: number; max_context_bytes: number; max_tool_output_bytes: number;
+    timeout_seconds: number; max_cost_usd: number;
+  };
+}
+export interface HistoryRow {
+  id: number; run_id: string; created_at: string;
+  run_status: 'running' | 'succeeded' | 'failed' | 'cancelled';
+  run_error_code: string | null; run_error_message: string | null;
+  payload: {
+    role: 'user' | 'assistant' | 'tool'; content: string;
+    tool_calls: { id: string; name: string; arguments: Record<string, unknown> }[];
+  };
+}
+export interface Proposal {
+  id: string; agent_id: string; created_by: string; config: Agent;
+  status: 'pending' | 'approved' | 'rejected'; created_at: string; decided_at: string | null;
+}
+export interface Health {
+  live_inference: boolean;
+  provider_error: { code: string; message: string } | null;
+}
+export class ApiError extends Error {
+  constructor(public code: string, message: string) { super(message); }
+}
+export async function request<T>(path: string, body?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, body === undefined ? { cache: 'no-store' } : {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError('network', 'Arogo is unreachable. Refresh the conversation before sending again.');
+  }
+  const value = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ApiError(value?.error?.code ?? 'request_failed', value?.error?.message ??
+      'The request could not be completed. Please try again.');
+  }
+  return value as T;
+}
+export function errorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (['provider_unavailable', 'provider_timeout'].includes(error.code))
+      return 'Your local model is unavailable. Make sure Ollama is running, then try again.';
+    if (error.code === 'model_not_installed')
+      return 'This local model is not installed. Start Arogo with an installed model.';
+    if (['output_limit', 'step_limit', 'token_limit', 'execution_timeout', 'context_limit'].includes(error.code))
+      return 'The reply reached its execution limit. Try a shorter or simpler request.';
+    if (error.code === 'agent_busy') return 'This agent is still working. Please wait for its reply.';
+    if (error.code === 'tool_arguments') return 'That request could not be completed. Try rephrasing it.';
+    if (error.code === 'interrupted') return 'The app restarted before this reply finished. You can send a new message.';
+    if (error.code === 'cancelled') return 'This reply was cancelled.';
+  }
+  return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+}
+export const agentPath = (id: string) => `/agents/${encodeURIComponent(id)}/messages`;

@@ -7,7 +7,8 @@ from typing import Annotated
 
 import httpx2 as httpx
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .architect import Approval, Architect, master_config, public_proposal
@@ -29,6 +30,7 @@ def create_app(
     demo: AgentConfig | None = None,
     master: AgentConfig | None = None,
     skills: dict[str, Skill] | None = None,
+    ui_path: Path | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -47,6 +49,8 @@ def create_app(
                 else {"deterministic": DeterministicProvider()}
             )
             configured_master = master
+            waiting_provider = None
+            app.state.provider_error = None
             selected = os.environ.get("AROGO_OLLAMA_MODEL") if providers is None else None
             if selected:
                 client = await resources.enter_async_context(
@@ -60,8 +64,18 @@ def create_app(
                     )
                 )
                 provider = OllamaProvider(client, selected)
-                await provider.verify()
-                enabled["ollama"] = provider
+                try:
+                    await provider.verify()
+                    enabled["ollama"] = provider
+                except ArogoError as exc:
+                    if exc.code not in {
+                        "provider_unavailable",
+                        "provider_timeout",
+                        "model_not_installed",
+                    }:
+                        raise
+                    waiting_provider = provider
+                    app.state.provider_error = {"code": exc.code, "message": exc.message}
                 configured_master = master_config("ollama", selected)
             engine = Engine(
                 store,
@@ -74,7 +88,8 @@ def create_app(
             if configured_master is not None:
                 if configured_master.id != "arogo":
                     raise ArogoError("master_identity", "Master must have the stable ID arogo.")
-                engine.validate_agent(configured_master)
+                if waiting_provider is None:
+                    engine.validate_agent(configured_master)
                 store.seed(configured_master)
                 saved = store.agent("arogo")
                 if (saved.provider, saved.model) != (
@@ -87,6 +102,7 @@ def create_app(
                     )
             app.state.engine = engine
             app.state.architect = architect
+            app.state.waiting_provider = waiting_provider
             yield
 
     app = FastAPI(title="Arogo", version="0.1.0", lifespan=lifespan)
@@ -139,6 +155,7 @@ def create_app(
             "status": "ok",
             "providers": list(enabled),
             "live_inference": any(p.capabilities.inference for p in enabled.values()),
+            "provider_error": request.app.state.provider_error,
         }
 
     @app.get("/agents", response_model=list[AgentConfig])
@@ -147,6 +164,24 @@ def create_app(
 
     @app.post("/agents/{agent_id}/messages")
     async def send(agent_id: str, message: SendMessage, request: Request):
+        waiting = request.app.state.waiting_provider
+        if (
+            waiting is not None
+            and request.app.state.engine.store.agent(agent_id).provider == "ollama"
+        ):
+            try:
+                await waiting.verify()
+                request.app.state.engine.providers["ollama"] = waiting
+                request.app.state.waiting_provider = None
+                request.app.state.provider_error = None
+            except ArogoError as exc:
+                if exc.code not in {
+                    "provider_unavailable",
+                    "provider_timeout",
+                    "model_not_installed",
+                }:
+                    raise
+                request.app.state.provider_error = {"code": exc.code, "message": exc.message}
         return await request.app.state.engine.send(agent_id, message.content)
 
     @app.get("/agents/{agent_id}/messages")
@@ -155,10 +190,12 @@ def create_app(
         request: Request,
         after_id: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=200)] = 100,
+        latest: bool = False,
+        before_id: Annotated[int | None, Query(ge=1)] = None,
     ):
         store = request.app.state.engine.store
         store.agent(agent_id)
-        return store.history(agent_id, after_id, limit)
+        return store.history(agent_id, after_id, limit, latest=latest, before_id=before_id)
 
     @app.get("/runs/{run_id}")
     async def run(run_id: str, request: Request):
@@ -175,5 +212,22 @@ def create_app(
     @app.post("/agent-proposals/{proposal_id}/decision")
     async def decide(proposal_id: str, approval: Approval, request: Request):
         return request.app.state.architect.decide(proposal_id, approval.approve)
+
+    site = ui_path or Path(__file__).parent / "web"
+    if (site / "index.html").is_file():
+        app.mount("/assets", StaticFiles(directory=site / "assets"), name="ui-assets")
+
+        @app.get("/", include_in_schema=False)
+        async def index():
+            return FileResponse(
+                site / "index.html",
+                headers={
+                    "Cache-Control": "no-store",
+                    "Content-Security-Policy": "default-src 'self'; script-src 'self'; "
+                    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+                    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
 
     return app

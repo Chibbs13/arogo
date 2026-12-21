@@ -104,12 +104,31 @@ class Store:
             ).fetchall()
         return tuple(Message.model_validate_json(row["payload"]) for row in rows)
 
-    def history(self, agent_id: str, after_id: int = 0, limit: int = 100) -> list[dict]:
+    def history(
+        self,
+        agent_id: str,
+        after_id: int = 0,
+        limit: int = 100,
+        *,
+        latest: bool = False,
+        before_id: int | None = None,
+    ) -> list[dict]:
+        where = "m.agent_id=? AND m.id>?"
+        args = [agent_id, after_id]
+        if before_id is not None:
+            where += " AND m.id<?"
+            args.append(before_id)
+        descending = latest or before_id is not None
+        direction = "DESC" if descending else "ASC"
         with self.connect() as db:
             rows = db.execute(
-                "SELECT * FROM messages WHERE agent_id=? AND id>? ORDER BY id LIMIT ?",
-                (agent_id, after_id, limit),
+                "SELECT m.*, r.status AS run_status, r.error_code AS run_error_code, "
+                "r.error_message AS run_error_message FROM messages m JOIN runs r ON r.id=m.run_id "
+                f"WHERE {where} ORDER BY m.id {direction} LIMIT ?",
+                (*args, limit),
             ).fetchall()
+        if descending:
+            rows.reverse()
         return [
             {**dict(row), "payload": Message.model_validate_json(row["payload"]).model_dump()}
             for row in rows

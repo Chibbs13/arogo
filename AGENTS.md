@@ -11,17 +11,21 @@ Start with `skills/platform-build/SKILL.md`. Load companion skills only as neede
 - `build-chat-ui`: messaging interface and interaction design.
 - `verify-build`: tests, debugging, review and evidence for completion claims.
 
-Current scope is Phase 2: the shared engine, local inference, master proposals and
-approved agent creation. Do not begin Phase 3 without a request. Keep provider logic behind the shared contract;
+Current scope is Phase 3: the messaging application over the existing engine.
+Do not begin Phase 4 without a request. Keep provider logic behind the shared contract;
 deny unknown capabilities and permissions. Never silently select a paid provider.
 
-Use `src/arogo` and `tests`. Run `.venv/bin/python -m pytest -q` (Windows:
+Use `src/arogo`, `tests` and `frontend`. Run `.venv/bin/python -m pytest -q` (Windows:
 `.venv\\Scripts\\python.exe -m pytest -q`) and the configured Ruff checks.
 Document significant decisions in `docs/architecture.md` and actual verification
-in `docs/verification.md`. Review staged changes before committing; keep secrets,
+in the phase verification documents. In `frontend`, run `npm run check`,
+`npm run build` and `npm test`; browser tests require a built UI and the selected
+Python environment (`AROGO_PYTHON`). The backend owns identities, permissions and
+persisted messages. Review staged changes before committing; keep secrets,
 runtime state and personal configuration out of Git. The approved license is
 Apache-2.0. Verify the authenticated personal GitHub destination with the user
-before publishing. This project has no Axiom dependency or repository relationship.
+before using a new destination. The confirmed destination is `Chibbs13/arogo`.
+This project has no Axiom dependency or repository relationship.
 
 Keep routine tests offline. Live smoke checks require an explicitly selected local
 model and isolated temporary data. A proposal is not an agent: activation requires

@@ -4,16 +4,20 @@ Arogo is an original, local-first platform for persistent AI agents. One bounded
 Python engine serves every agent, with SQLite profiles and histories, typed tools,
 explicit permissions, and a small local FastAPI interface.
 
-Phase 2 adds **Arogo**, a conversational master that proposes specialist agents.
+Phase 3 adds a messaging application with original robot characters, light and
+dark themes, and a compact agent sidebar. **Arogo**, the conversational master,
+proposes specialist agents.
 A user reviews and approves the exact proposal before an agent or permission is
 activated. Specialists share the same engine and have independent persistent chats.
 Real inference uses an explicitly selected local Ollama model; paid/cloud inference
 is disabled. Pip's deterministic offline demonstration remains available without a model.
-There is no automatic model routing, frontend, scheduling or delegation.
+There is no automatic model routing, scheduling, delegation or desktop packaging.
 
 ## Install and run
 
-Requires Python 3.12 or newer. From the repository root:
+Requires Python 3.12+, Node.js 22.12+ and local Ollama with an installed tool-capable
+model. Use native Windows Python and Node when Ollama runs on Windows loopback.
+From the repository root:
 
 ```sh
 python -m venv .venv
@@ -23,15 +27,44 @@ source .venv/bin/activate
 # .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements-dev.txt
 python -m pip install --no-deps --no-build-isolation -e .
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+Install a model once with `ollama pull qwen3:4b` (a substantial download), or choose
+another installed local model with verified tool support. Start Ollama, then launch
+the application with one command:
+
+```sh
+python -m arogo --model qwen3:4b
+```
+
+Open **http://127.0.0.1:8000**. Say “Create a mathematics tutor named Euclid.” Review
+the proposed identity, purpose, model and tools; expand **Full configuration** to
+inspect the exact instructions and limits. Click **Add Euclid**, then **Open Euclid**
+to chat. Switch agents in the sidebar. Agents, decisions and messages survive a
+restart. Unsent drafts exist only in the current browser session; only the theme
+preference is stored in browser storage. The built application and API share one
+loopback origin. Replies arrive when execution finishes; streaming is not simulated.
+The model's creation notes remain expandable beside the authoritative proposal.
+
+Rebuild after frontend changes. For a wheel containing the UI, run the frontend
+build before `python -m pip wheel --no-deps --no-build-isolation .`. An unbuilt
+source install still supports the developer API. Run a single application process
+against each database. Do not expose this API to a network: it has no authentication.
+Host validation and same-origin
+checks reduce browser access risks; they are not an authentication boundary.
+
+### Developer API
+
+The app also exposes `http://127.0.0.1:8000/docs`. To run only the offline API demo
+without a frontend build or Ollama:
+
+```sh
 python -m uvicorn arogo.api:create_app --factory --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-For a runtime-only install use `python -m pip install .` instead of the two install
-commands. Run a single application process against each database. Do not expose
-this API to a network: Phase 1 has no authentication. Host validation and same-origin
-checks reduce browser access risks; they are not an authentication boundary.
-
-Open `http://127.0.0.1:8000/docs` for the API. In another terminal:
+With no `AROGO_OLLAMA_MODEL` set, this seeds Pip only. In another terminal:
 
 ```sh
 curl http://127.0.0.1:8000/agents
@@ -81,7 +114,9 @@ Windows loopback is not necessarily reachable from WSL. `AROGO_OLLAMA_URL` can
 select another **loopback HTTP** URL/port; remote hosts and credentials are rejected.
 Model files are managed by Ollama, outside this repository. Arogo never pulls models,
 routes to a fallback, or signs in to a cloud service. It checks installed model
-metadata and tool capability before seeding Arogo. With no model configured, only
+metadata and tool capability before enabling inference. If Ollama is unavailable
+at startup, saved conversations remain readable, the app displays the problem and
+verifies the provider again on the next message. With no model configured, only
 the offline demo is seeded; it cannot understand natural-language creation requests.
 
 Use `/docs` or PowerShell in a second terminal:
@@ -117,7 +152,9 @@ can supply approved `Skill` entries through `create_app(skills=...)`; only assig
 instructions enter an agent's context. No skill sourcing or generation is implemented.
 
 Each agent has one conversation. History is paginated with `after_id` and `limit`
-(maximum 200). `GET /runs/{run_id}` exposes durable status, errors, provider usage
+(maximum 200); `latest=true` reads the newest page and `before_id` reads earlier
+messages. History includes durable run status and errors. `GET /runs/{run_id}`
+exposes durable status, errors, provider usage
 and tool receipts. Failures return an `error` object with a code, actionable message
 and run ID when one exists. Failed runs remain visible in history but do not enter
 later model context. Interrupted runs are marked failed on startup and never replayed.
@@ -143,7 +180,8 @@ python scripts/smoke_api.py
 Tests use temporary databases and offline providers. They require no credentials
 and consume no paid inference. See [verification](docs/verification.md) for actual
 results and [architecture](docs/architecture.md) for decisions and limitations.
-CI runs the same checks on Linux and Windows with Python 3.12 and 3.14.
+CI preserves the Linux/Windows Python 3.12/3.14 matrix and adds frontend checks
+and deterministic browser acceptance on Linux.
 The smoke script launches and stops two local server processes against one temporary
 database, checks readiness through `/health`, and verifies real HTTP and restart.
 
@@ -160,11 +198,53 @@ process restart using temporary data. It grants no specialist tools by default;
 fail if a model returns invalid configuration, reaches a limit or answers incorrectly.
 See [Phase 2 verification](docs/phase2-verification.md) for the actual verified boundary.
 
+### Frontend verification and development
+
+After installation and the frontend build, from `frontend`:
+
+```sh
+npm run check
+# Linux: install Chromium and its system libraries once:
+npx playwright install --with-deps chromium
+# Select the Python environment containing Arogo:
+AROGO_PYTHON="$(pwd)/../.venv/bin/python" npm test
+```
+
+For PowerShell, set `$env:AROGO_PYTHON` to the **absolute** native Python/venv
+executable and run `npm test`. Windows tests use installed Microsoft Edge;
+Linux tests use Playwright Chromium. All routine browser tests use a deterministic
+provider behind the real API, engine and SQLite, with isolated temporary state.
+Browser tests start and stop their own backend. Build the UI before testing and
+run only one deterministic suite at a time in a checkout.
+
+To explicitly run the bounded live browser check on Windows with an installed
+local model (never run automatically in CI):
+
+```powershell
+$env:AROGO_PYTHON = (Resolve-Path ..\.venv\Scripts\python.exe).Path
+$env:AROGO_LIVE_MODEL = 'qwen3:4b'
+npm run test:live
+```
+
+The live creation request explicitly asks for a 120-second reply deadline because
+the existing 10-second default can be too short for a local reasoning model. Review
+the deadline in normal proposals as well; the UI does not silently raise limits.
+This check reviews the exact configuration and approves only local, zero-paid-cost
+Euclid with no skills and at most the read-only addition tool. Live inference can
+fail on model output, limits or availability. Screenshots are written to ignored
+`.local/phase3/screenshots`; see [Phase 3 verification](docs/phase3-verification.md).
+
+For frontend development only, start the backend on port 8000 and run `npm run dev`
+from `frontend`. Vite proxies the existing API on its loopback origin. The normal
+application launch uses the built same-origin files and requires no Node server.
+Character ownership and the stable appearance recipe are documented in
+[frontend/ASSETS.md](frontend/ASSETS.md).
+
 ## Development and license
 
 Read [AGENTS.md](AGENTS.md) and the relevant project skills under `skills/` before
 changing behavior. Keep changes small, test observable behavior, and document
-significant decisions. Phase 3 has not started.
+significant decisions. Phase 4 has not started.
 
 Licensed under [Apache-2.0](LICENSE). Arogo is independent of Axiom and has no Axiom
 dependency. Dr. Eggbot's conversational agent creation and selected Pstack engineering

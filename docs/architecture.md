@@ -1,7 +1,7 @@
 # Phase 1 architecture
 
-This records the original foundation. Phase 2 additions are documented below;
-historical Phase 1 exclusions are not restrictions on the Phase 2 implementation.
+This records the original foundation and subsequent Phase 2/3 additions below.
+Historical exclusions describe their original phase, not later authorized work.
 
 ## Decision: one Python engine with a thin FastAPI boundary
 
@@ -185,3 +185,74 @@ Official provider references checked for Phase 2:
   values rather than assuming `think=false` suppresses thinking on every model.
 - [Qwen3 4B](https://ollama.com/library/qwen3:4b): installed local model selected for
   the explicitly authorized verification; not a hard-coded provider default.
+
+## Phase 3: one messaging client over the existing backend
+
+React and TypeScript provide one shared conversation component for Arogo and
+specialists. Vite builds static files; FastAPI serves the index and assets beside
+the existing API. `python -m arogo --model <installed-model>` binds one Uvicorn
+process to 127.0.0.1. Node is a build/development dependency, not another runtime
+server. Built files are ignored in Git and included as Python package data when
+the frontend is built before creating a wheel. The npm lockfile is committed.
+Runtime dependency license texts accompany the bundle.
+
+The backend remains the sole owner of profiles, permission grants, proposals,
+conversation messages and execution. No new engine, provider, database schema or
+tool path was introduced. UI state contains fetched snapshots, selected identity,
+unsent drafts, request locks, scroll position and a theme preference. Only the
+theme is in localStorage; the selected agent is a URL query parameter. Browser
+reload restores actual backend history, not a parallel conversation store.
+
+Approval displays the persisted configuration, including raw JSON instructions
+and limits, then re-reads it before invoking the existing immutable decision API.
+An agent appears only after registry refresh confirms backend activation. Decline
+uses the same API; neither chat prose nor a client placeholder can activate an
+agent. A model's final creation note is expandable because API-oriented prose may
+repeat implementation details or approval advice; the actual structured proposal
+is primary and the model's original response remains available.
+
+History gained additive run status/error fields and newest/earlier cursor queries.
+This avoids opening an old page of a long conversation and allows the UI to show
+interrupted/failed runs after a reload without one extra request per message.
+Tool payloads and model thinking remain persisted but are not rendered as chat
+answers. No streaming is manufactured. Duplicate UI submissions are locked
+synchronously. Failed sends reconcile with history before restoring a draft;
+refresh never automatically repeats inference. Recovered running records are
+polled while visible; loss of backend reachability stops the working animation
+and exposes a refresh action.
+
+Startup tolerates only unavailable/timed-out Ollama or a missing selected model,
+keeping histories readable and returning an explicit provider health error.
+The unavailable provider remains disabled until its normal verification succeeds
+on a new user message. The existing engine then validates and executes the request.
+Unsupported capabilities and mismatched persistent model preferences still fail
+closed. Pip remains independent of the unavailable model. This narrow API change
+is required to display provider failure in the app instead of losing the whole UI.
+
+Existing host/origin checks remain active; no CORS relaxation is needed. The index
+uses a same-origin content policy, disallows framing and avoids cached index files.
+Markdown uses react-markdown's default safe URL handling, without raw HTML plugins;
+images render as text to avoid remote tracking. Explicit links open separately
+with noreferrer. There are no external fonts or image services. This is a local
+application without authentication, not a remotely deployable privileged service.
+
+Original SVG robot geometry has a fixed v1 recipe derived from persisted agent IDs.
+Paired theme palettes and small shape/eye/antenna combinations distinguish agents
+without inference or a second identity store. Combinations can collide; names
+remain authoritative. Actual pending/running/error state drives expressions and
+working animation; reduced motion disables animations. Ownership is recorded in
+`frontend/ASSETS.md`.
+
+React/react-dom serve the required UI, react-markdown safely renders model text,
+Vite/TypeScript build it, ESLint checks it and Playwright exercises actual browsers.
+No router, UI toolkit, global state framework, desktop wrapper or new Python
+dependency was needed. The existing four backend CI jobs are preserved and a
+Linux frontend/browser job uses a deterministic provider. Live local inference is
+opt-in and separate from routine checks. Phase 4 work is excluded.
+
+Official implementation references checked:
+
+- [Vite guide](https://vite.dev/guide/): supported Node versions and static builds.
+- [FastAPI static files](https://fastapi.tiangolo.com/tutorial/static-files/): mounting assets.
+- [react-markdown security](https://github.com/remarkjs/react-markdown#security): safe defaults
+  and the implications of plugins/custom components.

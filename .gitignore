@@ -24,3 +24,9 @@ Thumbs.db
 .local/
 .aws/
 .codex/
+node_modules/
+src/arogo/web/
+frontend/test-results/
+frontend/test-results-live/
+frontend/playwright-report/
+*.tsbuildinfo

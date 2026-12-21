@@ -1,0 +1,106 @@
+"""Loopback browser fixture: real API/SQLite/engine with an explicitly fake model."""
+
+import argparse
+import asyncio
+import json
+import re
+from pathlib import Path
+from uuid import uuid4
+
+import uvicorn
+
+from arogo.api import create_app
+from arogo.architect import master_config
+from arogo.errors import ArogoError
+from arogo.models import AgentConfig, Message, ProviderResponse, ToolCall, Usage
+from arogo.providers import DeterministicProvider
+
+
+class BrowserProvider(DeterministicProvider):
+    def __init__(self, unavailable: Path):
+        self.unavailable = unavailable
+
+    async def complete(self, request):
+        async with asyncio.timeout(20):
+            # The browser controls a file across processes; there is no in-process event.
+            while (self.unavailable.parent / "pause").exists():  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+        await asyncio.sleep(0.35)
+        if self.unavailable.exists():
+            raise ArogoError(
+                "provider_unavailable", "The deterministic test provider is unavailable.", 503
+            )
+        last = request.messages[-1]
+        calls = ()
+        if last.role == "tool":
+            profile = json.loads(last.content)["config"]
+            text = f"{profile['name']} is ready for your review. Add the agent when it looks right."
+        elif request.instructions.startswith("Arogo\n") and "create" in last.content.lower():
+            match = re.search(r"named\s+([A-Za-z]+)", last.content, re.IGNORECASE)
+            name = match[1] if match else "Euclid"
+            profile = AgentConfig(
+                id=name.lower(),
+                name=name,
+                personality="A thoughtful little robot with a patient manner.",
+                purpose="A patient mathematics tutor."
+                if name == "Euclid"
+                else "A thoughtful writing partner.",
+                instructions="Teach mathematics step by step."
+                if name == "Euclid"
+                else "Help with careful, clear writing.",
+                provider="deterministic",
+                model="deterministic-v1",
+            )
+            calls = (
+                ToolCall(
+                    id=str(uuid4()),
+                    name="create_agent",
+                    arguments={"config": profile.model_dump(mode="json")},
+                ),
+            )
+            text = ""
+        elif "/markup" in last.content:
+            text = '**A safe reply.**\n\n![Tracker](https://example.invalid/tracker.png)\n\n<script>alert("unsafe")</script>'
+        elif request.instructions.startswith("Euclid\n"):
+            text = "**2 + 2 = 4.** Two pairs make four."
+        elif request.instructions.startswith("Moss\n"):
+            text = "Cedar is a lovely word. What would you like to write?"
+        else:
+            text = "Hello. What would you like to make?"
+        return ProviderResponse(
+            request_id=str(uuid4()),
+            content=text,
+            tool_calls=calls,
+            finish_reason="tool_calls" if calls else "stop",
+            usage=Usage(input_tokens=self.count_input_tokens(request), output_tokens=100),
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("--unavailable", type=Path, required=True)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--history", action="store_true")
+    args = parser.parse_args()
+    app = create_app(
+        args.db,
+        providers={"deterministic": BrowserProvider(args.unavailable)},
+        master=master_config("deterministic", "deterministic-v1"),
+    )
+    if args.history and not args.db.exists():
+        from arogo.store import Store
+
+        store = Store(args.db)
+        store.seed(master_config("deterministic", "deterministic-v1"))
+        for number in range(65):
+            run = store.start("arogo", f"Earlier question {number}")
+            store.append(
+                "arogo", run, Message(role="assistant", content=f"Earlier answer {number}")
+            )
+            store.finish(run, "succeeded")
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

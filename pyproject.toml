@@ -23,7 +23,7 @@ dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-arogo = ["demo.json", "migrations/*.sql"]
+arogo = ["demo.json", "migrations/*.sql", "web/index.html", "web/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
