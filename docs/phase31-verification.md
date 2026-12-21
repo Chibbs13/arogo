@@ -106,7 +106,7 @@ Commands used native `.local/windows-check/Scripts/python.exe` and WSL
 Windows browser tests used Node 22.24.0 with the installed Edge:
 
 ```powershell
-$env:AROGO_PYTHON = 'C:/Users/Cman6/Arogo/.local/windows-check/Scripts/python.exe'
+$env:AROGO_PYTHON = '<repo>/.local/windows-check/Scripts/python.exe'
 & 'C:/Program Files/nodejs/node.exe' node_modules/@playwright/test/cli.js test
 ```
 
@@ -114,8 +114,8 @@ Linux browser runs used the existing process-scoped extracted browser libraries:
 
 ```sh
 cd frontend
-LD_LIBRARY_PATH=/mnt/c/Users/Cman6/Arogo/.local/browser-libs/root/usr/lib/x86_64-linux-gnu \
-AROGO_PYTHON=/mnt/c/Users/Cman6/Arogo/.venv/bin/python npm test
+LD_LIBRARY_PATH=<repo>/.local/browser-libs/root/usr/lib/x86_64-linux-gnu \
+AROGO_PYTHON=<repo>/.venv/bin/python npm test
 ```
 
 A native Windows production build with a freshly installed Windows node_modules

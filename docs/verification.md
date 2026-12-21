@@ -8,7 +8,7 @@ No paid inference was used.
 ## Actual checks and results
 
 Commands below run from the repository root. In Windows PowerShell they were
-invoked through `wsl --exec sh -lc 'cd /mnt/c/Users/Cman6/Arogo && ...'`.
+invoked through `wsl --exec sh -lc 'cd <repo> && ...'`.
 
 | Check | Observed result |
 | --- | --- |

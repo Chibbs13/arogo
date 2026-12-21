@@ -24,7 +24,7 @@ run `.venv/bin/python -m pytest -q` from WSL. The native Windows environment is
 and actual verification in the phase verification documents. In `frontend`, run
 `npm run check`, `npm run build` and `npm test`; browser tests require a built UI and
 the selected Python environment (`AROGO_PYTHON`). `frontend/node_modules` was installed
-from WSL, so on Windows build with `wsl -e sh -c "cd /mnt/c/Users/Cman6/Arogo/frontend
+from WSL, so on Windows build with `wsl -e sh -c "cd <repo>/frontend
 && npm run build"` and run checks/tests with Windows Node directly:
 `& 'C:/Program Files/nodejs/node.exe' node_modules/typescript/bin/tsc --noEmit`,
 `... node_modules/eslint/bin/eslint.js .` and `... node_modules/@playwright/test/cli.js test`

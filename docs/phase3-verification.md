@@ -45,8 +45,8 @@ The corresponding browser command was:
 
 ```sh
 cd frontend
-LD_LIBRARY_PATH=/mnt/c/Users/Cman6/Arogo/.local/browser-libs/root/usr/lib/x86_64-linux-gnu \
-AROGO_PYTHON=/mnt/c/Users/Cman6/Arogo/.venv/bin/python npm test
+LD_LIBRARY_PATH=<repo>/.local/browser-libs/root/usr/lib/x86_64-linux-gnu \
+AROGO_PYTHON=<repo>/.venv/bin/python npm test
 ```
 
 CI uses Playwright's normal `install --with-deps chromium` on its Linux runner.
@@ -79,7 +79,7 @@ The final native Windows Edge acceptance run used the actual application CLI and
 the installed local `qwen3:4b` through the existing Ollama adapter. From `frontend`:
 
 ```powershell
-$env:AROGO_PYTHON = 'C:/Users/Cman6/Arogo/.local/windows-check/Scripts/python.exe'
+$env:AROGO_PYTHON = '<repo>/.local/windows-check/Scripts/python.exe'
 $env:AROGO_LIVE_MODEL = 'qwen3:4b'
 & 'C:/Program Files/nodejs/node.exe' node_modules/@playwright/test/cli.js test --config playwright.live.config.ts
 ```
