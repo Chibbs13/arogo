@@ -1,0 +1,605 @@
+"""One verified Linux isolation backend, reachable natively or through Windows WSL.
+
+Commands run in a systemd cgroup and bubblewrap namespaces over staged, credential-
+filtered files. No user program executes on the host. There is no unsafe fallback.
+"""
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import tempfile
+from pathlib import Path, PurePosixPath
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import Field, field_validator
+
+from .errors import ArogoError, reject
+from .filesystem import MAX_FILE, Workspace, parts
+from .models import Identifier, Model
+from .sandbox_runner import RUNNER
+from .tools import Result, Tool
+
+OUTPUT_LIMIT = 65_536
+EXPORT_LIMIT = 4 * 1024 * 1024
+
+
+class RunProgram(Model):
+    workspace: Identifier
+    kind: Literal["python", "terminal"]
+    program: str = Field(min_length=1, max_length=8192)
+    seconds: int = Field(default=10, ge=1, le=30)
+    artifacts: tuple[str, ...] = Field(default=(), max_length=10)
+
+    @field_validator("artifacts")
+    @classmethod
+    def artifact_paths(cls, values):
+        normalized = []
+        for value in values:
+            names = parts(value)
+            if not names:
+                reject("execution_artifact", "Declare file artifacts, not the workspace directory.")
+            normalized.append(PurePosixPath(*names).as_posix())
+        if len(set(normalized)) != len(normalized):
+            reject("execution_artifact", "Declare each artifact path only once.")
+        return tuple(normalized)
+
+
+class ExecutionId(Model):
+    execution_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class Output(ExecutionId):
+    offset: int = Field(default=0, ge=0, le=OUTPUT_LIMIT)
+    limit: int = Field(default=1500, ge=1, le=4000)
+
+
+class Artifact(Model):
+    path: str = Field(max_length=512)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ProgramResult(ExecutionId):
+    status: Literal["succeeded", "failed"]
+    return_code: int
+    output: str = Field(max_length=1500)
+    artifacts: list[Artifact] = Field(default_factory=list, max_length=10)
+    next_offset: int | None
+
+
+class ProcessStatus(Model):
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    status: Literal["running", "succeeded", "failed", "cancelled", "uncertain"]
+    return_code: int | None
+    created_at: str
+
+
+class ProcessOutput(Model):
+    status: Literal["running", "succeeded", "failed", "cancelled", "uncertain"]
+    text: str = Field(max_length=4000)
+    next_offset: int | None
+
+
+class ExecutionBackend:
+    def __init__(self, store):
+        self.store = store
+        self.reason = "OS isolation has not been verified; ask the operator to verify execution."
+        self.active = {}
+        self.capacity = asyncio.Semaphore(2)
+
+    def unavailable(self):
+        return self.reason
+
+    @staticmethod
+    def environment():
+        if os.name != "nt":
+            return {
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C.UTF-8",
+                "HOME": os.environ.get("HOME", ""),
+                "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"),
+                "DBUS_SESSION_BUS_ADDRESS": os.environ.get(
+                    "DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus"
+                ),
+            }
+        system = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        return {
+            "SYSTEMROOT": system,
+            "WINDIR": system,
+            "PATH": str(Path(system) / "System32"),
+            "TEMP": tempfile.gettempdir(),
+            "TMP": tempfile.gettempdir(),
+            "WSLENV": "",
+        }
+
+    async def launch(self, arguments):
+        prefix = (
+            [str(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32/wsl.exe"), "--exec"]
+            if os.name == "nt"
+            else []
+        )
+        return await asyncio.create_subprocess_exec(
+            *prefix,
+            *arguments,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=self.environment(),
+            **({"creationflags": 0x08000000} if os.name == "nt" else {}),
+        )
+
+    async def utility(self, arguments):
+        process = await self.launch(arguments)
+        try:
+            async with asyncio.timeout(8):
+                output, _ = await process.communicate()
+            return process.returncode, output[:8192].decode(errors="replace")
+        except BaseException:
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+            raise
+
+    async def linux_path(self, path):
+        if os.name != "nt":
+            return str(path)
+        code, output = await self.utility(["/usr/bin/wslpath", "-a", "-u", str(path)])
+        if code or not output.strip().startswith("/"):
+            raise ArogoError(
+                "execution_unavailable", "WSL cannot map the isolated staging directory.", 503
+            )
+        return output.strip()
+
+    @staticmethod
+    def command(unit, directory, kind, program, seconds, artifacts=()):
+        verify_limits = (
+            "import os,sys,pathlib; "
+            "c=open('/proc/self/cgroup').read().split('::',1)[1].strip().lstrip('/'); "
+            "p=pathlib.Path('/sys/fs/cgroup')/c; "
+            "assert (p/'memory.max').read_text().strip()=='268435456'; "
+            "assert (p/'pids.max').read_text().strip()=='16'; "
+            "q,t=(p/'cpu.max').read_text().split(); assert int(q)<=int(t); "
+            "os.execv(sys.argv[1],sys.argv[1:])"
+        )
+        command = [
+            "/usr/bin/systemd-run",
+            "--user",
+            "--quiet",
+            "--wait",
+            "--collect",
+            "--pipe",
+            "--unit=" + unit,
+            "--property=MemoryMax=268435456",
+            "--property=TasksMax=16",
+            "--property=CPUQuota=100%",
+            "--property=RuntimeMaxSec=" + str(seconds),
+            "--property=TimeoutStopSec=1",
+            "--property=KillMode=control-group",
+            "--property=NoNewPrivileges=yes",
+            "/usr/bin/python3",
+            "-I",
+            "-S",
+            "-c",
+            verify_limits,
+            "/usr/bin/bwrap",
+            "--unshare-all",
+            "--unshare-user",
+            "--disable-userns",
+            "--assert-userns-disabled",
+            "--die-with-parent",
+            "--new-session",
+            "--cap-drop",
+            "ALL",
+            "--ro-bind",
+            "/usr/bin",
+            "/usr/bin",
+            "--ro-bind",
+            "/usr/lib",
+            "/usr/lib",
+            "--ro-bind-try",
+            "/usr/lib64",
+            "/usr/lib64",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/lib64",
+            "/lib64",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--size",
+            "16777216",
+            "--tmpfs",
+            "/tmp",
+            "--ro-bind",
+            directory,
+            "/input",
+            "--size",
+            "16777216",
+            "--tmpfs",
+            "/work",
+            "--chdir",
+            "/work",
+            "--clearenv",
+            "--setenv",
+            "PATH",
+            "/usr/bin:/bin",
+            "--setenv",
+            "LANG",
+            "C.UTF-8",
+            "--setenv",
+            "HOME",
+            "/nonexistent",
+            "--",
+        ]
+        return command + [
+            "/usr/bin/python3",
+            "-I",
+            "-S",
+            "-c",
+            RUNNER,
+            kind,
+            program,
+            json.dumps(list(artifacts)),
+        ]
+
+    async def verify(self):
+        if self.active:
+            raise ArogoError(
+                "execution_busy", "Stop active executions before verifying the backend again.", 409
+            )
+        self.reason = "OS isolation verification failed; arbitrary execution stays disabled."
+        unit = "arogo-probe-" + uuid4().hex
+        try:
+            with tempfile.TemporaryDirectory(prefix="arogo-probe-") as directory:
+                mapped = await self.linux_path(Path(directory))
+                program = (
+                    "import os,socket; assert not os.path.exists('/home'); "
+                    "assert not os.path.exists('/mnt'); assert not os.path.exists('/etc'); "
+                    "s=open('/proc/self/status').read(); assert 'NoNewPrivs:\\t1' in s; "
+                    "assert not os.environ.get('OPENAI_API_KEY'); "
+                    "x=socket.socket(); x.settimeout(0.1)\n"
+                    "try: x.connect(('1.1.1.1',443)); raise AssertionError('network escaped')\n"
+                    "except OSError: pass\nprint('AROGO_ISOLATED')"
+                )
+                code, output = await self.utility(self.command(unit, mapped, "python", program, 5))
+                if code or json.loads(output).get("output", "").strip() != "AROGO_ISOLATED":
+                    return {"available": False, "reason": self.reason}
+                self.reason = None
+                return {
+                    "available": True,
+                    "backend": "systemd-cgroup+bubblewrap",
+                    "network": "none",
+                    "memory_bytes": 268435456,
+                    "processes": 16,
+                    "cpu_cores": 1,
+                    "max_seconds": 30,
+                }
+        except (OSError, TimeoutError, ArogoError, ValueError):
+            return {"available": False, "reason": self.reason}
+        finally:
+            await self.stop_unit(unit)
+
+    async def stop_unit(self, unit):
+        try:
+            code, _ = await self.utility(["/usr/bin/systemctl", "--user", "stop", unit])
+            return code in {0, 5}
+        except (OSError, TimeoutError):
+            return False
+
+    def record(self, execution_id, status, output="", return_code=None):
+        with self.store.connect() as db:
+            db.execute(
+                "UPDATE executions SET status=?,output=?,return_code=? WHERE id=?",
+                (status, output[:OUTPUT_LIMIT], return_code, execution_id),
+            )
+
+    @staticmethod
+    def stage(root, destination):
+        pending = ["."]
+        originals = {}
+        total = 0
+        scanned = 0
+        while pending:
+            directory = pending.pop()
+            for name, is_directory, _ in root.entries(directory):
+                scanned += 1
+                if scanned > 500:
+                    reject("execution_input_limit", "Stage at most 500 files/directories.")
+                relative = str(Path(directory, name).as_posix())
+                target = destination / relative
+                if is_directory:
+                    target.mkdir()
+                    pending.append(relative)
+                else:
+                    data = root.read(relative)
+                    total += len(data)
+                    if total > 8 * 1024 * 1024 or len(originals) >= 500:
+                        reject(
+                            "execution_input_limit",
+                            "Stage at most 500 files and 8 MiB; narrow the workspace.",
+                        )
+                    target.write_bytes(data)
+                    originals[relative] = hashlib.sha256(data).hexdigest()
+        return originals
+
+    async def run(self, args, context):
+        execution_id = uuid4().hex
+        state = {"launched": False}
+        try:
+            return await self._run(args, context, execution_id, state)
+        except BaseException as exc:
+            with self.store.connect() as db:
+                changed = db.execute(
+                    "UPDATE executions SET status=? WHERE id=? AND status='running'",
+                    (
+                        "uncertain"
+                        if state["launched"]
+                        else "cancelled"
+                        if isinstance(exc, asyncio.CancelledError)
+                        else "failed",
+                        execution_id,
+                    ),
+                ).rowcount
+            if not state["launched"] and isinstance(exc, asyncio.CancelledError):
+                exc.no_effect = True
+            if changed and isinstance(exc, Exception) and not state["launched"]:
+                if isinstance(exc, ArogoError):
+                    raise
+                raise ArogoError(
+                    "execution_input",
+                    "Could not stage the approved inputs; no user program was launched.",
+                    no_effect=True,
+                ) from exc
+            raise
+
+    async def _run(self, args, context, execution_id, state):
+        if self.reason:
+            reject("execution_unavailable", self.reason)
+        for artifact in args.artifacts:
+            parts(artifact)
+        unit = "arogo-exec-" + execution_id
+        output = ""
+        exported = bytearray()
+        process = None
+        status = "failed"
+        cancellation = None
+        failure = None
+        published = []
+        return_code = None
+        root = Workspace(context.resources[args.workspace])
+        with self.store.connect() as db:
+            db.execute(
+                (
+                    "INSERT INTO executions(id,agent_id,run_id,resource_id,status) "
+                    "VALUES(?,?,?,?,'running')"
+                ),
+                (execution_id, context.agent_id, context.run_id, args.workspace),
+            )
+        async with self.capacity:
+            with tempfile.TemporaryDirectory(prefix="arogo-execution-") as directory:
+                staged = Path(directory)
+                originals = self.stage(root, staged)
+                for artifact in args.artifacts:
+                    if not await asyncio.to_thread((staged / artifact).parent.is_dir):
+                        reject(
+                            "execution_artifact",
+                            "Artifact parent directories must already exist "
+                            "in the approved workspace.",
+                        )
+                mapped = await self.linux_path(staged)
+                self.active[execution_id] = unit
+                try:
+                    context.check()
+                    state["launched"] = True
+                    launching = asyncio.create_task(
+                        self.launch(
+                            self.command(
+                                unit, mapped, args.kind, args.program, args.seconds, args.artifacts
+                            )
+                        )
+                    )
+                    try:
+                        process = await asyncio.shield(launching)
+                    except asyncio.CancelledError:
+                        # Acquire the process handle before cleanup, even if Stop raced launch.
+                        process = await launching
+                        raise
+                    async with asyncio.timeout(args.seconds + 5):
+                        while chunk := await process.stdout.read(4096):
+                            exported.extend(chunk)
+                            if len(exported) > EXPORT_LIMIT:
+                                raise ArogoError(
+                                    "execution_output_limit",
+                                    "Execution export exceeds its bounded protocol limit.",
+                                )
+                        await process.wait()
+                    if process.returncode != 0:
+                        return_code = process.returncode
+                        status = "failed"
+                        return Result(
+                            data={
+                                "execution_id": execution_id,
+                                "status": status,
+                                "return_code": process.returncode,
+                                ("output"): (
+                                    "Isolated execution stopped, exceeded a limit or "
+                                    "failed to export. No artifacts "
+                                    "published."
+                                ),
+                                "next_offset": None,
+                            }
+                        )
+                    record = json.loads(exported)
+                    if (
+                        not isinstance(record, dict)
+                        or type(record.get("return_code")) is not int
+                        or not isinstance(record.get("output"), str)
+                        or len(record["output"].encode()) > OUTPUT_LIMIT
+                        or not isinstance(record.get("artifacts"), dict)
+                        or set(record["artifacts"]) - set(args.artifacts)
+                    ):
+                        raise ArogoError(
+                            "execution_protocol",
+                            "Invalid isolated execution export; nothing was trusted.",
+                        )
+                    output = record["output"]
+                    return_code = record["return_code"]
+                    if record["return_code"] != 0:
+                        status = "failed"
+                        return Result(
+                            data={
+                                "execution_id": execution_id,
+                                "status": status,
+                                "return_code": record["return_code"],
+                                "output": output[:1500],
+                                "next_offset": 1500 if len(output) > 1500 else None,
+                            }
+                        )
+                    context.check()
+                    for artifact in args.artifacts:
+                        encoded = record["artifacts"].get(artifact)
+                        if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_FILE + 2) // 3):
+                            raise ArogoError(
+                                "execution_protocol", "Missing or oversized planned artifact."
+                            )
+                        data = base64.b64decode(encoded, validate=True)
+                        if len(data) > MAX_FILE:
+                            raise ArogoError("execution_protocol", "Artifact exceeds 256 KiB.")
+                        root.write(artifact, data, originals.get(artifact))
+                        published.append(
+                            {"path": artifact, "sha256": hashlib.sha256(data).hexdigest()}
+                        )
+                    status = "succeeded"
+                    return Result(
+                        data={
+                            "execution_id": execution_id,
+                            "status": status,
+                            "return_code": 0,
+                            "output": output[:1500],
+                            "artifacts": published,
+                            "next_offset": 1500 if len(output) > 1500 else None,
+                        }
+                    )
+                except asyncio.CancelledError as exc:
+                    cancellation = exc
+                    status = "cancelled"
+                    raise
+                except BaseException as exc:
+                    failure = exc
+                    status = "uncertain"
+                    raise
+                finally:
+                    stopped = await asyncio.shield(self.stop_unit(unit))
+                    if process is not None and process.returncode is None:
+                        if stopped:
+                            try:
+                                await asyncio.wait_for(process.wait(), 3)
+                            except TimeoutError:
+                                process.kill()
+                                await process.wait()
+                                status = "uncertain"
+                        else:
+                            process.kill()
+                            await process.wait()
+                            status = "uncertain"
+                    stopped = await asyncio.shield(self.stop_unit(unit))
+                    if not stopped:
+                        status = "uncertain"
+                    if (
+                        cancellation is not None
+                        and stopped
+                        and status == "cancelled"
+                        and not published
+                    ):
+                        cancellation.no_effect = True
+                    self.active.pop(execution_id, None)
+                    self.record(
+                        execution_id,
+                        status,
+                        output,
+                        return_code,
+                    )
+                    if status == "uncertain" and cancellation is None and failure is None:
+                        raise ArogoError(
+                            "execution_cleanup",
+                            "Could not confirm process cleanup. "
+                            "Inspect the execution before retrying.",
+                        )
+
+    def row(self, execution_id, agent_id):
+        with self.store.connect() as db:
+            row = db.execute(
+                "SELECT * FROM executions WHERE id=? AND agent_id=?", (execution_id, agent_id)
+            ).fetchone()
+        if row is None:
+            reject("execution_missing", "This agent has no such execution.")
+        return dict(row)
+
+    async def inspect(self, args, context):
+        row = self.row(args.execution_id, context.agent_id)
+        return Result(data={key: row[key] for key in ("id", "status", "return_code", "created_at")})
+
+    async def output(self, args, context):
+        row = self.row(args.execution_id, context.agent_id)
+        data = row["output"]
+        return Result(
+            data={
+                "status": row["status"],
+                "text": data[args.offset : args.offset + args.limit],
+                "next_offset": args.offset + args.limit
+                if len(data) > args.offset + args.limit
+                else None,
+            }
+        )
+
+    def tools(self):
+        return (
+            Tool(
+                "execution_run",
+                (
+                    "Run Python or a terminal command in verified offline OS "
+                    "isolation. Publish only named "
+                    "artifacts."
+                ),
+                "execution:run",
+                RunProgram,
+                Result[ProgramResult],
+                self.run,
+                risk="execute",
+                idempotent=False,
+                timeout_seconds=40,
+                resource_kind="workspace",
+                resource_field="workspace",
+                contextual=True,
+                availability=self.unavailable,
+                cancellation="stop the entire systemd cgroup; no automatic replay",
+            ),
+            Tool(
+                "execution_status",
+                "Inspect an execution owned by this agent.",
+                "execution:inspect",
+                ExecutionId,
+                Result[ProcessStatus],
+                self.inspect,
+                resource_kind="memory",
+                contextual=True,
+            ),
+            Tool(
+                "execution_output",
+                "Retrieve bounded output from this agent's execution.",
+                "execution:inspect",
+                Output,
+                Result[ProcessOutput],
+                self.output,
+                resource_kind="memory",
+                contextual=True,
+            ),
+        )

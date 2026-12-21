@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import { agentPath, ApiError, errorText, request } from './api';
-import type { Agent, Health, HistoryRow, ModelCatalog, Proposal, SkillAssignment, SkillCatalog, SkillRevision, Spending } from './api';
+import type { Agent, Health, HistoryRow, ModelCatalog, Proposal, SkillAssignment, SkillCatalog, SkillRevision, Spending, ToolCatalog, ToolProposal } from './api';
+import Capabilities, { ToolApproval } from './Capabilities';
 import CloudControls from './CloudControls';
 import ProposalCard from './ProposalCard';
 import { SkillAssignmentCard, SkillRevisionCard } from './SkillCard';
@@ -41,6 +42,8 @@ export default function App() {
   const [skills, setSkills] = useState<SkillCatalog>({ revisions: [], assignments: [] });
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
   const [spending, setSpending] = useState<Spending | null>(null);
+  const [toolCatalog, setToolCatalog] = useState<ToolCatalog | null>(null);
+  const [toolProposals, setToolProposals] = useState<ToolProposal[]>([]);
   const [starts, setStarts] = useState<Record<string, number>>({});
   const [resetting, setResetting] = useState<{ agent: string; pending: boolean; error?: string } | null>(null);
   const [activeId, setActiveId] = useState(() => new URLSearchParams(location.search).get('agent') ?? 'arogo');
@@ -69,16 +72,18 @@ export default function App() {
 
   const loadRegistry = useCallback(async () => {
     const version = ++registryVersion.current;
-    const [people, drafts, status, catalog, localModels, boundaries, money] = await Promise.all([
+    const [people, drafts, status, catalog, localModels, boundaries, money, tools, grants] = await Promise.all([
       request<Agent[]>('/agents'), request<Proposal[]>('/agent-proposals'), request<Health>('/health'),
       request<SkillCatalog>('/skills'), request<ModelCatalog>('/models'),
       request<Record<string, number>>('/conversation-starts'),
       request<Spending>('/spending'),
+      request<ToolCatalog>('/tools'), request<ToolProposal[]>('/tool-proposals'),
     ]);
     if (registryVersion.current !== version) return;
     setAgents(people); setProposals(drafts); setHealth(status); setSkills(catalog); setModelCatalog(localModels);
     setStarts(boundaries);
     setSpending(money);
+    setToolCatalog(tools); setToolProposals(grants);
     return people;
   }, []);
 
@@ -247,6 +252,7 @@ export default function App() {
   const attachments = new Map<string, number>();
   const proposalRuns = new Set<string>();
   for (const row of thread.rows) for (const call of row.payload.tool_calls) {
+    if (call.name === 'propose_tools') proposalRuns.add(row.run_id);
     const id = proposalAgent(call);
     const proposal = related.find(p => p.agent_id === id);
     if (proposal) { attachments.set(proposal.id, row.id); proposalRuns.add(row.run_id); }
@@ -339,6 +345,7 @@ export default function App() {
                   {decisions[key]?.error && <span className="inline-error" role="alert">{decisions[key]?.error}</span>}</li>;
               })}</ul> : 'None'}</dd></dl>
             <LocalModels catalog={modelCatalog} />
+            <Capabilities key={agent.id} agent={agent} catalog={toolCatalog} onSaved={loadRegistry} />
             <CloudControls key={agent.id} agent={agent} spending={spending} onSaved={loadRegistry} />
             <VoiceSettings voice={voice} name={agent.name} /></div>
         </details>}</div>
@@ -381,6 +388,7 @@ export default function App() {
                       {voice.speaking === String(row.id) ? 'Stop' : 'Read aloud'}</button>
                   </div></article> : null}
             {related.filter(p => attachments.get(p.id) === row.id).map(card)}
+            {['failed', 'cancelled'].includes(row.run_status) && thread.rows[index + 1]?.run_id !== row.run_id && <RunDetails row={row} />}
           </Fragment>)}
           {showBoundary && boundaryIndex === -1 && <ContextBoundary name={agent?.name ?? 'this agent'} />}
           {showPending && <div className="message message-user pending-message"><p>{pendingMessage.content}</p><span className="sr-only">Sending</span></div>}
@@ -394,6 +402,10 @@ export default function App() {
             skillApproved={skills.revisions.some(r => r.skill_id === a.skill_id && r.revision === a.revision && r.status === 'approved')}
             pending={decisions[assignmentKey(a)]?.pending ?? false} error={decisions[assignmentKey(a)]?.error}
             onDecide={approve => { void decideSkill(assignmentKey(a), `/skill-assignments/${a.id}/decision`, { approve }); }} />)}
+          {toolProposals.filter(p => p.agent_id === activeId || activeId === 'arogo').filter(p => p.status === 'pending' || decisions[`tool:${p.id}`]).map(p =>
+            <ToolApproval key={p.id} proposal={p} catalog={toolCatalog} onSaved={async () => {
+              setDecisions(old => ({ ...old, [`tool:${p.id}`]: { pending: false } })); await loadRegistry();
+            }} />)}
           {working && <div className="working" role="status"><Robot id={activeId} state="working" size={30} />
             <span>{agent?.name} is working<span className="working-dots" aria-hidden="true">…</span></span></div>}
           {problem && <div className="error-notice" role="alert"><p>{problem}</p>

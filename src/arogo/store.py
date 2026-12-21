@@ -36,6 +36,7 @@ class Store:
                 "006_context_starts.sql",
                 "007_prompt_calibration.sql",
                 "008_spending.sql",
+                "009_tools.sql",
             )
             if version > len(migrations):
                 raise ArogoError(
@@ -342,15 +343,62 @@ class Store:
             for r in rows
         }
 
-    def receipt(self, run_id: str, call_id: str, tool: str, status: str, result=None) -> None:
+    def receipt(
+        self, run_id: str, call_id: str, tool: str, status: str, result=None, arguments=None
+    ) -> None:
         with self.connect() as db:
             db.execute(
-                """INSERT INTO tool_receipts(run_id, call_id, tool, status, result)
-                   VALUES (?, ?, ?, ?, ?)
+                """INSERT INTO tool_receipts
+                   (run_id, call_id, tool, status, result, arguments, finished_at)
+                   VALUES (?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                    ON CONFLICT(run_id, call_id) DO UPDATE SET status=excluded.status,
-                   result=excluded.result""",
-                (run_id, call_id, tool, status, result),
+                   result=excluded.result, finished_at=excluded.finished_at,
+                   arguments=COALESCE(tool_receipts.arguments,excluded.arguments)""",
+                (
+                    run_id,
+                    call_id,
+                    tool,
+                    status,
+                    result,
+                    json.dumps(arguments) if arguments is not None else None,
+                ),
             )
+
+    def dispatch_tool(self, run_id, call_id, tool, arguments=None, resources=None):
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO tool_receipts(run_id,call_id,tool,status,version,digest,effects,"
+                "arguments,resources,dispatched_at) "
+                "VALUES(?,?,?,'running',?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                (
+                    run_id,
+                    call_id,
+                    tool.name,
+                    tool.version,
+                    tool.digest(),
+                    tool.effects,
+                    json.dumps(arguments),
+                    json.dumps(resources),
+                ),
+            )
+
+    def resource(self, resource_id):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM tool_resources WHERE id=?", (resource_id,)).fetchone()
+        if row is None or not row["active"]:
+            raise ArogoError(
+                "resource_denied",
+                "Resource is missing or revoked; ask the operator to review it.",
+                403,
+            )
+        return dict(row) | {"config": json.loads(row["config"])}
+
+    def resources(self):
+        with self.connect() as db:
+            return [
+                dict(row) | {"config": json.loads(row["config"])}
+                for row in db.execute("SELECT * FROM tool_resources ORDER BY id")
+            ]
 
     def run(self, run_id: str) -> dict:
         with self.connect() as db:
@@ -395,9 +443,12 @@ class Store:
             db.execute("UPDATE cloud_attempts SET status='released' WHERE status='reserved'")
             db.execute("UPDATE cloud_attempts SET status='uncertain' WHERE status='sent'")
             db.execute(
-                """UPDATE tool_receipts SET status='interrupted', result='Execution interrupted.'
+                """UPDATE tool_receipts SET
+                   status=CASE WHEN effects='none' THEN 'interrupted' ELSE 'uncertain' END,
+                   result='Execution interrupted; inspect before retrying.'
                    WHERE status='running'"""
             )
+            db.execute("UPDATE executions SET status='uncertain' WHERE status='running'")
             db.execute(
                 """UPDATE runs SET status='failed', error_code='interrupted',
                    error_message='Application stopped during execution; inspect before retrying.',
@@ -444,7 +495,7 @@ class Store:
                 ).fetchall()
             ]
 
-    def decide_proposal(self, proposal_id: str, approve: bool) -> dict:
+    def decide_proposal(self, proposal_id: str, approve: bool, validate=None) -> dict:
         """Exact immutable proposal and registry insert commit together, once."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -462,6 +513,8 @@ class Store:
                 )
             if approve:
                 config = AgentConfig.model_validate_json(row["config"])
+                if validate:
+                    validate(config)
                 try:
                     db.execute(
                         "INSERT INTO agents(id, config) VALUES (?, ?)",

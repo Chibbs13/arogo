@@ -9,6 +9,7 @@ export interface Agent {
   provider: string;
   model: string;
   allowed_tools: string[];
+  tool_grants?: ToolGrant[];
   skills: string[];
   allowed_models: string[];
   min_difficulty: 'simple' | 'moderate' | 'complex';
@@ -18,6 +19,17 @@ export interface Agent {
     timeout_seconds: number; max_cost_usd: 0 | string;
   };
 }
+export interface ToolGrant { tool: string; digest: string; resources: Record<string, string>; justification: string }
+export interface ToolResource { id: string; kind: string; digest: string; active: number; config: Record<string, unknown> }
+export interface ToolDefinition {
+  name: string; version: string; purpose: string; guidance: string; digest: string;
+  capability: string; resource_kind: string; resource_id: string | null; effects: string; idempotent: boolean;
+  input_schema: unknown; output_schema: unknown; timeout_seconds: number;
+  cancellation: string; recovery: string; unavailable_reason: string | null; assignable: boolean;
+}
+export interface ToolCatalog { tools: ToolDefinition[]; resources: ToolResource[] }
+export interface ToolProposal { id: string; agent_id: string; config: Agent; digest: string; status: Decision }
+export interface ToolReceipt { id: number; tool: string; status: string; version: string | null; effects: string; arguments: string | null; resources: string | null; result: string | null }
 export interface HistoryRow {
   id: number; run_id: string; created_at: string;
   run_status: 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -83,17 +95,21 @@ export interface SpeechSettings {
 export class ApiError extends Error {
   constructor(public code: string, message: string) { super(message); }
 }
+let csrf: string | null = null;
+export function setCsrf(value: string | null) { csrf = value; }
+export function authHeaders(): Record<string, string> { return csrf ? { 'X-Arogo-CSRF': csrf } : {}; }
 export async function request<T>(path: string, body?: unknown, method?: 'DELETE'): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(path, method ? { method } : body === undefined ? { cache: 'no-store' } : {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    response = await fetch(path, method ? { method, headers: authHeaders() } : body === undefined ? { cache: 'no-store' } : {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body),
     });
   } catch {
     throw new ApiError('network', 'Arogo is unreachable. Refresh the conversation before sending again.');
   }
   const value = await response.json().catch(() => null);
   if (!response.ok) {
+    if (response.status === 401 && path !== '/session') window.dispatchEvent(new Event('arogo-locked'));
     throw new ApiError(value?.error?.code ?? 'request_failed', value?.error?.message ??
       'The request could not be completed. Please try again.');
   }

@@ -46,7 +46,35 @@ class BrowserProvider(DeterministicProvider):
         last = request.messages[-1]
         calls = ()
         result = json.loads(last.content) if last.role == "tool" else {}
-        if "assignment_id" in result:
+        if last.role == "user" and last.content == "/grant-memory":
+            calls = (ToolCall(id=str(uuid4()), name="read_catalog", arguments={"query": "memory"}),)
+            text = ""
+        elif "tools" in result.get("data", {}):
+            definition = next(t for t in result["data"]["tools"] if t["name"] == "memory_search")
+            calls = (
+                ToolCall(
+                    id=str(uuid4()),
+                    name="propose_tools",
+                    arguments={
+                        "agent_id": "pip",
+                        "tools": [
+                            {
+                                "tool": "memory_search",
+                                "digest": definition["digest"],
+                                "resources": {},
+                                "justification": "Find only this agent's stored notes.",
+                            }
+                        ],
+                    },
+                ),
+            )
+            text = ""
+        elif "proposal_id" in result and "config" not in result:
+            # An intentionally false claim must not replace the backend approval state.
+            text = "Pip's permissions are enabled."
+        elif "data" in result:
+            text = "Knowledge stored with provenance."
+        elif "assignment_id" in result:
             text = "The proof skill and its assignment are waiting for your approval."
         elif "revision" in result:
             calls = (
@@ -57,7 +85,11 @@ class BrowserProvider(DeterministicProvider):
                 ),
             )
             text = ""
-        elif request.instructions.startswith("Arogo\n") and "skill" in last.content.lower():
+        elif (
+            last.role == "user"
+            and request.instructions.startswith("Arogo\n")
+            and "skill" in last.content.lower()
+        ):
             calls = (
                 ToolCall(
                     id=str(uuid4()),
@@ -78,6 +110,20 @@ class BrowserProvider(DeterministicProvider):
         elif last.role == "tool":
             profile = json.loads(last.content)["config"]
             text = f"{profile['name']} is ready for your review. Add the agent when it looks right."
+        elif last.content == "/remember":
+            calls = (
+                ToolCall(
+                    id=str(uuid4()),
+                    name="memory_put",
+                    arguments={
+                        "key": "browser",
+                        "content": "A bounded browser check.",
+                        "source": "operator browser test",
+                        "expected_revision": 0,
+                    },
+                ),
+            )
+            text = ""
         elif request.instructions.startswith("Arogo\n") and "create" in last.content.lower():
             match = re.search(r"named\s+([A-Za-z]+)", last.content, re.IGNORECASE)
             name = match[1] if match else "Euclid"

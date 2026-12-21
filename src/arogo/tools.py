@@ -1,4 +1,6 @@
 import asyncio
+import copy
+import hashlib
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -19,6 +21,10 @@ class AddOutput(Model):
     sum: int = Field(ge=-2_000_000_000, le=2_000_000_000)
 
 
+class Result[Data](Model):
+    data: Data
+
+
 async def add(arguments: AddInput) -> AddOutput:
     return AddOutput(sum=arguments.a + arguments.b)
 
@@ -32,17 +38,65 @@ class Tool:
     output_model: type[Model]
     handler: Callable[[Any], Awaitable[Model]]
     timeout_seconds: float = 1.0
-    risk: Literal["read", "local_write"] = "read"
-    idempotent: Literal[True] = True
-    # Trusted, bounded host code. Only read tools may be assigned to specialists.
+    risk: Literal["read", "local_write", "external_write", "execute"] = "read"
+    idempotent: bool = True
+    version: str = "1"
+    guidance: str = ""
+    resource_kind: Literal["none", "workspace", "memory", "http", "mcp"] = "none"
+    resource_field: str | None = None
+    resource_id: str | None = None
+    contextual: bool = False
+    max_output_bytes: int = 65_536
+    cancellation: str = "cooperative; inspect incomplete work"
+    recovery: str = "never automatically replay uncertain effects"
+    availability: Callable[[], str | None] | None = None
+    input_schema: dict | None = None
+
+    @property
+    def effects(self):
+        return "none" if self.risk == "read" else self.risk
+
+    def manifest(self):
+        return {
+            "name": self.name,
+            "version": self.version,
+            "purpose": self.description,
+            "guidance": self.guidance,
+            "input_schema": self.input_schema or self.input_model.model_json_schema(),
+            "output_schema": self.output_model.model_json_schema(),
+            "capability": self.permission,
+            "resource_kind": self.resource_kind,
+            "resource_field": self.resource_field,
+            "resource_id": self.resource_id,
+            "effects": self.effects,
+            "idempotent": self.idempotent,
+            "timeout_seconds": self.timeout_seconds,
+            "max_output_bytes": self.max_output_bytes,
+            "cancellation": self.cancellation,
+            "recovery": self.recovery,
+        }
+
+    def digest(self):
+        return hashlib.sha256(json.dumps(self.manifest(), sort_keys=True).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    agent_id: str
+    run_id: str
+    call_id: str
+    store: object
+    resources: dict
+    check: Callable[[], None] | None = None
 
 
 class ToolRegistry:
-    def __init__(self, tools: tuple[Tool, ...], operator_grants: frozenset[str]):
+    def __init__(self, tools: tuple[Tool, ...], operator_grants: frozenset[str], store=None):
         if len({t.name for t in tools}) != len(tools):
             raise ValueError("Duplicate tool registration")
         self.tools = {t.name: t for t in tools}
         self.operator_grants = operator_grants
+        self.store = store
 
     def authorized(self, agent: AgentConfig, name: str) -> Tool:
         tool = self.tools.get(name)
@@ -56,17 +110,50 @@ class ToolRegistry:
                 "Tool is unknown or unauthorized; check agent and operator grants.",
                 403,
             )
+        if tool.availability and (reason := tool.availability()):
+            raise ArogoError("tool_unavailable", reason, 503)
+        if tool.resource_kind != "none":
+            grant = next((g for g in agent.tool_grants if g.tool == name), None)
+            if grant is None or grant.digest != tool.digest():
+                raise ArogoError(
+                    "tool_grant_required",
+                    "Review and approve this tool's exact version and scopes.",
+                    403,
+                )
+            if tool.resource_kind not in {"memory"} and not grant.resources:
+                raise ArogoError(
+                    "resource_denied", "This tool requires an approved resource scope.", 403
+                )
+            if tool.resource_id and set(grant.resources) != {tool.resource_id}:
+                raise ArogoError(
+                    "resource_denied",
+                    "This namespaced tool requires its exact integration scope.",
+                    403,
+                )
+            for resource_id, digest in grant.resources.items():
+                if self.store is None:
+                    raise ArogoError("resource_denied", "Resource authority is unavailable.", 403)
+                resource = self.store.resource(resource_id)
+                if resource["kind"] != tool.resource_kind or resource["digest"] != digest:
+                    raise ArogoError(
+                        "resource_changed", "Resource changed; renewed approval is required.", 403
+                    )
         return tool
 
     def schemas(self, agent: AgentConfig) -> tuple[dict, ...]:
         schemas = []
         for name in agent.allowed_tools:
             tool = self.authorized(agent, name)
+            parameters = copy.deepcopy(tool.input_schema or tool.input_model.model_json_schema())
+            if tool.resource_field:
+                grant = next(g for g in agent.tool_grants if g.tool == name)
+                parameters["properties"][tool.resource_field]["enum"] = list(grant.resources)
             schemas.append(
                 {
                     "name": name,
-                    "description": tool.description,
-                    "parameters": tool.input_model.model_json_schema(),
+                    "description": tool.description
+                    + (" " + tool.guidance if tool.guidance else ""),
+                    "parameters": parameters,
                 }
             )
         return tuple(schemas)
@@ -74,20 +161,73 @@ class ToolRegistry:
     def validate(self, agent: AgentConfig, call: ToolCall) -> tuple[Tool, Model]:
         tool = self.authorized(agent, call.name)
         try:
-            args = tool.input_model.model_validate_json(json.dumps(call.arguments, allow_nan=False))
+            encoded = json.dumps(call.arguments, allow_nan=False)
+            if len(encoded.encode()) > 65_536:
+                raise ValueError("Tool arguments exceed 64 KiB")
+            args = tool.input_model.model_validate_json(encoded)
+            self.effective_resources(agent, tool, args)
+            if tool.input_schema:
+                from jsonschema import Draft202012Validator
+                from jsonschema import ValidationError as SchemaError
+
+                try:
+                    Draft202012Validator(tool.input_schema).validate(call.arguments)
+                except SchemaError as exc:
+                    raise ValueError(
+                        "Arguments do not match the approved integration schema"
+                    ) from exc
         except (ValidationError, ValueError, TypeError) as exc:
             raise ArogoError(
                 "tool_arguments", "Invalid tool arguments; check the tool schema."
             ) from exc
         return tool, args
 
+    def effective_resources(self, agent, tool, args):
+        current = self.store.agent(agent.id) if self.store else agent
+        self.authorized(current, tool.name)
+        if tool.resource_kind == "none":
+            return {}
+        old = next(g for g in agent.tool_grants if g.tool == tool.name)
+        fresh = next(g for g in current.tool_grants if g.tool == tool.name)
+        resources = {
+            key: self.store.resource(key)
+            for key, digest in old.resources.items()
+            if fresh.resources.get(key) == digest
+        }
+        if tool.resource_field:
+            resource_id = getattr(args, tool.resource_field)
+            if resource_id not in resources:
+                raise ArogoError(
+                    "resource_denied",
+                    "The requested resource is outside this agent's approved scope.",
+                    403,
+                )
+            if (
+                tool.resource_kind == "workspace"
+                and tool.effects != "none"
+                and resources[resource_id]["config"].get("read_only", True)
+            ):
+                raise ArogoError(
+                    "resource_denied", "This workspace is approved for reads only.", 403
+                )
+        return resources
+
     async def execute(self, tool: Tool, args: Model, output_limit: int) -> str:
+        return await self._execute(tool, args, output_limit, None)
+
+    async def _execute(self, tool, args, output_limit, context):
         try:
             async with asyncio.timeout(tool.timeout_seconds):
-                result = await tool.handler(args)
-            result = tool.output_model.model_validate(result)
+                result = (
+                    await tool.handler(args, context)
+                    if tool.contextual
+                    else await tool.handler(args)
+                )
+            result = tool.output_model.model_validate(
+                result.model_dump() if hasattr(result, "model_dump") else result
+            )
             encoded = result.model_dump_json()
-            if len(encoded.encode()) > output_limit:
+            if len(encoded.encode()) > min(output_limit, tool.max_output_bytes):
                 raise ArogoError(
                     "tool_output_limit", "Tool output exceeds its configured byte limit."
                 )
@@ -103,9 +243,83 @@ class ToolRegistry:
                 "tool_failed", "Tool failed; check its implementation and schema.", 502
             ) from exc
 
+    async def invoke(self, agent, run_id, call, output_limit):
+        """The sole dispatch gateway; fresh grants and scope checks precede the receipt."""
+        try:
+            tool, args = self.validate(agent, call)
+            resources = self.effective_resources(agent, tool, args)
+
+            def recheck():
+                self.effective_resources(agent, tool, args)
+
+            context = ToolContext(agent.id, run_id, call.id, self.store, resources, recheck)
+        except ArogoError as exc:
+            self.store.receipt(run_id, call.id, call.name, "denied", exc.message, call.arguments)
+            raise
+        self.store.dispatch_tool(
+            run_id,
+            call.id,
+            tool,
+            args.model_dump(mode="json"),
+            {key: r["digest"] for key, r in resources.items()},
+        )
+        try:
+            result = await self._execute(tool, args, output_limit, context)
+        except BaseException as exc:
+            uncertain = tool.effects != "none" and not getattr(exc, "no_effect", False)
+            cancelled = isinstance(exc, asyncio.CancelledError)
+            status = (
+                "uncertain"
+                if uncertain
+                else "cancelled"
+                if cancelled and tool.contextual
+                else "failed"
+            )
+            if (
+                not uncertain
+                and isinstance(exc, ArogoError)
+                and exc.code
+                in {
+                    "path_denied",
+                    "resource_denied",
+                    "destination_denied",
+                    "method_denied",
+                    "private_network_denied",
+                    "mcp_schema_changed",
+                }
+            ):
+                status = "denied"
+            self.store.receipt(
+                run_id,
+                call.id,
+                call.name,
+                status,
+                exc.message
+                if isinstance(exc, ArogoError)
+                else "Tool did not complete; inspect before retrying.",
+            )
+            raise
+        self.store.receipt(run_id, call.id, call.name, "succeeded", result)
+        return result
+
 
 def default_registry() -> ToolRegistry:
+    from .filesystem import file_tools
+    from .memory import memory_tools
+
     return ToolRegistry(
-        (Tool("add", "Add two bounded integers.", "arithmetic:add", AddInput, AddOutput, add),),
-        frozenset({"arithmetic:add"}),
+        (
+            Tool("add", "Add two bounded integers.", "arithmetic:add", AddInput, AddOutput, add),
+            *file_tools(),
+            *memory_tools(),
+        ),
+        frozenset(
+            {
+                "arithmetic:add",
+                "filesystem:read",
+                "filesystem:local_write",
+                "memory:read",
+                "memory:write",
+            }
+        ),
     )

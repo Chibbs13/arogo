@@ -141,8 +141,10 @@ test('declining never activates an agent and a failed submission keeps its draft
     await expect(page.getByRole('textbox', { name: 'Message Arogo', exact: true })).toHaveValue('Keep this draft safe.');
     await page.unroute('**/agents/arogo/messages');
     await page.getByRole('button', { name: 'Refresh conversation', exact: true }).click();
+    const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/agents/arogo/messages'));
     await page.getByRole('textbox', { name: 'Message Arogo', exact: true }).press('Enter');
     await expect(page.getByText('Keep this draft safe.', { exact: true })).toBeVisible();
+    expect((await sent).status()).toBe(200);
     const history = await (await page.request.get(`${server.url}/agents/arogo/messages`)).json();
     expect(history.filter((row: { payload: { content: string } }) => row.payload.content === 'Keep this draft safe.')).toHaveLength(1);
   } finally { await server.close(); }

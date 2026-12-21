@@ -3,12 +3,35 @@ from contextvars import ContextVar
 from importlib.resources import files
 
 import pytest
+from fastapi.testclient import TestClient
 
 from arogo.engine import Engine
 from arogo.models import AgentConfig
 from arogo.providers import DeterministicProvider
 from arogo.store import Store
 from arogo.tools import default_registry
+
+TEST_TOKEN = "test-only-local-operator-token-00000000"
+
+
+@pytest.fixture(autouse=True)
+def operator_client(monkeypatch):
+    """Existing API behavior tests run as an authorized operator, never via a bypass.
+
+    Auth tests pass explicit constructor headers={} to exercise unauthenticated access.
+    """
+    monkeypatch.setenv("AROGO_OPERATOR_TOKEN", TEST_TOKEN)
+    original = TestClient.__init__
+
+    def init(self, *args, headers=None, **kwargs):
+        return original(
+            self,
+            *args,
+            headers=headers if headers is not None else {"Authorization": f"Bearer {TEST_TOKEN}"},
+            **kwargs,
+        )
+
+    monkeypatch.setattr(TestClient, "__init__", init)
 
 
 @pytest.fixture(autouse=True)

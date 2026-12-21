@@ -1,21 +1,26 @@
+import json
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .engine import Engine
 from .errors import ArogoError
 from .models import AgentConfig, Identifier, Limits, Model, SkillDraft
 from .skills import split_ref
+from .tool_proposals import GrantRequest, GrantResult, ToolProposals
 from .tools import Tool, ToolRegistry
 
 SKILL_TOOLS = ("propose_skill", "propose_skill_assignment")
-MANAGEMENT_TOOLS = frozenset({"read_catalog", "create_agent", *SKILL_TOOLS})
+MANAGEMENT_TOOLS = frozenset({"read_catalog", "create_agent", "propose_tools", *SKILL_TOOLS})
 # Phase 2-3 masters persisted this exact grant before skill proposals existed.
 LEGACY_MASTER_TOOLS = ("read_catalog", "create_agent")
+PREVIOUS_MASTER_TOOLS = (*LEGACY_MASTER_TOOLS, *SKILL_TOOLS)
 
 
 class Empty(Model):
-    pass
+    query: str = Field(default="", max_length=80)
+    offset: int = Field(default=0, ge=0, le=10_000)
+    limit: int = Field(default=8, ge=1, le=16)
 
 
 class Catalog(Model):
@@ -24,6 +29,20 @@ class Catalog(Model):
 
 class CreationRequest(Model):
     config: AgentConfig
+
+    @model_validator(mode="before")
+    @classmethod
+    def scoped_names(cls, value):
+        # The proposal shows the normalized profile for exact operator approval.
+        # A model need not repeat scoped tool names in two independent lists.
+        if isinstance(value, dict) and isinstance(config := value.get("config"), dict):
+            if "allowed_tools" not in config and isinstance(
+                grants := config.get("tool_grants"), list
+            ):
+                names = tuple(g["tool"] for g in grants if isinstance(g, dict) and "tool" in g)
+                config = config | {"allowed_tools": names}
+            return value | {"config": AgentConfig.model_validate_json(json.dumps(config))}
+        return value
 
 
 class ProposalResult(Model):
@@ -88,11 +107,16 @@ def master_config(provider: str, model: str) -> AgentConfig:
             "keywords that should activate it, then propose_skill_assignment with the agent id "
             "and the returned revision. Skills are instructions only and never grant tools. "
             "Both proposals need operator approval; report them as pending. "
-            "Do not attempt scheduling, delegation, tool changes or self-modification."
+            "For scoped tools, copy tool digest and resource IDs/digests from read_catalog into "
+            "tool_grants, explaining each justification. Give only necessary tools and scopes. "
+            "Use propose_tools to request additional capabilities for an existing agent; "
+            "this only creates a proposal and never changes permissions without operator approval. "
+            "Use read_catalog query and pagination to find relevant capabilities. "
+            "Do not attempt scheduling, delegation or independent authority changes."
         ),
         provider=provider,
         model=model,
-        allowed_tools=(*LEGACY_MASTER_TOOLS, *SKILL_TOOLS),
+        allowed_tools=(*PREVIOUS_MASTER_TOOLS, "propose_tools"),
         limits=Limits(
             max_steps=6,
             max_tool_calls=4,
@@ -110,6 +134,7 @@ class Architect:
 
     def __init__(self, engine: Engine):
         self.engine = engine
+        self.grants = ToolProposals(engine, self.specialist_tools)
 
     def specialist_tools(self) -> dict[str, Tool]:
         registry = self.engine.tools
@@ -117,8 +142,9 @@ class Architect:
             name: tool
             for name, tool in registry.tools.items()
             if name not in MANAGEMENT_TOOLS
-            and tool.risk == "read"
+            and (tool.risk == "read" or tool.resource_kind != "none")
             and tool.permission in registry.operator_grants
+            and (tool.availability is None or tool.availability() is None)
         }
 
     def validate(self, config: AgentConfig) -> None:
@@ -159,6 +185,12 @@ class Architect:
 
     async def catalog(self, args: Empty) -> Catalog:
         agents = self.engine.store.agents()
+        matching = [
+            t
+            for t in self.specialist_tools().values()
+            if not args.query or args.query.casefold() in (t.name + " " + t.description).casefold()
+        ]
+        resources = [r for r in self.engine.store.resources() if r["active"]]
         return Catalog(
             data={
                 "agents": [
@@ -170,9 +202,33 @@ class Architect:
                 "original name distinct from the existing agents; avoid generic role labels "
                 "and numbered variants. Never rename existing identities.",
                 "tools": [
-                    {"name": name, "permission": tool.permission, "description": tool.description}
-                    for name, tool in self.specialist_tools().items()
+                    {
+                        "name": tool.name,
+                        "permission": tool.permission,
+                        "description": tool.description,
+                        "digest": tool.digest(),
+                        "resource_kind": tool.resource_kind,
+                        "resource_id": tool.resource_id,
+                        "effects": tool.effects,
+                    }
+                    for tool in matching[args.offset : args.offset + args.limit]
                 ],
+                "tool_catalog_next_offset": args.offset + args.limit
+                if len(matching) > args.offset + args.limit
+                else None,
+                "resources": [
+                    {
+                        "id": r["id"],
+                        "kind": r["kind"],
+                        "digest": r["digest"],
+                        "read_only": r["config"].get("read_only"),
+                        "http_scope": r["config"] if r["kind"] == "http" else None,
+                    }
+                    for r in resources[args.offset : args.offset + args.limit]
+                ],
+                "resource_catalog_next_offset": args.offset + args.limit
+                if len(resources) > args.offset + args.limit
+                else None,
                 "skills": [
                     {"id": key, "description": skill.description}
                     for key, skill in self.engine.skills.items()
@@ -243,10 +299,15 @@ class Architect:
         )
 
     def decide(self, proposal_id: str, approve: bool) -> dict:
-        row = self.engine.store.proposal(proposal_id)
-        if approve:
-            self.validate(AgentConfig.model_validate_json(row["config"]))
-        return public_proposal(self.engine.store.decide_proposal(proposal_id, approve))
+        return public_proposal(
+            self.engine.store.decide_proposal(proposal_id, approve, self.validate)
+        )
+
+    async def propose_tools(self, args: GrantRequest) -> GrantResult:
+        proposal = self.grants.propose(args)
+        return GrantResult(
+            proposal_id=proposal["id"], agent_id=proposal["agent_id"], status=proposal["status"]
+        )
 
     def registry(self) -> ToolRegistry:
         base = self.engine.tools
@@ -292,8 +353,22 @@ class Architect:
                     self.propose_assignment,
                     risk="local_write",
                 ),
+                Tool(
+                    "propose_tools",
+                    (
+                        "Propose minimal scoped capabilities for an existing agent. "
+                        "Never activates rights; operator approval is "
+                        "required."
+                    ),
+                    "agents:propose",
+                    GrantRequest,
+                    GrantResult,
+                    self.propose_tools,
+                    risk="local_write",
+                ),
             ),
             base.operator_grants | {"agents:catalog", "agents:propose", "skills:propose"},
+            store=base.store,
         )
 
 

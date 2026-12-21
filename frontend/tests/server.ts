@@ -36,7 +36,7 @@ export async function startServer(liveModel?: string, history = false, speech = 
   }
   async function start() {
     let stderr = '';
-    const env: NodeJS.ProcessEnv = { ...process.env, AROGO_DB_PATH: path.join(directory, 'state.sqlite3') };
+    const env: NodeJS.ProcessEnv = { ...process.env, AROGO_DB_PATH: path.join(directory, 'state.sqlite3'), AROGO_OPERATOR_TOKEN: 'test-only-local-operator-token-00000000' };
     delete env.AROGO_OLLAMA_MODEL;
     child = spawn(python, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     child.stderr?.on('data', data => { stderr = (stderr + String(data)).slice(-6000); });

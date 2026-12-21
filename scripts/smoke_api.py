@@ -12,11 +12,21 @@ from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+TEST_TOKEN = "test-only-local-operator-token-00000000"
+
 
 @contextmanager
 def server(db_path: Path, port: int, model: str | None = None):
-    env = {key: value for key, value in os.environ.items() if key != "AROGO_OLLAMA_MODEL"}
+    excluded = {
+        "AROGO_OLLAMA_MODEL",
+        "AROGO_CLOUD_MODELS_PATH",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_WORKSPACE_ID",
+    }
+    env = {key: value for key, value in os.environ.items() if key not in excluded}
     env["AROGO_DB_PATH"] = str(db_path)
+    env["AROGO_OPERATOR_TOKEN"] = TEST_TOKEN
     if model is not None:
         env["AROGO_OLLAMA_MODEL"] = model
     process = subprocess.Popen(
@@ -70,7 +80,7 @@ def smoke():
         req = Request(
             f"http://127.0.0.1:{port}{path}",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {TEST_TOKEN}"},
         )
         try:
             result = urlopen(req, timeout=5)

@@ -25,12 +25,14 @@ class Engine:
         self.store = store
         self.providers = providers
         self.tools = tools
+        self.tools.store = store
         self.skills = dict(skills or {})
         self.billing = Billing(
             store, self.providers, self.skills, lambda agent: self.tools.schemas(agent)
         )
 
     async def send(self, agent_id: str, content: str) -> dict:
+        self.tools.store = self.store
         content = SendMessage(content=content).content
         agent = self.store.agent(agent_id)
         run_id = self.store.start(agent_id, content)
@@ -319,7 +321,9 @@ class Engine:
                     try:
                         tool, args = self.tools.validate(agent, call)
                     except ArogoError as exc:
-                        self.store.receipt(run_id, call.id, call.name, "denied", exc.message)
+                        self.store.receipt(
+                            run_id, call.id, call.name, "denied", exc.message, call.arguments
+                        )
                         raise
                     validated.append((call, tool, args))
             except ArogoError as exc:
@@ -349,19 +353,18 @@ class Engine:
                     provider_state=response.provider_state,
                 ),
             )
-            for call, tool, args in validated:
-                # No await between authorization and execution; operator grants are immutable.
-                self.tools.authorized(agent, call.name)
+            for call, _tool, _args in validated:
                 tool_calls += 1
-                self.store.receipt(run_id, call.id, call.name, "running")
                 try:
-                    result = await self.tools.execute(tool, args, limits.max_tool_output_bytes)
-                except BaseException:
-                    self.store.receipt(
-                        run_id, call.id, call.name, "failed", "Tool did not complete."
+                    result = await self.tools.invoke(
+                        agent, run_id, call, limits.max_tool_output_bytes
                     )
-                    raise
-                self.store.receipt(run_id, call.id, call.name, "succeeded", result)
+                except ArogoError as exc:
+                    if not (exc.recoverable and exc.no_effect):
+                        raise
+                    result = json.dumps(
+                        {"error": {"code": exc.code, "message": exc.message}, "untrusted": True}
+                    )
                 self.store.append(
                     agent.id, run_id, Message(role="tool", content=result, tool_call_id=call.id)
                 )

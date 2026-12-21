@@ -24,3 +24,17 @@ truststore==0.10.5
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 uvicorn==0.58.0
+attrs==26.1.0
+cffi==2.1.1
+cryptography==51.0.1
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+mcp==2.4.0
+mcp-types==2.4.0
+pycparser==3.12
+PyJWT==2.15.1
+python-multipart==0.0.37
+pywin32==311; sys_platform == "win32" and python_version < "3.15"
+referencing==0.37.0
+rpds-py==2026.9.1
+sse-starlette==4.0.1

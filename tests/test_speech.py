@@ -158,6 +158,11 @@ def test_voice_migration_preserves_existing_identities_and_history(tmp_path):
     before = store.history("arogo")
     with store.connect() as connection:
         for table in (
+            "executions",
+            "tool_grant_proposals",
+            "knowledge",
+            "knowledge_fts",
+            "tool_resources",
             "cloud_attempts",
             "spending_decisions",
             "cloud_authorizations",

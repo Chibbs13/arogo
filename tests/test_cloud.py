@@ -17,10 +17,11 @@ from arogo.architect import Architect, master_config
 from arogo.cloud import CloudModel, CloudProvider, configured_models
 from arogo.engine import Engine
 from arogo.errors import ArogoError
-from arogo.models import BudgetApproval, CloudApproval, ModelPreference, Skill, Usage
+from arogo.models import BudgetApproval, CloudApproval, ModelPreference, Skill, ToolGrant, Usage
 from arogo.money import Price, nanos, parse_usd
 from arogo.providers import DeterministicProvider
 from arogo.store import Store
+from arogo.tool_proposals import GrantDecision, GrantRequest
 from arogo.tools import default_registry
 
 
@@ -146,6 +147,31 @@ def test_zero_default_and_cloud_model_selection_never_authorizes_egress(cloud_en
         asyncio.run(engine.send("pip", "hello"))
     assert caught.value.code == "cloud_authorization_required"
     assert not requests
+
+
+def test_new_capability_requires_new_cloud_context_consent_without_resetting_budget(cloud_engine):
+    engine, provider, requests = cloud_engine
+    approve(engine, provider)
+    service = Architect(engine).grants
+    tool = engine.tools.tools["memory_get"]
+    proposal = service.propose(
+        GrantRequest(
+            agent_id="pip",
+            tools=(
+                ToolGrant(
+                    tool=tool.name,
+                    digest=tool.digest(),
+                    justification="Read own notes with provenance.",
+                ),
+            ),
+        )
+    )
+    service.decide(proposal["id"], GrantDecision(approve=True, digest=proposal["digest"]))
+    with pytest.raises(ArogoError) as caught:
+        asyncio.run(engine.send("pip", "This expanded context is not approved for cloud use."))
+    assert caught.value.code == "cloud_authorization_required" and not requests
+    assert engine.billing.status()["limit_usd"] == "1"
+    assert engine.billing.status()["held_usd"] == 0
 
 
 def test_tools_shared_engine_usage_and_independent_local_defaults(cloud_engine):

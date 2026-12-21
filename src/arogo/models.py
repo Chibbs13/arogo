@@ -43,6 +43,15 @@ class Limits(Model):
     max_cost_usd: USD = 0
 
 
+class ToolGrant(Model):
+    tool: Identifier
+    digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    resources: Annotated[
+        dict[Identifier, Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]], Field(max_length=16)
+    ] = Field(default_factory=dict)
+    justification: Annotated[str, Field(min_length=1, max_length=500, pattern=r"\S")]
+
+
 class AgentConfig(Model):
     version: Literal[1] = 1
     id: Identifier
@@ -58,6 +67,21 @@ class AgentConfig(Model):
     # Automatic selection may use only these models (empty: any enabled model of `provider`).
     allowed_models: Annotated[tuple[ModelName, ...], Field(max_length=16)] = ()
     min_difficulty: Literal["simple", "moderate", "complex"] = "simple"
+    tool_grants: Annotated[tuple[ToolGrant, ...], Field(max_length=32)] = ()
+
+    @model_serializer(mode="wrap")
+    def _serialized(self, handler):
+        data = handler(self)
+        if not self.tool_grants:
+            data.pop("tool_grants", None)
+        return data
+
+    @model_validator(mode="after")
+    def _grants(self):
+        names = [grant.tool for grant in self.tool_grants]
+        if len(names) != len(set(names)) or any(name not in self.allowed_tools for name in names):
+            raise ValueError("Tool grants must be unique and belong to allowed_tools")
+        return self
 
 
 class Skill(Model):

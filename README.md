@@ -24,7 +24,10 @@ For this checkout, keep Ollama running and use this single command from PowerShe
 .\scripts\start-windows.cmd
 ```
 
-Open **http://127.0.0.1:8000**. The launcher reuses the existing native Windows Python
+Open **http://127.0.0.1:8000** and enter the **Local operator code** printed in the
+launch console. The code is never stored in browser storage. Restarting the server
+requires unlocking again; the database and preferences are preserved.
+The launcher reuses the existing native Windows Python
 environment at `.local/windows-check`, its installed Vosk dependency, and the already
 downloaded `.local/phase31/vosk-model-small-en-us-0.15` model. It selects the installed
 `qwen3:4b` through loopback Ollama and always uses **`data/arogo.sqlite3`**, preserving
@@ -39,7 +42,7 @@ only to the launched process. Stop an existing Arogo console with Ctrl+C before
 relaunching after an update; the frontend's rebuilt static files can otherwise be
 served by an old backend that still lacks new API endpoints.
 
-Check `http://127.0.0.1:8000/health` for enabled providers and `/speech` for
+After unlocking, check `http://127.0.0.1:8000/health` for enabled providers and `/speech` for
 `transcription.available: true`. A 404 from `/speech` means the running backend
 predates voice support. An unavailable dictation status means its selected model
 path or Python environment is missing. `.env.example` is documentation, not a
@@ -72,7 +75,7 @@ the application with one command:
 python -m arogo --model qwen3:4b
 ```
 
-Open **http://127.0.0.1:8000**. Say “Create a mathematics tutor named Euclid.” Review
+Open **http://127.0.0.1:8000**, unlock with the console code, and say “Create a mathematics tutor named Euclid.” Review
 the proposed identity, purpose, model and tools; expand **Full configuration** to
 inspect the exact instructions and limits. Click **Add Euclid**, then **Open Euclid**
 to chat. Switch agents in the sidebar. Agents, decisions and messages survive a
@@ -84,9 +87,11 @@ The model's creation notes remain expandable beside the authoritative proposal.
 Rebuild after frontend changes. For a wheel containing the UI, run the frontend
 build before `python -m pip wheel --no-deps --no-build-isolation .`. An unbuilt
 source install still supports the developer API. Run a single application process
-against each database. Do not expose this API to a network: it has no authentication.
-Host validation and same-origin
-checks reduce browser access risks; they are not an authentication boundary.
+against each database. Keep the service on loopback. Console pairing, expiring
+HttpOnly sessions, mutation CSRF tokens, host validation and same-origin checks
+protect the local operator interface. This is a single-operator local application,
+not a remote authentication service. Trusted operator scripts can use
+`Authorization: Bearer <operator-code>`; never embed that code in a URL or commit it.
 
 ### Optional local voice
 
@@ -225,8 +230,8 @@ registers the validated profile and records the decision; retries cannot create
 duplicate agents. Rejected proposal IDs/agent IDs cannot be reused in this phase.
 
 The master can inspect bounded registry summaries, available models, assignable
-tools and host-approved runtime skills. Specialists can receive only host-granted
-read tools, never the master's management tools. Unknown capabilities, excessive
+tools and host-approved runtime skills. Specialists can receive explicitly approved
+scoped tools, including writes, but never the master's management tools. Unknown capabilities, excessive
 limits, unavailable models/skills and paid spending are rejected. The six project
 development skills are **not** runtime agent skills. A trusted embedding application
 can supply approved `Skill` entries through `create_app(skills=...)`; those assigned
@@ -297,7 +302,8 @@ tool output bytes, and execution time. In the demo, one UTF-8 byte is one test t
 these counts are not estimates for a real model. Ollama reports actual prompt and
 generation tokens; preflight uses a conservative byte-based estimate with template
 headroom and stops on an overrun before executing tools. Actual usage is persisted.
-All supported providers incur zero API charges. Paid and unknown-cost providers are rejected;
+Local providers incur zero API charges. Cloud providers require separate explicit
+authorization and spending limits; unknown-cost providers are rejected.
 there is no provider fallback or automatic retry. Full history is kept, but requests
 that exceed context capacity stop explicitly rather than silently dropping history.
 
@@ -385,7 +391,11 @@ significant decisions. Phases 4A (runtime skills) and 4B (local model selection)
 implemented. Phase 4C adds optional explicitly selected cloud providers with persistent
 spending and context approvals; live cloud integration remains unverified. See
 [cloud setup and limits](docs/cloud-inference.md) and
-[Phase 4C verification](docs/phase4c-verification.md). Phase 5 has not started.
+[Phase 4C verification](docs/phase4c-verification.md).
+Phase 5A adds general-purpose tools and local operator authentication; see
+[tool setup and security limits](docs/phase5a-tools.md) and
+[Phase 5A verification](docs/phase5a-verification.md) for current evidence and outstanding checks.
+Phase 5B has not started.
 
 Licensed under [Apache-2.0](LICENSE). Arogo is independent of Axiom and has no Axiom
 dependency. Dr. Eggbot's conversational agent creation and selected Pstack engineering

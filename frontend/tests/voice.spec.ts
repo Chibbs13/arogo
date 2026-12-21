@@ -176,6 +176,42 @@ for (const [failure, message] of [['NotAllowedError', 'permission was denied'], 
   });
 }
 
+test('a delayed settings read cannot overwrite an assigned voice after switching agents', async ({ page }) => {
+  const server = await startServer();
+  try {
+    await fakeDeviceVoices(page); await page.goto(server.url);
+    await page.getByLabel('About Arogo', { exact: true }).click();
+    await expect(page.getByLabel('Voice', { exact: true })).toHaveValue('local:alder');
+    await page.getByLabel('About Arogo', { exact: true }).click();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let readReady!: () => void;
+    const read = new Promise<void>(resolve => { readReady = resolve; });
+    await page.route('**/speech', async route => {
+      const response = await route.fetch();
+      readReady();
+      await gate;
+      await route.fulfill({ response });
+    });
+    await page.route('**/agents/pip/voice', async route => { await read; await route.continue(); });
+    const assigned = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/agents/pip/voice'));
+    await page.getByRole('button', { name: 'Chat with Pip', exact: true }).click();
+    await assigned;
+    await page.getByLabel('About Pip', { exact: true }).click();
+    await expect(page.getByLabel('Voice', { exact: true })).toHaveValue('local:cedar');
+    const saved = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/agents/pip/voice'));
+    await page.getByLabel('Voice', { exact: true }).selectOption('local:alder');
+    await saved;
+    await expect(page.getByLabel('Voice', { exact: true })).toBeEnabled();
+    const stale = page.waitForResponse(r => r.request().method() === 'GET' && r.url().endsWith('/speech'));
+    release();
+    await stale;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(page.getByLabel('Voice', { exact: true })).toHaveValue('local:alder');
+    expect((await (await page.request.get(`${server.url}/speech`)).json()).preferences.pip.voice_uri).toBe('local:alder');
+  } finally { await server.close(); }
+});
+
 test('local voices are distinct, persisted, previewable and never read history automatically', async ({ page }) => {
   const server = await startServer();
   try {

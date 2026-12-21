@@ -675,3 +675,108 @@ The cap enforces dispatch under reviewed model/rate contracts, not a guarantee a
 the provider's account invoice or unrelated clients. UI controls under About show
 sharing scope, prices, exact profile, budgets and holds. They never receive keys;
 model selection cannot create authority. Revocation is checked at every paid step.
+
+## Phase 5A: one scoped tool gateway
+
+Baseline: `ef1c229`. The Phase 4C provider contract, deterministic local selection,
+integer monetary accounting and atomic reservations remain unchanged. Both spending
+limits still default to $0. No live paid inference was authorized or performed.
+
+| Baseline limitation | Phase 5A boundary |
+| --- | --- |
+| Name-only permissions | `ToolGrant` pins a tool manifest and operator-reviewed resource digests. Existing narrow unscoped tools retain their grants. |
+| Assumed idempotency/read-only specialists | The existing `Tool` declares effects, idempotency, schemas, resource binding, limits and recovery. Scoped writes require exact approval. |
+| Uncertain interrupted effects | Dispatch commits first; receipts retain arguments, scope digests, effects, definition version/digest and outcomes. No automatic replay. |
+| HTTP-owned active tasks | Application-owned `RunManager` tracks the same engine tasks and cancellation/cleanup. No worker queue or scheduler. |
+| Unauthenticated API | Console pairing/bearer secret, expiring HttpOnly sessions, mutation CSRF, host/origin/fetch-site checks and loopback binding. |
+
+`agents.config` remains the sole effective profile. Optional `tool_grants` serialize
+only when nonempty, preserving legacy profiles and their calibration/consent
+representation. Resource records describe host authority, not another agent profile.
+Approvals reuse the existing immutable operator decision log. Resource changes require
+the expected digest, preventing stale overwrites.
+
+`ToolRegistry.invoke` is the sole model-facing dispatch gateway. It validates typed
+input and any pinned MCP schema, intersects captured and fresh grants, persists
+dispatch, invokes the shared helper and validates/bounds output before recording
+completion. Context checks after asynchronous boundaries enforce revocation.
+Whole-batch schema/grant checks precede dispatch; live handles/server schemas are
+checked at each invocation. Batch writes are not an atomic transaction.
+
+Only explicitly classified known no-effect recoverable errors enter the existing
+bounded loop as tool errors (missing files and read-only MCP errors). Unknown effects,
+denials, malformed responses and limits stop the run. Errors after possibly
+dispatched mutations stay uncertain. Repeated Stop/shutdown cannot cancel an
+already-running cleanup a second time. Migration 009 preserves receipt IDs and adds
+dispatch metadata/outcomes, resources, immutable capability proposals, own-agent
+knowledge/FTS5 and execution records. Existing histories/preferences/billing remain.
+
+Filesystem operations use no-follow directory descriptors on POSIX and ancestor
+handles/reparse checks on Windows. Roots are identity-pinned. Literal bounded search,
+paginated UTF-8 reads, exclusive temporary files, digest-guarded writes and read-back
+verification replace model-based file processing. Traversal, links, credential and
+runtime paths are denied. This does not lock out a malicious same-user editor.
+
+Workspace approval reuses that same component policy on the requested root and
+its canonical target, including every ancestor. Access rechecks both forms for
+stored resources before opening handles, so old approvals or an ancestor moved
+under a protected directory cannot bypass the policy. `.azure` and `.gnupg` are
+protected both as roots and beneath workspaces. Denials do not save approvals or
+perform file effects. Existing identity pins and no-follow/reparse checks remain.
+
+Revoked resources or changed manifests invalidate their grants and stop a run
+before inference rather than silently dropping a capability. The operator can
+remove the stale tool grant to resume text chat, or review a fresh exact proposal.
+This fail-closed behavior uses the existing gateway and proposal/revocation API.
+
+Execution has one Linux/WSL backend, not an unrestricted Windows fallback. It checks
+actual cgroup CPU/memory/PID ceilings before untrusted code, then uses bubblewrap
+namespaces, no capabilities/new privileges and no network. Filtered input/system
+libraries are read-only; bounded tmpfs holds writes. The host validates untrusted
+exports and publishes only planned artifacts against original digests. Entire
+cgroups stop on cancellation and kernel runtime bounds survive application failure.
+Missing isolation fails closed. Output is bounded and available after completion.
+
+HTTPS resources bind origin/path/method and explicit data transmission approval.
+Public-only DNS checks reject mixed/private/mapped addresses. A public HTTPcore
+transport pins the checked address while retaining TLS hostname checks. Redirects
+reauthorize every hop. No ambient credentials/proxies, decompression, executable
+HTML, private destinations or automatic retries are enabled.
+
+MCP reuses the pinned official SDK, with a byte relay bounding input before JSON
+parsing. Already-installed stdio servers require explicit host-process trust,
+tool allow-lists, effects and argument constraints. Namespaced tools bind one
+resource in code and expose the server's original argument schema, avoiding a
+redundant server/arguments wrapper for small models. Definitions are pinned and
+rediscovered before invocation. Discovery/results/schema complexity are bounded;
+sampling, credential elicitation and remote schema resolution are disabled.
+Connections close after each call. Stateful browser workflows and credentialed
+integrations are unverified; the approved Time reference integration is real.
+Trusted MCP host software is not represented as an isolated agent computation.
+
+Capability proposals store candidate and previous profiles immutably. Exact approval
+checks digest, current profile, idle state, definitions and scopes in one write
+transaction. Rejection/invalidity leaves authority unchanged. Creation normalizes
+scoped names from grants if the redundant `allowed_tools` list is omitted, then
+uses the same configuration model and approval; explicit conflicting lists fail.
+No specialist types are hardcoded. New rights invalidate old cloud context consent
+through the existing digest and cannot confer spending authority.
+
+The UI reuses About, approval cards and run details for catalog/schema/scopes,
+resource approval, grants, revocation and receipts. The backend owns decisions.
+Browser verification also exposed a voice GET/save race: per-agent save revisions
+now stop delayed reads from replacing a just-saved voice, and default selection
+checks the current preference reference before issuing another write.
+
+### Phase 5B integration boundary (not implemented)
+
+Reuse `Engine.send`, application-owned task lifetimes, durable run/tool/execution IDs,
+scoped grants and the same billing reservations. Later parent-child run records can
+intersect inherited grants with narrower workspaces and aggregate resource limits
+under the existing application spending ceiling. Parent cancellation can traverse
+those relationships and signal this task owner; receipts expose activity. No worker
+loop, delegation tool, scheduler, swarm or automatic tool generation is implemented.
+Stateful MCP connections, if justified later, belong in its adapter, not another engine.
+
+See [tool setup and limits](phase5a-tools.md) and
+[actual verification](phase5a-verification.md).

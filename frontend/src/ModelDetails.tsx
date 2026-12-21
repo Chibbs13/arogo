@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { errorText, request } from './api';
-import type { Agent, HistoryRow, LocalModel, ModelCatalog, ModelPreference, Spending } from './api';
+import type { Agent, HistoryRow, LocalModel, ModelCatalog, ModelPreference, Spending, ToolReceipt } from './api';
 
 const label = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const count = (value: number | null | undefined) => value == null ? 'not reported' : value.toLocaleString();
@@ -8,11 +8,18 @@ const gigabytes = (bytes: number | null) => bytes == null ? 'unknown' : `${(byte
 
 // Measured values come from the provider or a clock; the preflight figure is a conservative estimate.
 export function RunDetails({ row }: { row: HistoryRow }) {
+  const [receipts, setReceipts] = useState<ToolReceipt[] | null>(null);
+  const [error, setError] = useState('');
+  async function loadReceipts() {
+    if (receipts) return;
+    try { setReceipts((await request<{ tool_receipts: ToolReceipt[] }>(`/runs/${row.run_id}`)).tool_receipts); setError(''); }
+    catch (error) { setError(errorText(error)); }
+  }
   const selection = row.run_selection;
   const usage = row.run_usage;
   if (!selection) return null;
   const seconds = usage.duration_ms == null ? null : (usage.duration_ms / 1000).toFixed(1);
-  return <details className="run-details"><summary>
+  return <details className="run-details" onToggle={event => { if (event.currentTarget.open) void loadReceipts(); }}><summary>
     {selection.model} · {label(selection.difficulty)}{seconds && ` · ${seconds} s`}
     {selection.escalations.length > 0 && ' · escalated'}</summary>
     <dl>
@@ -26,6 +33,9 @@ export function RunDetails({ row }: { row: HistoryRow }) {
       <dt>Inference time (measured)</dt><dd>{seconds ? `${seconds} s` : 'not recorded'}</dd>
       {(usage.cost_usd !== 0 || usage.held_usd !== 0) && <><dt>Cloud spending</dt><dd>${usage.cost_usd} metered; ${usage.held_usd} held (may be billed)</dd></>}
     </dl>
+    {receipts && receipts.length > 0 && <ul className="tool-receipts">{receipts.map(r => <li key={r.id}>
+      <details><summary>{r.tool}: {r.status}</summary><p>Version {r.version ?? 'legacy'} · Effects: {r.effects}</p><pre>{r.arguments}</pre><pre>{r.resources}</pre><pre>{r.result}</pre></details>
+    </li>)}</ul>}{error && <p role="alert">{error}</p>}
   </details>;
 }
 

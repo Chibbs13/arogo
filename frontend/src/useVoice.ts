@@ -19,6 +19,7 @@ export default function useVoice(agentId: string) {
   const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const locks = useRef(new Set<string>());
   const reserved = useRef(new Map<string, string | null>());
+  const revisions = useRef<Record<string, number>>({});
   const stop = useCallback(() => {
     utterance.current = undefined; clearTimeout(timeout.current);
     window.speechSynthesis?.cancel(); setSpeaking(undefined);
@@ -35,15 +36,23 @@ export default function useVoice(agentId: string) {
   useEffect(() => {
     active.current = agentId;
     let cancelled = false;
+    const before = { ...revisions.current };
+    const inFlight = new Set(locks.current);
     void request<SpeechSettings>('/speech').then(value => {
       if (cancelled) return;
-      preferences.current = value.preferences; setSettings(value); setError(undefined);
+      const merged = { ...value.preferences };
+      // A GET begun before a local save must not replace that save's result.
+      for (const [id, revision] of Object.entries(revisions.current)) {
+        if ((inFlight.has(id) || revision !== before[id]) && preferences.current[id]) merged[id] = preferences.current[id];
+      }
+      preferences.current = merged; setSettings({ ...value, preferences: merged }); setError(undefined);
     }).catch(error => { if (!cancelled) setError(errorText(error)); });
     return () => { cancelled = true; stop(); };
   }, [agentId, stop]);
   const save = useCallback(async (id: string, value: VoicePreference) => {
     if (locks.current.has(id)) return;
     locks.current.add(id);
+    revisions.current[id] = (revisions.current[id] ?? 0) + 1;
     reserved.current.set(id, value.voice_uri);
     if (active.current === id) { setSavingId(id); setError(undefined); stop(); }
     try {
@@ -58,7 +67,7 @@ export default function useVoice(agentId: string) {
   }, [stop]);
   const preference = settings?.preferences[agentId];
   useEffect(() => {
-    if (!settings || preference || !voices.length || locks.current.has(agentId)) return;
+    if (!settings || preference || preferences.current[agentId] || !voices.length || locks.current.has(agentId)) return;
     const used = new Set([...Object.values(preferences.current).map(p => p.voice_uri), ...reserved.current.values()]);
     const selected = voices.find(voice => !used.has(voice.voiceURI)) ?? voices[0];
     void save(agentId, { voice_uri: selected.voiceURI, auto_read: false });

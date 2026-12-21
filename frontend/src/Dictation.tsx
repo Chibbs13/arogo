@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { recordAudio, RECORDING_SECONDS } from './recording';
+import { authHeaders } from './api';
 
 export default function Dictation({ available, reason, disabled, onTranscript, onBusy, onBegin }: {
   available: boolean; reason?: string | null; disabled: boolean;
@@ -46,7 +47,7 @@ export default function Dictation({ available, reason, disabled, onTranscript, o
         void (async () => {
           try {
             const response = await fetch('/speech/transcriptions', {
-              method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: audio, signal: controller.signal,
+              method: 'POST', headers: { 'Content-Type': 'audio/wav', ...authHeaders() }, body: audio, signal: controller.signal,
             });
             const value = await response.json();
             if (generation.current !== version) return;

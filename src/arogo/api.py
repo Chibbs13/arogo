@@ -16,6 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .architect import (
     LEGACY_MASTER_TOOLS,
+    PREVIOUS_MASTER_TOOLS,
     Approval,
     Architect,
     SkillApproval,
@@ -23,10 +24,13 @@ from .architect import (
     public_proposal,
     public_skill,
 )
+from .auth import COOKIE, Login, OperatorAuth
 from .cloud import CloudProvider, configured_models
 from .engine import Engine
 from .errors import ArogoError
+from .execution import ExecutionBackend
 from .instance import single_instance
+from .mcp_tools import MCPIntegration, ServerApproval
 from .models import (
     AgentConfig,
     BudgetApproval,
@@ -38,9 +42,13 @@ from .models import (
 )
 from .ollama import LocalModels, local_url
 from .providers import DeterministicProvider, Provider
+from .resources import WorkspaceApproval, approve_workspace, revoke_resource
+from .runs import RunManager
 from .speech import MAX_AUDIO_BYTES, OfflineSpeech
 from .store import Store
+from .tool_proposals import GrantDecision, GrantRequest
 from .tools import ToolRegistry, default_registry
+from .web_tools import HttpApproval, WebRetrieval, approve_http
 
 
 def local_model_settings() -> dict:
@@ -81,6 +89,9 @@ def create_app(
         async with AsyncExitStack() as resources:
             resources.enter_context(single_instance(path))
             store = Store(path)
+            app.state.auth = OperatorAuth()
+            if app.state.auth.generated:
+                print(f"Local operator code: {app.state.auth.token}", flush=True)
             store.recover()
             store.seed(
                 demo
@@ -159,6 +170,16 @@ def create_app(
                 tools if tools is not None else default_registry(),
                 skills,
             )
+            execution = ExecutionBackend(store)
+            engine.tools.tools.update({tool.name: tool for tool in execution.tools()})
+            engine.tools.operator_grants |= {"execution:run", "execution:inspect"}
+            app.state.execution = execution
+            web = WebRetrieval()
+            engine.tools.tools.update({tool.name: tool for tool in web.tools()})
+            integration = MCPIntegration(store)
+            engine.tools.tools.update({tool.name: tool for tool in integration.tools()})
+            engine.tools.operator_grants |= {"http:request", "mcp:invoke"}
+            app.state.mcp = integration
             architect = Architect(engine)
             engine.tools = architect.registry()
             if configured_master is not None:
@@ -177,8 +198,8 @@ def create_app(
                         "Model differs from the persistent master; use its original model.",
                     )
                 if (
-                    saved.allowed_tools == LEGACY_MASTER_TOOLS
-                    and configured_master.allowed_tools != LEGACY_MASTER_TOOLS
+                    saved.allowed_tools in (LEGACY_MASTER_TOOLS, PREVIOUS_MASTER_TOOLS)
+                    and saved.allowed_tools != configured_master.allowed_tools
                 ):
                     # One-time host upgrade: add propose-only skill tools and their guidance.
                     store.upgrade_agent(
@@ -193,11 +214,13 @@ def create_app(
             app.state.engine = engine
             app.state.architect = architect
             app.state.waiting_provider = waiting_provider
-            app.state.active_runs = {}
-            app.state.stopping = {}
+            app.state.runs = RunManager(engine)
             speech_path = os.environ.get("AROGO_VOSK_MODEL")
             app.state.speech = speech or OfflineSpeech(Path(speech_path) if speech_path else None)
-            yield
+            try:
+                yield
+            finally:
+                await app.state.runs.close()
 
     app = FastAPI(title="Arogo", version="0.1.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]"])
@@ -215,7 +238,58 @@ def create_app(
                     }
                 },
             )
-        return await call_next(request)
+        public = request.url.path in {"/", "/health", "/session"} or request.url.path.startswith(
+            "/assets/"
+        )
+        if not public:
+            try:
+                request.app.state.auth.authorize(request)
+            except ArogoError as exc:
+                return JSONResponse(
+                    status_code=exc.status,
+                    content={"error": {"code": exc.code, "message": exc.message}},
+                )
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "code": "origin_denied",
+                        "message": "Cross-site requests are disabled.",
+                    }
+                },
+            )
+        response = await call_next(request)
+        if not request.url.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.get("/session")
+    async def session(request: Request):
+        auth = request.app.state.auth
+        return {
+            "authenticated": auth.authenticated(request),
+            "csrf": auth.csrf if auth.browser(request) else None,
+        }
+
+    @app.post("/session")
+    async def login(value: Login, request: Request):
+        auth = request.app.state.auth
+        auth.login(value.token)
+        response = JSONResponse({"authenticated": True, "csrf": auth.csrf})
+        response.set_cookie(
+            COOKIE, auth.session, max_age=43200, httponly=True, samesite="strict", path="/"
+        )
+        return response
+
+    @app.delete("/session")
+    async def logout(request: Request):
+        request.app.state.auth.authorize(request)
+        request.app.state.auth.expires = 0
+        response = JSONResponse({"authenticated": False})
+        response.delete_cookie(COOKIE, path="/")
+        return response
 
     @app.exception_handler(ArogoError)
     async def expected_error(request: Request, exc: ArogoError):
@@ -244,6 +318,8 @@ def create_app(
 
     @app.get("/health")
     async def health(request: Request):
+        if not request.app.state.auth.authenticated(request):
+            return {"status": "locked"}
         enabled = request.app.state.engine.providers
         return {
             "status": "ok",
@@ -270,6 +346,113 @@ def create_app(
             "memory_budget_source": getattr(local, "memory_source", None),
             "preferences": engine.store.model_preferences(),
         }
+
+    @app.get("/tools")
+    async def tool_catalog(request: Request):
+        registry = request.app.state.engine.tools
+        return {
+            "tools": [
+                tool.manifest()
+                | {
+                    "digest": tool.digest(),
+                    "unavailable_reason": tool.availability() if tool.availability else None,
+                    "assignable": tool.name in request.app.state.architect.specialist_tools(),
+                }
+                for tool in registry.tools.values()
+            ],
+            "resources": registry.store.resources(),
+        }
+
+    @app.post("/tool-resources/workspace")
+    async def add_workspace(value: WorkspaceApproval, request: Request):
+        return approve_workspace(request.app.state.engine.store, value)
+
+    @app.post("/execution/verify")
+    async def verify_execution(request: Request):
+        return await request.app.state.execution.verify()
+
+    @app.post("/tool-resources/http")
+    async def add_http(value: HttpApproval, request: Request):
+        return approve_http(request.app.state.engine.store, value)
+
+    @app.post("/tool-resources/mcp")
+    async def add_mcp(value: ServerApproval, request: Request):
+        resource = await request.app.state.mcp.approve(value)
+        registry = request.app.state.engine.tools
+        registry.tools = {
+            name: tool for name, tool in registry.tools.items() if tool.resource_kind != "mcp"
+        }
+        registry.tools.update({tool.name: tool for tool in request.app.state.mcp.tools()})
+        return resource
+
+    @app.get("/executions/{execution_id}")
+    async def inspect_execution(execution_id: str, request: Request):
+        with request.app.state.engine.store.connect() as db:
+            row = db.execute("SELECT * FROM executions WHERE id=?", (execution_id,)).fetchone()
+        if row is None:
+            raise ArogoError("execution_missing", "Execution does not exist.", 404)
+        return dict(row)
+
+    @app.post("/executions/{execution_id}/stop")
+    async def stop_execution(execution_id: str, request: Request):
+        row = await inspect_execution(execution_id, request)
+        with request.app.state.engine.store.connect() as db:
+            active = db.execute(
+                "SELECT 1 FROM runs WHERE id=? AND agent_id=? AND status='running'",
+                (row["run_id"], row["agent_id"]),
+            ).fetchone()
+        if row["status"] != "running" or not active:
+            raise ArogoError(
+                "execution_not_running", "This execution is not active; refresh its status.", 409
+            )
+        request.app.state.runs.stop(row["agent_id"])
+        return {"stopping": execution_id}
+
+    @app.delete("/tool-resources/{resource_id}")
+    async def remove_resource(resource_id: str, request: Request):
+        revoke_resource(request.app.state.engine.store, resource_id)
+        registry = request.app.state.engine.tools
+        registry.tools = {
+            name: tool for name, tool in registry.tools.items() if tool.resource_kind != "mcp"
+        }
+        registry.tools.update({tool.name: tool for tool in request.app.state.mcp.tools()})
+        for agent in request.app.state.engine.store.agents():
+            if (
+                any(resource_id in grant.resources for grant in agent.tool_grants)
+                and (task := request.app.state.runs.active.get(agent.id)) is not None
+                and not task.done()
+            ):
+                request.app.state.runs.stop(agent.id)
+        return {"revoked": resource_id}
+
+    @app.get("/tool-proposals")
+    async def tool_proposals(request: Request):
+        return request.app.state.architect.grants.list()
+
+    @app.post("/tool-proposals")
+    async def propose_tools(value: GrantRequest, request: Request):
+        return request.app.state.architect.grants.propose(value, "operator")
+
+    @app.post("/tool-proposals/{proposal_id}/decision")
+    async def decide_tools(proposal_id: str, value: GrantDecision, request: Request):
+        return request.app.state.architect.grants.decide(proposal_id, value)
+
+    @app.delete("/agents/{agent_id}/tools/{tool_name}")
+    async def revoke_tool(agent_id: str, tool_name: str, request: Request):
+        if tool_name in {
+            "read_catalog",
+            "create_agent",
+            "propose_tools",
+            "propose_skill",
+            "propose_skill_assignment",
+        }:
+            raise ArogoError(
+                "management_tool", "Management tools require a host profile review.", 403
+            )
+        result = request.app.state.architect.grants.revoke(agent_id, tool_name)
+        if (task := request.app.state.runs.active.get(agent_id)) is not None and not task.done():
+            request.app.state.runs.stop(agent_id)
+        return result
 
     @app.get("/spending")
     async def spending(request: Request):
@@ -383,38 +566,12 @@ def create_app(
                 request.app.state.provider_error = {"code": exc.code, "message": exc.message}
         # Each send runs as a task so the operator can stop it. Cancellation reaches the
         # engine as CancelledError: the run is recorded cancelled with no retry or escalation.
-        active = request.app.state.active_runs
-        task = asyncio.create_task(request.app.state.engine.send(agent_id, message.content))
-        if agent_id not in active:  # A concurrent send fails as agent_busy; never replace.
-            active[agent_id] = task
-        try:
-            return await task
-        except asyncio.CancelledError:
-            if task.cancelled() and request.app.state.stopping.pop(agent_id, None) is task:
-                return JSONResponse(
-                    status_code=409,
-                    content={
-                        "error": {
-                            "code": "cancelled",
-                            "message": "Stopped by the operator; nothing was retried.",
-                        }
-                    },
-                )
-            task.cancel()  # The request itself was cancelled: stop its run as before.
-            raise
-        finally:
-            if active.get(agent_id) is task:
-                del active[agent_id]
+        return await request.app.state.runs.send(agent_id, message.content)
 
     @app.post("/agents/{agent_id}/stop")
     async def stop(agent_id: str, request: Request):
         # Operator action only; chat text and model output cannot reach it.
-        request.app.state.engine.store.agent(agent_id)
-        task = request.app.state.active_runs.get(agent_id)
-        if task is None or task.done():
-            raise ArogoError("no_active_run", "This agent has no reply in progress.", 409)
-        request.app.state.stopping[agent_id] = task
-        task.cancel()
+        request.app.state.runs.stop(agent_id)
         return {"agent_id": agent_id, "stopping": True}
 
     @app.get("/agents/{agent_id}/messages")
