@@ -531,3 +531,24 @@ spending policy.
 byte limit, every later message fails the same way. The UI no longer groups it with
 execution limits ("try a shorter or simpler request"). It says the conversation is full
 and points to New conversation in the header. The backend messages say the same.
+
+### New conversation: an operator-chosen context boundary
+
+Migration 006 adds `context_starts(agent_id, after_message_id)`. `POST
+/agents/{id}/conversation/new` sets the boundary to the agent's latest message, in one
+`BEGIN IMMEDIATE` transaction. It is refused with `agent_busy` while a run is active,
+so a running request never has its context moved. `Store.context` reads only messages
+after the boundary. History, runs, usage and tool receipts are untouched and stay
+visible; nothing is deleted, trimmed or summarized.
+
+The boundary covers the model context only. Identity, profile, tools, skills, limits
+and the 4B model preference are separate rows and do not change. Changing the model
+choice does not move the boundary either. Phase 4B's assessment and context-fit
+check use the first request built from `Store.context`, so they see only post-boundary
+context.
+
+The control is an endpoint, not a tool. No agent has it, and chat text or model output
+cannot reach it. The UI puts New conversation in the agent header next to About, away
+from the sidebar's New agent, and asks for confirmation first. A divider reading
+"Earlier messages are not sent to <name>" marks the boundary. A failed run from before
+the boundary no longer shows as the current error.

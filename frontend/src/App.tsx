@@ -25,6 +25,10 @@ function proposalAgent(call: HistoryRow['payload']['tool_calls'][number]): strin
   const config = call.arguments.config;
   return config && typeof config === 'object' && 'id' in config && typeof config.id === 'string' ? config.id : undefined;
 }
+function ContextBoundary({ name }: { name: string }) {
+  return <div className="context-boundary" role="separator" aria-label={`Earlier messages are not sent to ${name}`}>
+    <span>Earlier messages are not sent to {name}.</span></div>;
+}
 function MessageText({ content }: { content: string }) {
   return <Markdown components={{ img: ({ alt }) => <span>{alt ? `[Image: ${alt}]` : '[Image]'}</span>,
     a: ({ children, ...props }) => <a {...props} target="_blank" rel="noreferrer">{children}</a> }}>{content}</Markdown>;
@@ -35,6 +39,8 @@ export default function App() {
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [skills, setSkills] = useState<SkillCatalog>({ revisions: [], assignments: [] });
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
+  const [starts, setStarts] = useState<Record<string, number>>({});
+  const [resetting, setResetting] = useState<{ agent: string; pending: boolean; error?: string } | null>(null);
   const [activeId, setActiveId] = useState(() => new URLSearchParams(location.search).get('agent') ?? 'arogo');
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -60,12 +66,14 @@ export default function App() {
 
   const loadRegistry = useCallback(async () => {
     const version = ++registryVersion.current;
-    const [people, drafts, status, catalog, localModels] = await Promise.all([
+    const [people, drafts, status, catalog, localModels, boundaries] = await Promise.all([
       request<Agent[]>('/agents'), request<Proposal[]>('/agent-proposals'), request<Health>('/health'),
       request<SkillCatalog>('/skills'), request<ModelCatalog>('/models'),
+      request<Record<string, number>>('/conversation-starts'),
     ]);
     if (registryVersion.current !== version) return;
     setAgents(people); setProposals(drafts); setHealth(status); setSkills(catalog); setModelCatalog(localModels);
+    setStarts(boundaries);
     return people;
   }, []);
 
@@ -227,7 +235,20 @@ export default function App() {
     if (proposal) { attachments.set(proposal.id, row.id); proposalRuns.add(row.run_id); }
   }
   const transient = sendErrors[activeId] ?? thread.error;
-  const durableError = last?.run_status === 'failed' || last?.run_status === 'cancelled' ?
+  const boundary = starts[activeId] ?? 0;
+  const boundaryIndex = boundary ? thread.rows.findIndex(row => row.id > boundary) : -1;
+  const showBoundary = boundary > 0 && (boundaryIndex > 0 ||
+    (boundaryIndex === -1 && (thread.rows.at(-1)?.id ?? Infinity) <= boundary));
+  async function newConversation(id: string) {
+    setResetting({ agent: id, pending: true });
+    try {
+      await request(`/agents/${encodeURIComponent(id)}/conversation/new`, {});
+      setSendErrors(old => ({ ...old, [id]: undefined }));
+      await loadRegistry();
+      setResetting(null);
+    } catch (error) { setResetting({ agent: id, pending: false, error: errorText(error) }); }
+  }
+  const durableError = last && last.id > boundary && (last.run_status === 'failed' || last.run_status === 'cancelled') ?
     errorText(new ApiError(last.run_error_code ?? 'request_failed', last.run_error_message ?? 'The reply did not finish.')) : undefined;
   const outage = activeId === 'arogo' && health?.provider_error ?
     errorText(new ApiError(health.provider_error.code, health.provider_error.message)) : undefined;
@@ -280,6 +301,14 @@ export default function App() {
       <header className="conversation-header"><div className="header-identity"><Robot id={activeId} state={state} size={44} />
         <div><h1>{agent?.name ?? 'Arogo'}</h1><p>{agent?.id === 'arogo' ? 'A little help, shaped around you.' : agent?.purpose}</p></div></div>
         <div className="header-actions">{voice.speaking && <button className="quiet" onClick={voice.stop}>Stop speech</button>}
+        {agent && (resetting?.agent === agent.id ? <div className="reset-confirm" role="group" aria-label="Confirm new conversation">
+          <span>Start fresh? Earlier messages stay here but are not sent to {agent.name}.</span>
+          <button className="primary" disabled={resetting.pending || working} onClick={() => { void newConversation(agent.id); }}>
+            {resetting.pending ? 'Starting…' : 'Start new conversation'}</button>
+          <button className="quiet" disabled={resetting.pending} onClick={() => setResetting(null)}>Cancel</button>
+          {resetting.error && <span className="inline-error" role="alert">{resetting.error}</span>}
+        </div> : <button className="quiet header-button" disabled={working} onClick={() => setResetting({ agent: agent.id, pending: false })}>
+          New conversation</button>)}
         {agent && <details className="profile" key={agent.id}><summary aria-label={`About ${agent.name}`}>About</summary>
           <div className="profile-panel"><Robot id={agent.id} size={56} /><h2>{agent.name}</h2>
             <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd><ModelControl agent={agent} catalog={modelCatalog} onSaved={loadRegistry} /></dd>
@@ -315,7 +344,8 @@ export default function App() {
               setDrafts(old => ({ ...old, [activeId]: 'Create a mathematics tutor named Euclid.' })); composer.current?.focus();
             }}>Create a mathematics tutor <span aria-hidden="true">↗</span></button>}
           </div>}
-          {thread.rows.map(row => <Fragment key={row.id}>
+          {thread.rows.map((row, index) => <Fragment key={row.id}>
+            {showBoundary && index === boundaryIndex && <ContextBoundary name={agent?.name ?? 'this agent'} />}
             {row.payload.role === 'user' ? <div className="message message-user" data-message-id={row.id}>
               <span className="sr-only">You: </span><p>{row.payload.content}</p></div> :
               row.payload.role === 'assistant' && row.run_status === 'succeeded' &&
@@ -334,6 +364,7 @@ export default function App() {
                   </div></article> : null}
             {related.filter(p => attachments.get(p.id) === row.id).map(card)}
           </Fragment>)}
+          {showBoundary && boundaryIndex === -1 && <ContextBoundary name={agent?.name ?? 'this agent'} />}
           {showPending && <div className="message message-user pending-message"><p>{pendingMessage.content}</p><span className="sr-only">Sending</span></div>}
           {related.filter(p => p.status === 'pending' && !attachments.has(p.id)).map(card)}
           {shownRevisions.map(r => <SkillRevisionCard key={revisionKey(r)} revision={r}

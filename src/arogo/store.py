@@ -32,6 +32,7 @@ class Store:
                 "003_voice_preferences.sql",
                 "004_runtime_skills.sql",
                 "005_model_selection.sql",
+                "006_context_starts.sql",
             )
             if version > len(migrations):
                 raise ArogoError(
@@ -121,8 +122,10 @@ class Store:
             )
 
     def context(self, agent_id: str, run_id: str, byte_limit: int) -> tuple[Message, ...]:
-        """Model context: complete history, with thinking only from the current run.
+        """Model context: history after the operator's conversation start, with thinking
+        only from the current run.
 
+        Messages before a "New conversation" boundary stay in history but are not sent.
         Earlier runs' thinking stays persisted and visible in history, but is not resent:
         chat templates such as Qwen3 do not render it, and counting it exhausted the
         conservative preflight. Current-run thinking is kept for tool-turn continuity.
@@ -130,7 +133,10 @@ class Store:
         with self.connect() as db:
             rows = db.execute(
                 """SELECT m.run_id, m.payload FROM messages m JOIN runs r ON r.id=m.run_id
-                   WHERE m.agent_id=? AND (r.status='succeeded' OR r.id=?) ORDER BY m.id""",
+                   WHERE m.agent_id=? AND (r.status='succeeded' OR r.id=?)
+                   AND m.id > COALESCE(
+                       (SELECT after_message_id FROM context_starts WHERE agent_id=m.agent_id), 0)
+                   ORDER BY m.id""",
                 (agent_id, run_id),
             ).fetchall()
         messages = []
@@ -574,3 +580,35 @@ class Store:
             db.execute(
                 "UPDATE agents SET config=? WHERE id=?", (config.model_dump_json(), expected.id)
             )
+
+    def new_conversation(self, agent_id: str) -> int:
+        """Operator action: later model context starts after the agent's latest message.
+
+        History and audit records are unchanged. Refused while a run is active, so a run
+        never sees its context move underneath it.
+        """
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone() is None:
+                raise ArogoError("agent_not_found", "Agent does not exist; check GET /agents.", 404)
+            if db.execute(
+                "SELECT 1 FROM runs WHERE agent_id=? AND status='running'", (agent_id,)
+            ).fetchone():
+                raise ArogoError(
+                    "agent_busy", "Agent has an active run; wait or stop it first.", 409
+                )
+            boundary = db.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM messages WHERE agent_id=?", (agent_id,)
+            ).fetchone()[0]
+            db.execute(
+                "INSERT INTO context_starts(agent_id, after_message_id) VALUES (?, ?) "
+                "ON CONFLICT(agent_id) DO UPDATE SET after_message_id=excluded.after_message_id, "
+                "created_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                (agent_id, boundary),
+            )
+            return boundary
+
+    def context_starts(self) -> dict[str, int]:
+        with self.connect() as db:
+            rows = db.execute("SELECT agent_id, after_message_id FROM context_starts").fetchall()
+        return {row["agent_id"]: row["after_message_id"] for row in rows}

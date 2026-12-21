@@ -248,6 +248,16 @@ def create_app(
         engine.store.save_model_preference(agent_id, preference)
         return preference
 
+    @app.get("/conversation-starts")
+    async def conversation_starts(request: Request):
+        return request.app.state.engine.store.context_starts()
+
+    @app.post("/agents/{agent_id}/conversation/new")
+    async def new_conversation(agent_id: str, request: Request):
+        # Operator action only: no tool or chat text can move the context boundary.
+        boundary = request.app.state.engine.store.new_conversation(agent_id)
+        return {"agent_id": agent_id, "after_message_id": boundary}
+
     @app.get("/agents", response_model=list[AgentConfig])
     async def agents(request: Request):
         return request.app.state.engine.store.agents()

@@ -1,5 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { startServer } from './server';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { root, startServer } from './server';
+
+const screenshots = path.join(root, '.local/phase4b1/screenshots');
 
 test('a full conversation explains that a shorter request cannot help', async ({ page }) => {
   const server = await startServer(undefined, false, false, true);
@@ -13,5 +17,41 @@ test('a full conversation explains that a shorter request cannot help', async ({
     await expect(page.getByText('Try a shorter or simpler request')).toHaveCount(0);
     await page.reload();
     await expect(page.getByRole('alert').filter({ hasText: 'This conversation is full' })).toBeVisible();
+  } finally { await server.close(); }
+});
+
+test('the operator starts a new conversation and the boundary stays visible', async ({ page }) => {
+  const server = await startServer(undefined, false, false, true);
+  try {
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.url}/?agent=pip`);
+    const before = (await (await page.request.get(`${server.url}/agents/pip/messages`)).json()).length;
+    await page.getByRole('button', { name: 'New conversation', exact: true }).click();
+    const confirm = page.getByRole('group', { name: 'Confirm new conversation' });
+    await expect(confirm).toContainText('Earlier messages stay here but are not sent to Pip.');
+    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    expect(await (await page.request.get(`${server.url}/conversation-starts`)).json()).toEqual({});
+
+    await page.getByRole('button', { name: 'New conversation', exact: true }).click();
+    await page.getByRole('button', { name: 'Start new conversation' }).click();
+    const divider = page.getByRole('separator', { name: 'Earlier messages are not sent to Pip' });
+    await expect(divider).toBeVisible();
+    const field = page.getByRole('textbox', { name: /^Message / });
+    await field.fill('Fresh start'); await field.press('Enter');
+    await expect(page.getByText('Hello. What would you like to make?')).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'This conversation is full' })).toHaveCount(0);
+
+    await page.reload();
+    await expect(divider).toBeVisible();
+    await expect(page.getByText(/Long note 0:/)).toBeVisible();
+    const history = await (await page.request.get(`${server.url}/agents/pip/messages`)).json();
+    expect(history.length).toBe(before + 2);
+    await mkdir(screenshots, { recursive: true });
+    await divider.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(screenshots, '02-boundary-desktop.png'), animations: 'disabled' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: path.join(screenshots, '01-new-conversation-mobile.png'), animations: 'disabled' });
+    expect(errors).toEqual([]);
   } finally { await server.close(); }
 });
