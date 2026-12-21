@@ -8,7 +8,7 @@ import path from 'node:path';
 
 export const root = path.resolve(import.meta.dirname, '../..');
 export const screenshots = path.join(root, '.local/phase3/screenshots');
-export async function startServer(liveModel?: string, history = false) {
+export async function startServer(liveModel?: string, history = false, speech = false) {
   const base = path.resolve(os.tmpdir());
   const directory = await mkdtemp(path.join(base, 'arogo-browser-'));
   const socket = net.createServer();
@@ -21,7 +21,8 @@ export async function startServer(liveModel?: string, history = false) {
   const url = `http://127.0.0.1:${port}`;
   const args = liveModel ? ['-m', 'arogo', '--model', liveModel, '--port', String(port)] :
     [path.join(root, 'tests/browser_server.py'), '--db', path.join(directory, 'state.sqlite3'),
-      '--unavailable', unavailable, '--port', String(port), ...(history ? ['--history'] : [])];
+      '--unavailable', unavailable, '--port', String(port), ...(history ? ['--history'] : []),
+      ...(speech ? ['--speech-test'] : [])];
   async function stop() {
     if (!child || child.exitCode !== null) return;
     const processToStop = child;

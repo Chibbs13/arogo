@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sqlite3
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -9,15 +10,17 @@ import httpx2 as httpx
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .architect import Approval, Architect, master_config, public_proposal
 from .engine import Engine
 from .errors import ArogoError
 from .instance import single_instance
-from .models import AgentConfig, SendMessage, Skill
+from .models import AgentConfig, SendMessage, Skill, VoicePreference
 from .ollama import OllamaProvider, local_url
 from .providers import DeterministicProvider, Provider
+from .speech import MAX_AUDIO_BYTES, OfflineSpeech
 from .store import Store
 from .tools import ToolRegistry, default_registry
 
@@ -31,6 +34,7 @@ def create_app(
     master: AgentConfig | None = None,
     skills: dict[str, Skill] | None = None,
     ui_path: Path | None = None,
+    speech: OfflineSpeech | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -103,6 +107,8 @@ def create_app(
             app.state.engine = engine
             app.state.architect = architect
             app.state.waiting_provider = waiting_provider
+            speech_path = os.environ.get("AROGO_VOSK_MODEL")
+            app.state.speech = speech or OfflineSpeech(Path(speech_path) if speech_path else None)
             yield
 
     app = FastAPI(title="Arogo", version="0.1.0", lifespan=lifespan)
@@ -161,6 +167,35 @@ def create_app(
     @app.get("/agents", response_model=list[AgentConfig])
     async def agents(request: Request):
         return request.app.state.engine.store.agents()
+
+    @app.get("/speech")
+    async def speech_settings(request: Request):
+        return {
+            "transcription": request.app.state.speech.status(),
+            "preferences": request.app.state.engine.store.voice_preferences(),
+        }
+
+    @app.post("/agents/{agent_id}/voice", response_model=VoicePreference)
+    async def save_voice(agent_id: str, preference: VoicePreference, request: Request):
+        return request.app.state.engine.store.save_voice(agent_id, preference)
+
+    @app.post("/speech/transcriptions")
+    async def transcribe(request: Request):
+        if request.headers.get("content-type", "").split(";", 1)[0] != "audio/wav":
+            raise ArogoError("audio_format", "Send audio/wav from the recording control.", 415)
+        audio = bytearray()
+        try:
+            async with asyncio.timeout(10):
+                async for chunk in request.stream():
+                    if len(audio) + len(chunk) > MAX_AUDIO_BYTES:
+                        raise ArogoError(
+                            "audio_size", "Recording exceeds the 2 MiB audio limit.", 413
+                        )
+                    audio.extend(chunk)
+        except TimeoutError as exc:
+            raise ArogoError("audio_timeout", "Audio upload timed out. Record again.", 408) from exc
+        text = await run_in_threadpool(request.app.state.speech.transcribe, bytes(audio))
+        return JSONResponse({"text": text}, headers={"Cache-Control": "no-store"})
 
     @app.post("/agents/{agent_id}/messages")
     async def send(agent_id: str, message: SendMessage, request: Request):

@@ -256,3 +256,75 @@ Official implementation references checked:
 - [FastAPI static files](https://fastapi.tiangolo.com/tutorial/static-files/): mounting assets.
 - [react-markdown security](https://github.com/remarkjs/react-markdown#security): safe defaults
   and the implications of plugins/custom components.
+
+## Phase 3.1: optional offline voice and restrained UI refinement
+
+The Phase 3 layout, origins, API, engine and provider paths are preserved. Desktop
+message text increases from 14px to 16px, sidebar robots from 42px to 48px, and the
+thread maximum width from 784px to 848px. The standalone sidebar icon and composer
+tagline are removed. The existing v1 ID-to-feature recipe remains stable while
+paired palettes, ear outlines and expressions become easier to distinguish.
+
+Native Windows Edge was probed first: its recognition API exposes `processLocally`
+and `available`, but the explicit `en-US` local availability query returned
+`unavailable`, not `downloadable` or `available`. Arogo therefore implements one
+offline dictation path using optional Vosk 0.3.45 and a host-installed model path.
+It never runs the browser's default recognition service or changes local processing
+to false. Vosk's explicit path constructor avoids its automatic model downloader.
+The small English model meets the present Windows requirement without FFmpeg,
+PyTorch, another service or agent inference. Native Windows Python 3.12 model loading
+and decoding were exercised with network socket connections denied. The optional
+native dependency is not installed in routine CI.
+
+Browser MediaRecorder captures only after an explicit click/permission request.
+AudioContext/OfflineAudioContext decode and resample locally into mono 16-bit PCM
+WAV at 16 kHz. Capture is capped at 60 seconds and 2 MiB. The only upload destination
+is same-origin `POST /speech/transcriptions`; the backend bounds streamed bytes,
+upload time, format, frame count and transcription length. A single nonblocking lock
+rejects concurrent decoding with a visible busy error. Native decoding runs in the
+existing request thread pool so the API remains responsive, with a cooperative
+30-second deadline checked between quarter-second chunks. Individual native library
+calls and model loading cannot be forcibly interrupted by that cooperative check.
+No background service, queue, database audio field, audio file or speech history
+was introduced. Native recognizers are per request; only the model is cached.
+
+Stop/cancel/switch/page-hide paths release tracks and timers. A cancelled permission
+request cannot dismiss the browser's permission dialog, but a late-granted stream
+is immediately stopped. Cancelling transcription aborts the browser request and
+discards its result; already-running bounded native decoding may finish in memory.
+Transcripts enter the editable draft and are sent only through the existing send
+action. Generation checks prevent a late result from entering another agent's chat
+or overwriting a draft after cancellation. Audio and transcripts are not logged by
+the application; transcripts persist as chat only after the user's Send action.
+
+Device speech uses only `SpeechSynthesisVoice.localService === true`, rechecked at
+each play action. There is no cloud synthesis fallback and a missing saved URI is
+visible. A small voice section in About offers selection, preview and opt-in reading
+of newly completed sends in this browser. Replay/stop controls share the same speech
+function. Switching agents, beginning dictation or leaving the page stops playback.
+Startup and fetched history never trigger speech. Playback is bounded to 6,000
+characters and two minutes; long replies remain readable as text.
+
+Migration 003 adds foreign-keyed voice preferences (URI and automatic-reading flag)
+to the existing SQLite database. This is a presentation preference, not an agent
+permission or another copy of AgentConfig. `GET /speech` reports configuration and
+preferences; `POST /agents/{id}/voice` validates and stores operator choices.
+The browser assigns an initially unused installed voice where possible and persists
+the result. An explicit No voice choice stays off. Voice inventories differ by
+device; selections can repeat or become unavailable. No browser-local preference
+database, extra model routing or provider execution path is added.
+
+The master gets concise naming guidance in its creation instructions and catalog:
+preserve requested names, otherwise propose a short memorable name distinct from
+existing agents. Catalog guidance also reaches already-persisted masters without
+rewriting their profiles. Existing agent names, IDs and permissions are preserved.
+
+References checked for this implementation:
+
+- [MDN on-device recognition](https://developer.mozilla.org/en-US/docs/Web/API/Web_Speech_API/Using_the_Web_Speech_API#on-device_speech_recognition).
+- [MDN local synthesis voices](https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesisVoice/localService).
+- [Vosk Windows installation](https://alphacephei.com/vosk/install),
+  [model sizes/licenses](https://alphacephei.com/vosk/models) and
+  [Windows x64 wheel](https://pypi.org/project/vosk/0.3.45/#files).
+- [Vosk explicit-path loader](https://github.com/alphacep/vosk-api/blob/master/python/vosk/__init__.py)
+  and [PCM decoding example](https://github.com/alphacep/vosk-api/blob/master/python/example/test_simple.py).

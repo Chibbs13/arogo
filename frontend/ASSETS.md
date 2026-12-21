@@ -17,6 +17,10 @@ An ID survives restart in SQLite, so its v1 appearance does too. Keep the v1 rec
 stable when extending this system. A future appearance editor would need an explicit
 backend configuration contract rather than a competing frontend identity store.
 
+Phase 3.1 keeps v1 identity-to-feature assignments and strengthens the paired shell
+colors, ear silhouettes, eyebrows and expressions. Existing agent IDs and names
+are preserved. The standalone sidebar icon was removed; the wordmark remains.
+
 Idle eyes blink quietly. The antenna/head move only while a real request is pending
 or persisted run status is running. An error expression follows a real failure or
 unavailable model. A pending approval is idle, not fabricated model activity.

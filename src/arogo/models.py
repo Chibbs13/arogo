@@ -75,3 +75,8 @@ class ProviderResponse(Model):
 
 class SendMessage(Model):
     content: Text
+
+
+class VoicePreference(Model):
+    voice_uri: Annotated[str, Field(min_length=1, max_length=512)] | None = None
+    auto_read: bool = False

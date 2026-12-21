@@ -2,8 +2,8 @@ import type { CSSProperties } from 'react';
 
 // Avatar recipe v1: immutable agent ID -> palette and geometry. No inference, assets or saved UI state.
 const colors = [
-  ['#e5c5af', '#b88768'], ['#bad0bd', '#759b83'], ['#c7c8de', '#8d8cb3'],
-  ['#c8d6dc', '#7f9eac'], ['#ddc8b4', '#b2987d'], ['#d4c6d3', '#a58aa5'],
+  ['#dfb294', '#b47d5d'], ['#a9c9ad', '#658a72'], ['#bcb5db', '#8575a8'],
+  ['#a8c6d8', '#618aa2'], ['#ddc58c', '#a78c4e'], ['#d8aebc', '#a17388'],
 ];
 export function appearance(id: string) {
   let hash = 0;
@@ -12,7 +12,7 @@ export function appearance(id: string) {
     antenna: id === 'arogo' ? 0 : (hash >>> 8) % 3, eyes: id === 'arogo' ? 0 : (hash >>> 12) % 2 };
 }
 export type RobotState = 'idle' | 'working' | 'error';
-export default function Robot({ id, state = 'idle', size = 42 }: {
+export default function Robot({ id, state = 'idle', size = 48 }: {
   id: string; state?: RobotState; size?: number;
 }) {
   const look = appearance(id);
@@ -28,7 +28,9 @@ export default function Robot({ id, state = 'idle', size = 42 }: {
         <circle className="robot-light" cx={look.antenna === 0 ? 32 : look.antenna === 1 ? 44 : 14}
           cy={look.antenna === 0 ? 8 : look.antenna === 1 ? 8 : 12} r="3" stroke="none" />
       </g>
-      <path d="M10 31H7v13h4m42-13h4v13h-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+      <path d={look.shape === 1 ? 'M11 32H6v10h5m42-10h5v10h-5' : look.shape === 2 ?
+        'M11 31l-6 6 6 6m42-12 6 6-6 6' : 'M10 31H7v13h4m42-13h4v13h-4'}
+        fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
       {look.shape === 0 ? <rect className="robot-shell" x="11" y="18" width="42" height="34" rx="11" /> :
         look.shape === 1 ? <path className="robot-shell" d="M11 37c0-13 8-22 21-22s21 9 21 22v6c0 7-5 11-12 11H23c-7 0-12-4-12-11z" /> :
           <path className="robot-shell" d="M18 19h28l9 18-6 16H15L9 37z" />}
@@ -37,7 +39,9 @@ export default function Robot({ id, state = 'idle', size = 42 }: {
         {look.eyes === 0 ? <><rect x="23" y="32" width="4" height="6" rx="2" /><rect x="37" y="32" width="4" height="6" rx="2" /></> :
           <><circle cx="25" cy="35" r="2.5" /><circle cx="39" cy="35" r="2.5" /></>}
       </g>
-      <path className="robot-mouth" d={state === 'error' ? 'M29 41q3-3 6 0' : 'M29 40q3 2 6 0'} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      {look.eyes === 1 && <path d="M22 30l5-1m10 0 5 1" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />}
+      <path className="robot-mouth" d={state === 'error' ? 'M29 41q3-3 6 0' : state === 'working' ?
+        'M30 40h4' : look.shape === 2 ? 'M28 40q4 4 8-1' : 'M29 40q3 2 6 0'} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
       <path d="M24 55h16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" opacity=".35" />
     </g>
   </svg>;

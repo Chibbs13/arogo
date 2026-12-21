@@ -33,6 +33,11 @@ export interface Health {
   live_inference: boolean;
   provider_error: { code: string; message: string } | null;
 }
+export interface VoicePreference { voice_uri: string | null; auto_read: boolean }
+export interface SpeechSettings {
+  transcription: { available: boolean; reason: string | null; max_seconds: number };
+  preferences: Record<string, VoicePreference>;
+}
 export class ApiError extends Error {
   constructor(public code: string, message: string) { super(message); }
 }

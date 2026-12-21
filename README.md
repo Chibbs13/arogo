@@ -4,7 +4,8 @@ Arogo is an original, local-first platform for persistent AI agents. One bounded
 Python engine serves every agent, with SQLite profiles and histories, typed tools,
 explicit permissions, and a small local FastAPI interface.
 
-Phase 3 adds a messaging application with original robot characters, light and
+Phase 3.1 refines the messaging application and adds optional offline dictation
+and installed local voices. It keeps the original robot characters, light and
 dark themes, and a compact agent sidebar. **Arogo**, the conversational master,
 proposes specialist agents.
 A user reviews and approves the exact proposal before an agent or permission is
@@ -54,6 +55,53 @@ source install still supports the developer API. Run a single application proces
 against each database. Do not expose this API to a network: it has no authentication.
 Host validation and same-origin
 checks reduce browser access risks; they are not an authentication boundary.
+
+### Optional local voice
+
+Text chat works without speech packages or a microphone. For offline English
+dictation on Windows x64, install the optional dependency and the small Vosk model
+once, from the repository root with the Python environment activated:
+
+```powershell
+python -m pip install --no-build-isolation -e '.[voice]'
+New-Item -ItemType Directory -Force .local\voice | Out-Null
+Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip -OutFile .local\voice\model.zip
+if ((Get-FileHash .local\voice\model.zip -Algorithm SHA256).Hash.ToLower() -ne '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498') { throw 'Unexpected model archive' }
+Expand-Archive .local\voice\model.zip -DestinationPath .local\voice -Force
+$env:AROGO_VOSK_MODEL = (Resolve-Path .local\voice\vosk-model-small-en-us-0.15).Path
+python -m arogo --model qwen3:4b
+```
+
+The model archive is about 40 MB and uses Apache-2.0; runtime memory is roughly
+300 MB. Arogo never downloads speech models automatically. Set the model directory
+in your launch shell each time, or your own private launch configuration. The same
+environment variable accepts another explicitly installed Vosk model. Do not commit
+model files or personal configuration. The example uses a model archive fingerprint
+verified during development; it is not a publisher signature.
+
+Click the microphone beside Send, grant browser permission, speak, then **Stop
+recording**. The transcription appears in your existing draft. Edit it before
+clicking Send; transcription never sends a message automatically. **Cancel recording**
+discards the audio. Switching agents or leaving the page releases the microphone.
+Recordings are limited to 60 seconds and 2 MiB; raw audio is held in memory and is
+not saved. If you send the transcript, it becomes an ordinary persisted chat message.
+Short English phrases work best with the small model; names may need correction.
+
+Open **About → Voice** to select and preview an installed local device voice or
+enable **Read new replies**. Initial voices use unused local choices where available,
+then repeat when the device's voice inventory is exhausted. Preferences are saved
+per agent in SQLite. A missing saved voice requires a new selection and never
+falls back to a remote voice. Selecting **No voice** turns off automatic reading.
+Use **Read aloud** on a reply to replay it, or **Stop speech** to cancel playback.
+Switching agents stops speech. History loaded on startup is never read automatically.
+Playback is limited to 6,000 characters and two minutes per action.
+
+Only browser voices reporting `localService=true` are eligible. Native on-device
+recognition was evaluated in Windows Edge but returned unavailable for English,
+so Vosk is the sole transcription implementation. There is no remote speech
+fallback and voice never calls the agent's language model. Denied/missing microphones,
+missing speech models and device synthesis failures leave normal text chat usable.
+See [Phase 3.1 verification](docs/phase31-verification.md) for what was actually tested.
 
 ### Developer API
 

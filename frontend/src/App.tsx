@@ -5,6 +5,9 @@ import type { Agent, Health, HistoryRow, Proposal } from './api';
 import ProposalCard from './ProposalCard';
 import Robot from './Robot';
 import type { RobotState } from './Robot';
+import Dictation from './Dictation';
+import useVoice from './useVoice';
+import VoiceSettings from './VoiceSettings';
 
 type Thread = { rows: HistoryRow[]; loading: boolean; olderLoading: boolean; hasOlder: boolean; reachable: boolean; error?: string };
 type Pending = { content: string; after: number };
@@ -38,6 +41,8 @@ export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [boot, setBoot] = useState<{ loading: boolean; error?: string }>({ loading: true });
   const [theme, setTheme] = useState(initialTheme);
+  const [dictating, setDictating] = useState(false);
+  const voice = useVoice(activeId);
   const locks = useRef(new Set<string>());
   const decisionLocks = useRef(new Set<string>());
   const versions = useRef<Record<string, number>>({});
@@ -142,7 +147,7 @@ export default function App() {
   function select(id: string) { setActiveId(id); nearBottom.current = true; }
   async function send() {
     const content = (drafts[activeId] ?? '').trim();
-    if (!content || !agent || working || locks.current.has(activeId)) return;
+    if (!content || !agent || working || dictating || locks.current.has(activeId)) return;
     const id = activeId;
     locks.current.add(id);
     setBusy(old => ({ ...old, [id]: true }));
@@ -152,7 +157,8 @@ export default function App() {
     nearBottom.current = true;
     let failed = false;
     try {
-      await request(agentPath(id), { content });
+      const result = await request<{ response: string }>(agentPath(id), { content });
+      voice.readNew(id, result.response);
     } catch (error) {
       failed = true;
       setSendErrors(old => ({ ...old, [id]: errorText(error) }));
@@ -221,7 +227,7 @@ export default function App() {
 
   return <div className="app-shell">
     <aside className="sidebar" aria-label="Your agents">
-      <div className="wordmark"><span className="brand-mark" aria-hidden="true">a</span><span>arogo</span></div>
+      <div className="wordmark">arogo</div>
       <nav aria-label="Agent conversations">
         {[...agents].sort((a, b) => a.id === 'arogo' ? -1 : b.id === 'arogo' ? 1 : 0).map(person => {
           const personLast = threads[person.id]?.rows.at(-1);
@@ -247,13 +253,15 @@ export default function App() {
       </div>
     </aside>
     <main className="conversation" aria-label={agent ? `Conversation with ${agent.name}` : 'Conversation'}>
-      <header className="conversation-header"><div className="header-identity"><Robot id={activeId} state={state} size={38} />
+      <header className="conversation-header"><div className="header-identity"><Robot id={activeId} state={state} size={44} />
         <div><h1>{agent?.name ?? 'Arogo'}</h1><p>{agent?.id === 'arogo' ? 'A little help, shaped around you.' : agent?.purpose}</p></div></div>
-        {agent && <details className="profile"><summary aria-label={`About ${agent.name}`}>About</summary>
+        <div className="header-actions">{voice.speaking && <button className="quiet" onClick={voice.stop}>Stop speech</button>}
+        {agent && <details className="profile" key={agent.id}><summary aria-label={`About ${agent.name}`}>About</summary>
           <div className="profile-panel"><Robot id={agent.id} size={56} /><h2>{agent.name}</h2>
             <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd>{agent.model}</dd>
-              <dt>Tools</dt><dd>{agent.allowed_tools.join(', ') || 'None'}</dd></dl></div>
-        </details>}
+              <dt>Tools</dt><dd>{agent.allowed_tools.join(', ') || 'None'}</dd></dl>
+            <VoiceSettings voice={voice} name={agent.name} /></div>
+        </details>}</div>
       </header>
       <div className="messages" ref={scroll} onScroll={() => {
         const element = scroll.current;
@@ -280,10 +288,13 @@ export default function App() {
               row.payload.role === 'assistant' && row.run_status === 'succeeded' &&
               !row.payload.tool_calls.length && row.payload.content ?
                 <article className="message message-agent" data-message-id={row.id}>
-                  <Robot id={activeId} size={30} /><div className="agent-prose"><span className="message-author">{agent?.name}</span>
+                  <Robot id={activeId} size={36} /><div className="agent-prose"><span className="message-author">{agent?.name}</span>
                     {proposalRuns.has(row.run_id) ? <details className="model-note">
                       <summary>Arogo’s original note</summary><MessageText content={row.payload.content} />
                     </details> : <MessageText content={row.payload.content} />}
+                    <button className="read-reply" aria-label={voice.speaking === String(row.id) ? 'Stop reading reply' : 'Read reply aloud'}
+                      onClick={() => voice.speaking === String(row.id) ? voice.stop() : voice.speak(row.payload.content, String(row.id))}>
+                      {voice.speaking === String(row.id) ? 'Stop' : 'Read aloud'}</button>
                   </div></article> : null}
             {related.filter(p => attachments.get(p.id) === row.id).map(card)}
           </Fragment>)}
@@ -299,7 +310,9 @@ export default function App() {
           {!agent && <p className="error-notice" role="alert">Arogo is not set up. Start the application with an installed local model.</p>}
         </div>
       </div>
-      <div className="composer-area"><form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
+      <div className="composer-area">
+      {voice.error && <div className="voice-error" role="alert">{voice.error}</div>}
+      <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         <label className="sr-only" htmlFor="message">Message {agent?.name ?? 'Arogo'}</label>
         <textarea id="message" ref={composer} rows={1} maxLength={16384} value={drafts[activeId] ?? ''}
           disabled={!agent} placeholder={`Message ${agent?.name ?? 'Arogo'}…`}
@@ -308,10 +321,17 @@ export default function App() {
           onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault(); event.currentTarget.form?.requestSubmit();
           } }} />
-        <button className="send" type="submit" aria-label="Send message" disabled={!agent || working || !(drafts[activeId] ?? '').trim()}>
+        <Dictation key={activeId} available={voice.settings?.transcription.available ?? false}
+          reason={voice.settings?.transcription.reason} disabled={!agent || working}
+          onBusy={setDictating} onBegin={voice.stop} onTranscript={text => {
+            const draft = [drafts[activeId]?.trim(), text].filter(Boolean).join(' ');
+            if (draft.length > 16384) throw new Error('Your message is too long. Shorten it before adding a recording.');
+            setDrafts(old => ({ ...old, [activeId]: draft })); composer.current?.focus();
+          }} />
+        <button className="send" type="submit" aria-label="Send message" disabled={!agent || working || dictating || !(drafts[activeId] ?? '').trim()}>
           <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 15V5m-4 4 4-4 4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
-      </form><p className="composer-hint">A conversation, at your pace.<span>Shift + Enter for a new line</span></p></div>
+      </form></div>
     </main>
   </div>;
 }

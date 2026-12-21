@@ -53,3 +53,4 @@ jobs:
           path: |
             frontend/test-results
             .local/phase3/screenshots
+            .local/phase31/screenshots

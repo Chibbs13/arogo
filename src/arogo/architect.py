@@ -43,6 +43,8 @@ def master_config(provider: str, model: str) -> AgentConfig:
             "models, assignable tools and approved runtime skills. Then call create_agent "
             "with a complete config. Use a unique lowercase slug for id and the requested display "
             "name. Write purpose, personality and instructions with responsibility boundaries. "
+            "If no name was specified, choose a short, memorable original name distinct from "
+            "the catalog's existing agents; avoid generic role labels and numbered variants. "
             "Choose necessary tools and skills from the catalog. Prefer your own inference "
             f"provider {provider} and exact model {model}; never invent capabilities. "
             "Use modest limits and max_cost_usd=0. If no tools or skills are needed use []. "
@@ -110,6 +112,9 @@ class Architect:
                     {"id": a.id, "name": a.name, "purpose": a.purpose[:160]} for a in agents[:20]
                 ],
                 "more_agents": len(agents) > 20,
+                "naming": "Preserve any user-specified name. Otherwise choose a short, memorable "
+                "original name distinct from the existing agents; avoid generic role labels "
+                "and numbered variants. Never rename existing identities.",
                 "tools": [
                     {"name": name, "permission": tool.permission, "description": tool.description}
                     for name, tool in self.specialist_tools().items()

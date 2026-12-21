@@ -14,6 +14,17 @@ from arogo.architect import master_config
 from arogo.errors import ArogoError
 from arogo.models import AgentConfig, Message, ProviderResponse, ToolCall, Usage
 from arogo.providers import DeterministicProvider
+from arogo.speech import OfflineSpeech
+
+
+class BrowserSpeech(OfflineSpeech):
+    """Deterministic decoder for browser tests; real capture/WAV validation still runs."""
+
+    def status(self):
+        return {"available": True, "reason": None, "max_seconds": 60}
+
+    def _recognize(self, frames):
+        return "One two three. A local message."
 
 
 class BrowserProvider(DeterministicProvider):
@@ -82,11 +93,13 @@ def main():
     parser.add_argument("--unavailable", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--history", action="store_true")
+    parser.add_argument("--speech-test", action="store_true")
     args = parser.parse_args()
     app = create_app(
         args.db,
         providers={"deterministic": BrowserProvider(args.unavailable)},
         master=master_config("deterministic", "deterministic-v1"),
+        speech=BrowserSpeech(None) if args.speech_test else None,
     )
     if args.history and not args.db.exists():
         from arogo.store import Store

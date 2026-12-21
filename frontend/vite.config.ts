@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     strictPort: true,
     proxy: Object.fromEntries(
-      ['/agents', '/agent-proposals', '/runs', '/health'].map(path =>
+      ['/agents', '/agent-proposals', '/runs', '/health', '/speech'].map(path =>
         [path, { target: 'http://127.0.0.1:8000', changeOrigin: false }]),
     ),
   },

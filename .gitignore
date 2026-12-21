@@ -30,3 +30,8 @@ frontend/test-results/
 frontend/test-results-live/
 frontend/playwright-report/
 *.tsbuildinfo
+*.wav
+*.webm
+*.pcm
+vosk-model-*/
+vosk-model-*.zip

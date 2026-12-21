@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .errors import ArogoError
-from .models import AgentConfig, Message, ProviderResponse
+from .models import AgentConfig, Message, ProviderResponse, VoicePreference
 
 
 class Store:
@@ -17,7 +17,7 @@ class Store:
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            migrations = ("001_initial.sql", "002_agent_proposals.sql")
+            migrations = ("001_initial.sql", "002_agent_proposals.sql", "003_voice_preferences.sql")
             if version > len(migrations):
                 raise ArogoError(
                     "schema_version", "Database version unsupported; use matching Arogo."
@@ -76,6 +76,27 @@ class Store:
                 "agent_busy", "Agent already has an active run; wait and retry.", 409
             ) from exc
         return run_id
+
+    def voice_preferences(self) -> dict[str, VoicePreference]:
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM voice_preferences").fetchall()
+        return {
+            row["agent_id"]: VoicePreference(
+                voice_uri=row["voice_uri"], auto_read=bool(row["auto_read"])
+            )
+            for row in rows
+        }
+
+    def save_voice(self, agent_id: str, preference: VoicePreference) -> VoicePreference:
+        self.agent(agent_id)
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO voice_preferences(agent_id, voice_uri, auto_read) VALUES (?, ?, ?) "
+                "ON CONFLICT(agent_id) DO UPDATE SET voice_uri=excluded.voice_uri, "
+                "auto_read=excluded.auto_read",
+                (agent_id, preference.voice_uri, int(preference.auto_read)),
+            )
+        return preference
 
     def append(self, agent_id: str, run_id: str, message: Message) -> None:
         with self.connect() as db:

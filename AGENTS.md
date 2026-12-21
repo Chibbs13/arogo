@@ -11,7 +11,7 @@ Start with `skills/platform-build/SKILL.md`. Load companion skills only as neede
 - `build-chat-ui`: messaging interface and interaction design.
 - `verify-build`: tests, debugging, review and evidence for completion claims.
 
-Current scope is Phase 3: the messaging application over the existing engine.
+Current scope is Phase 3.1: messaging refinements and optional local voice interaction.
 Do not begin Phase 4 without a request. Keep provider logic behind the shared contract;
 deny unknown capabilities and permissions. Never silently select a paid provider.
 
@@ -30,3 +30,7 @@ This project has no Axiom dependency or repository relationship.
 Keep routine tests offline. Live smoke checks require an explicitly selected local
 model and isolated temporary data. A proposal is not an agent: activation requires
 an API decision from the user. Chat text and model output cannot grant permissions.
+
+Voice uses one explicit offline Vosk model and browser voices with `localService=true`.
+Never add a cloud speech fallback or call the agent model for speech. Routine tests
+use synthetic audio/voices; report physical microphone/speaker checks separately.
