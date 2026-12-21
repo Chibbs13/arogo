@@ -151,6 +151,8 @@ def create_app(
             app.state.engine = engine
             app.state.architect = architect
             app.state.waiting_provider = waiting_provider
+            app.state.active_runs = {}
+            app.state.stopping = {}
             speech_path = os.environ.get("AROGO_VOSK_MODEL")
             app.state.speech = speech or OfflineSpeech(Path(speech_path) if speech_path else None)
             yield
@@ -311,7 +313,41 @@ def create_app(
                 }:
                     raise
                 request.app.state.provider_error = {"code": exc.code, "message": exc.message}
-        return await request.app.state.engine.send(agent_id, message.content)
+        # Each send runs as a task so the operator can stop it. Cancellation reaches the
+        # engine as CancelledError: the run is recorded cancelled with no retry or escalation.
+        active = request.app.state.active_runs
+        task = asyncio.create_task(request.app.state.engine.send(agent_id, message.content))
+        if agent_id not in active:  # A concurrent send fails as agent_busy; never replace.
+            active[agent_id] = task
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if task.cancelled() and request.app.state.stopping.pop(agent_id, None) is task:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "error": {
+                            "code": "cancelled",
+                            "message": "Stopped by the operator; nothing was retried.",
+                        }
+                    },
+                )
+            task.cancel()  # The request itself was cancelled: stop its run as before.
+            raise
+        finally:
+            if active.get(agent_id) is task:
+                del active[agent_id]
+
+    @app.post("/agents/{agent_id}/stop")
+    async def stop(agent_id: str, request: Request):
+        # Operator action only; chat text and model output cannot reach it.
+        request.app.state.engine.store.agent(agent_id)
+        task = request.app.state.active_runs.get(agent_id)
+        if task is None or task.done():
+            raise ArogoError("no_active_run", "This agent has no reply in progress.", 409)
+        request.app.state.stopping[agent_id] = task
+        task.cancel()
+        return {"agent_id": agent_id, "stopping": True}
 
     @app.get("/agents/{agent_id}/messages")
     async def history(

@@ -135,3 +135,54 @@ with calibration, and every new estimate stayed above the actual count.
 | Browser Edge / Chromium | 18 / 18 passed |
 
 **Not verified:** behaviour on other Ollama versions, and models other than `qwen3:4b`.
+
+## Deterministic skill revision order (separate commit)
+
+During change 4's checks, `test_revisions_persist_version_and_deduplicate` failed once
+in six full WSL runs. It is a Phase 4A test, and the cause was a same-millisecond
+`created_at` tie between two revisions. A new test forces identical timestamps: it
+failed before the fix and passes after it. Five consecutive full WSL runs then passed.
+
+## 4. Stop
+
+`tests/test_stop.py` (5 tests) runs the real API against a provider that blocks until
+stopped. A blocked run that was not cancelled would hang its test for 60 seconds. They
+pass in about half a second.
+
+- **Stop:** a stopped run returns `409 cancelled` and is recorded as `cancelled`, with
+  exactly one model request. A second Stop gets `no_active_run`, and the agent then
+  answers normally.
+- **No escalation:** in automatic mode a stop records no escalation and makes no
+  further request.
+- **During an escalated step:** after `small` → `large` escalated, stopping during
+  `large` cancels the run with exactly the two requests.
+- **During a tool:** the tool executed once and its receipt ended `failed`, with no
+  replay.
+- **Boundaries:** chat text saying "Stop the run now" does not stop anything. An
+  unknown agent gets 404 and a cross-origin stop gets 403.
+
+The browser test holds a reply in progress with the fixture's pause file:
+
+- Stop replaces Send, and clicking it shows "This reply was stopped. Nothing was
+  retried."
+- The run is `cancelled` with no provider call recorded, and no new run appears
+  afterwards.
+- The next message is answered.
+
+| Check | Result |
+| --- | --- |
+| pytest Windows / WSL | 199 / 199 passed (WSL also five consecutive runs) |
+| ruff check, ruff format --check | Passed |
+| smoke_api.py | Passed |
+| Frontend check, build | Passed |
+| Browser Edge / Chromium | 19 / 19 passed |
+
+**Live check (`qwen3:4b`, isolated data).** A 2,000-word essay request was stopped
+after 3 seconds.
+
+- The send returned `409 cancelled` at 3.0 s.
+- The run is `cancelled` with no provider call recorded and no escalation.
+- The next question was answered correctly in 1.8 s, so the model was not left busy.
+
+**Not verified:** whether Ollama immediately frees GPU work for a cancelled request
+beyond that timing.

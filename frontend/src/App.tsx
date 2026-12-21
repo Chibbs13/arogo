@@ -46,6 +46,7 @@ export default function App() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Record<string, Pending | undefined>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [stopping, setStopping] = useState<Record<string, boolean>>({});
   const [sendErrors, setSendErrors] = useState<Record<string, string | undefined>>({});
   const [decisions, setDecisions] = useState<Record<string, { pending: boolean; error?: string }>>({});
   const [health, setHealth] = useState<Health | null>(null);
@@ -186,6 +187,18 @@ export default function App() {
       setPending(old => ({ ...old, [id]: undefined }));
       setBusy(old => ({ ...old, [id]: false }));
       locks.current.delete(id);
+    }
+  }
+
+  async function stopRun(id: string) {
+    setStopping(old => ({ ...old, [id]: true }));
+    try {
+      await request(`/agents/${encodeURIComponent(id)}/stop`, {});
+    } catch (error) {
+      setSendErrors(old => ({ ...old, [id]: errorText(error) }));
+    } finally {
+      setStopping(old => ({ ...old, [id]: false }));
+      void loadThread(id);
     }
   }
 
@@ -404,9 +417,13 @@ export default function App() {
             if (draft.length > 16384) throw new Error('Your message is too long. Shorten it before adding a recording.');
             setDrafts(old => ({ ...old, [activeId]: draft })); composer.current?.focus();
           }} />
+        {working ? <button className="send stop" type="button" aria-label="Stop reply" disabled={stopping[activeId]}
+          onClick={() => { void stopRun(activeId); }}>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><rect x="2" y="2" width="10" height="10" rx="2" fill="currentColor" /></svg>
+        </button> :
         <button className="send" type="submit" aria-label="Send message" disabled={!agent || working || dictating || !(drafts[activeId] ?? '').trim()}>
           <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 15V5m-4 4 4-4 4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        </button>
+        </button>}
       </form></div>
     </main>
   </div>;

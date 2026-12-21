@@ -104,7 +104,8 @@ export function errorText(error: unknown): string {
     if (error.code === 'agent_busy') return 'This agent is still working. Please wait for its reply.';
     if (error.code === 'tool_arguments') return 'That request could not be completed. Try rephrasing it.';
     if (error.code === 'interrupted') return 'The app restarted before this reply finished. You can send a new message.';
-    if (error.code === 'cancelled') return 'This reply was cancelled.';
+    if (error.code === 'cancelled') return 'This reply was stopped. Nothing was retried.';
+    if (error.code === 'no_active_run') return 'There is no reply in progress to stop.';
     if (error.code === 'skill_unapproved') return 'Approve the skill first, then its assignment.';
     if (['model_unavailable', 'no_compatible_model'].includes(error.code)) return error.message;
   }

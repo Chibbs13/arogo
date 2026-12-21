@@ -603,3 +603,24 @@ runs. No inference call or tokenizer is involved.
   repeated after Ollama upgrades.
 - Added messages are still counted at one byte per token, so estimates stay several
   times above actual.
+
+### Stopping a reply
+
+The send handler runs `Engine.send` as a task tracked per agent. A concurrent send
+fails as `agent_busy` and never replaces the tracked task. `POST /agents/{id}/stop`
+cancels that task. The engine's existing `CancelledError` path records the run as
+`cancelled`. A tool in progress ends with a `failed` receipt ("Tool did not
+complete."), as before, and nothing is retried.
+
+Cancellation is not an `ArogoError` or an `Exception`, so 4B's escalation handler
+cannot catch it. A stop during an escalated step ends the run with no further model
+request. The send request returns `409 cancelled` instead of a server error. If the
+request itself is cancelled (a client disconnect), its run is cancelled as before.
+Stop is an operator endpoint only. The composer shows a Stop button in place of Send
+while a reply is in progress.
+
+### Deterministic skill revision order
+
+`skill_revisions()` ordered by `created_at DESC, skill_id`. Two revisions of one skill
+created in the same millisecond had no defined order, which made a Phase 4A test fail
+intermittently on WSL. `revision DESC` now breaks the tie.

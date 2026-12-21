@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { root, startServer } from './server';
 
@@ -53,5 +53,30 @@ test('the operator starts a new conversation and the boundary stays visible', as
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: path.join(screenshots, '01-new-conversation-mobile.png'), animations: 'disabled' });
     expect(errors).toEqual([]);
+  } finally { await server.close(); }
+});
+
+test('Stop cancels the reply in progress once, without a retry', async ({ page }) => {
+  const server = await startServer();
+  try {
+    await page.goto(`${server.url}/?agent=pip`);
+    await writeFile(server.pause, 'pause');
+    const field = page.getByRole('textbox', { name: /^Message / });
+    await field.fill('Please wait'); await field.press('Enter');
+    const stop = page.getByRole('button', { name: 'Stop reply' });
+    await expect(stop).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Send message' })).toHaveCount(0);
+    await stop.click();
+    await expect(page.getByRole('alert').filter({ hasText: 'This reply was stopped. Nothing was retried.' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible();
+    await unlink(server.pause);
+    const history = await (await page.request.get(`${server.url}/agents/pip/messages`)).json();
+    expect(history.at(-1).run_status).toBe('cancelled');
+    const run = await (await page.request.get(`${server.url}/runs/${history.at(-1).run_id}`)).json();
+    expect(run.provider_calls).toEqual([]);
+    await page.waitForTimeout(800);  // A retry would have produced a new run by now.
+    expect((await (await page.request.get(`${server.url}/agents/pip/messages`)).json()).length).toBe(history.length);
+    await field.fill('Now answer'); await field.press('Enter');
+    await expect(page.getByText('Hello. What would you like to make?')).toBeVisible();
   } finally { await server.close(); }
 });
