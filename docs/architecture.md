@@ -328,3 +328,43 @@ References checked for this implementation:
   [Windows x64 wheel](https://pypi.org/project/vosk/0.3.45/#files).
 - [Vosk explicit-path loader](https://github.com/alphacep/vosk-api/blob/master/python/vosk/__init__.py)
   and [PCM decoding example](https://github.com/alphacep/vosk-api/blob/master/python/example/test_simple.py).
+
+## Phase 4A: persistent, operator-approved runtime skills
+
+Migration 004 adds `skill_revisions`, `skill_assignments` and a nullable `runs.skills`
+audit column. Existing tables, profiles and conversations are untouched. A revision
+stores the canonical `SkillDraft` JSON (id, description, instructions, at most 16
+lowercase keywords) and its SHA-256 digest. Triggers reject content updates, a second
+decision and deletion; reads recompute the digest and disable tampered content with
+`skill_integrity`. Identical content returns its existing revision, so retries do not
+create versions. Changed content becomes the next revision. No file, service or
+vector store holds skills.
+
+Skill operations do not reuse the agent-creation API because their semantics differ:
+they neither create identities nor carry tools or limits. Arogo gets two propose-only
+tools under a separate `skills:propose` grant. `propose_skill_assignment` may target
+only existing specialists, never Arogo, so there is no self-modification path.
+The operator approves a revision by naming the reviewed digest, then approves the
+assignment. Assignment approval requires an approved, intact revision and, in one
+`BEGIN IMMEDIATE` transaction, pins `skill@revision` in `agents.config.skills` and
+records the decision. `agents.config` remains the single effective profile. A newer
+revision replaces the pin for the same skill; the old revision is retained. Operator
+removal only narrows a profile and needs no approval. Bare skill IDs keep their
+Phase 2 meaning (host-supplied, always loaded), so existing profiles stay valid.
+
+Selection is deterministic and adds no inference. A pinned skill loads when the
+current user message contains `#skill-id` or one of its keywords as whole words.
+Only that message is considered; a follow-up without a trigger loads nothing.
+Loaded refs are recorded on the run and returned with history. Skill text is appended
+to instructions under an "Approved skill" heading. Tool schemas still come only from
+`allowed_tools` intersected with operator grants, so instructions that name a tool
+cannot expose or authorize it.
+
+Persisted masters created before this phase have exactly `read_catalog, create_agent`.
+On startup with live inference, that exact profile receives the two propose-only tools
+and the current host instructions through a compare-and-swap update. Name, personality,
+model, limits and history are preserved; any other master profile is left unchanged.
+The tools and guidance add about 2 KB to each master request. The existing conservative
+byte-based preflight against a 32K local context still bounds a long Arogo conversation;
+a live multi-step request after a full creation exchange reached `token_limit`. This
+phase does not change the estimator.

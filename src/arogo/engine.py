@@ -4,6 +4,7 @@ from dataclasses import replace
 from .errors import ArogoError
 from .models import AgentConfig, Message, ProviderResponse, SendMessage, Skill
 from .providers import Provider, Request
+from .skills import active, split_ref
 from .store import Store
 from .tools import ToolRegistry
 
@@ -27,7 +28,7 @@ class Engine:
         run_id = self.store.start(agent_id, content)
         try:
             async with asyncio.timeout(agent.limits.timeout_seconds):
-                text = await self._loop(agent, run_id)
+                text = await self._loop(agent, run_id, content)
         except asyncio.CancelledError:
             self.store.finish(
                 run_id,
@@ -75,16 +76,34 @@ class Engine:
             raise ArogoError(
                 "unsupported_tools", "Configured provider does not support assigned tools."
             )
-        if any(skill not in self.skills for skill in agent.skills):
-            raise ArogoError("skill_unavailable", "Assign only host-approved runtime skills.")
+        for ref in agent.skills:
+            skill_id, revision = split_ref(ref)
+            if revision is not None:
+                self.store.approved_skill(skill_id, revision)
+            elif ref not in self.skills:
+                raise ArogoError("skill_unavailable", "Assign only host-approved runtime skills.")
         return provider, schemas
 
-    async def _loop(self, agent: AgentConfig, run_id: str) -> str:
+    async def _loop(self, agent: AgentConfig, run_id: str, content: str) -> str:
         provider, schemas = self.validate_agent(agent)
         capabilities = provider.capabilities
         instructions = f"{agent.name}\n{agent.purpose}\n{agent.personality}\n{agent.instructions}"
-        for skill in agent.skills:
-            instructions += f"\nApproved skill {skill}:\n{self.skills[skill].instructions}"
+        # Host skills load as before. Stored revisions load only when this message activates them.
+        # Skill text never changes tool schemas, which come solely from authorized grants.
+        loaded = []
+        for ref in agent.skills:
+            skill_id, revision = split_ref(ref)
+            if revision is None:
+                text = self.skills[ref].instructions
+            else:
+                draft = self.store.approved_skill(skill_id, revision)
+                if not active(draft, content):
+                    continue
+                text = draft.instructions
+            loaded.append(ref)
+            instructions += f"\nApproved skill {ref}:\n{text}"
+        if loaded:
+            self.store.record_run_skills(run_id, loaded)
 
         used_tokens = 0
         tool_calls = 0

@@ -5,6 +5,9 @@ from pydantic import BaseModel, ConfigDict, Field
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 ModelName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")]
 Text = Annotated[str, Field(min_length=1, max_length=16_384, pattern=r"\S")]
+# A bare ID names a host-configured skill; ID@revision pins an operator-approved stored revision.
+SkillRef = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}(@[1-9][0-9]{0,5})?$")]
+Keyword = Annotated[str, Field(max_length=64, pattern=r"^[a-z0-9]+( [a-z0-9]+){0,3}$")]
 
 
 class Model(BaseModel):
@@ -33,7 +36,7 @@ class AgentConfig(Model):
     provider: Identifier
     model: ModelName
     allowed_tools: tuple[Identifier, ...] = ()
-    skills: tuple[Identifier, ...] = ()
+    skills: tuple[SkillRef, ...] = ()
     limits: Limits = Field(default_factory=Limits)
 
 
@@ -42,6 +45,15 @@ class Skill(Model):
 
     description: Text
     instructions: Text
+
+
+class SkillDraft(Model):
+    """Proposed stored skill. It holds instructions only and cannot carry tools or grants."""
+
+    id: Identifier
+    description: Annotated[str, Field(min_length=1, max_length=500, pattern=r"\S")]
+    instructions: Text
+    keywords: Annotated[tuple[Keyword, ...], Field(max_length=16)] = ()
 
 
 class ToolCall(Model):

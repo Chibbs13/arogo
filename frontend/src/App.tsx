@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import { agentPath, ApiError, errorText, request } from './api';
-import type { Agent, Health, HistoryRow, Proposal } from './api';
+import type { Agent, Health, HistoryRow, Proposal, SkillAssignment, SkillCatalog, SkillRevision } from './api';
 import ProposalCard from './ProposalCard';
+import { SkillAssignmentCard, SkillRevisionCard } from './SkillCard';
 import Robot from './Robot';
 import type { RobotState } from './Robot';
 import Dictation from './Dictation';
@@ -31,6 +32,7 @@ function MessageText({ content }: { content: string }) {
 export default function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [skills, setSkills] = useState<SkillCatalog>({ revisions: [], assignments: [] });
   const [activeId, setActiveId] = useState(() => new URLSearchParams(location.search).get('agent') ?? 'arogo');
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -56,11 +58,12 @@ export default function App() {
 
   const loadRegistry = useCallback(async () => {
     const version = ++registryVersion.current;
-    const [people, drafts, status] = await Promise.all([
+    const [people, drafts, status, catalog] = await Promise.all([
       request<Agent[]>('/agents'), request<Proposal[]>('/agent-proposals'), request<Health>('/health'),
+      request<SkillCatalog>('/skills'),
     ]);
     if (registryVersion.current !== version) return;
-    setAgents(people); setProposals(drafts); setHealth(status);
+    setAgents(people); setProposals(drafts); setHealth(status); setSkills(catalog);
     return people;
   }, []);
 
@@ -194,6 +197,25 @@ export default function App() {
     } finally { decisionLocks.current.delete(proposal.id); }
   }
 
+  // Skill decisions share the agent-proposal lock/error map, keyed by kind.
+  async function decideSkill(key: string, path: string, body?: object) {
+    if (decisionLocks.current.has(key)) return;
+    decisionLocks.current.add(key);
+    setDecisions(old => ({ ...old, [key]: { pending: true } }));
+    try {
+      await request(path, body, body === undefined ? 'DELETE' : undefined);
+      await loadRegistry();
+      setDecisions(old => ({ ...old, [key]: { pending: false } }));
+    } catch (error) {
+      setDecisions(old => ({ ...old, [key]: { pending: false, error: errorText(error) } }));
+    } finally { decisionLocks.current.delete(key); }
+  }
+  const revisionKey = (r: SkillRevision) => `skill:${r.skill_id}@${r.revision}`;
+  const assignmentKey = (a: SkillAssignment) => `assignment:${a.id}`;
+  // Pending items stay visible; decisions made in this session remain visible until reload.
+  const shownRevisions = activeId === 'arogo' ? skills.revisions.filter(r => r.status === 'pending' || decisions[revisionKey(r)]) : [];
+  const shownAssignments = activeId === 'arogo' ? skills.assignments.filter(a => a.status === 'pending' || decisions[assignmentKey(a)]) : [];
+
   const related = proposals.filter(p => p.created_by === activeId);
   const attachments = new Map<string, number>();
   const proposalRuns = new Set<string>();
@@ -259,7 +281,15 @@ export default function App() {
         {agent && <details className="profile" key={agent.id}><summary aria-label={`About ${agent.name}`}>About</summary>
           <div className="profile-panel"><Robot id={agent.id} size={56} /><h2>{agent.name}</h2>
             <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd>{agent.model}</dd>
-              <dt>Tools</dt><dd>{agent.allowed_tools.join(', ') || 'None'}</dd></dl>
+              <dt>Tools</dt><dd>{agent.allowed_tools.join(', ') || 'None'}</dd>
+              <dt>Skills</dt><dd>{agent.skills.length ? <ul className="skill-list">{agent.skills.map(ref => {
+                const [skillId, revision] = ref.split('@');
+                const key = `remove:${agent.id}:${skillId}`;
+                return <li key={ref}><span>{revision ? `${skillId} (revision ${revision})` : skillId}</span>
+                  <button className="quiet" disabled={decisions[key]?.pending} aria-label={`Remove skill ${skillId}`}
+                    onClick={() => { void decideSkill(key, `/agents/${encodeURIComponent(agent.id)}/skills/${encodeURIComponent(skillId)}`); }}>Remove</button>
+                  {decisions[key]?.error && <span className="inline-error" role="alert">{decisions[key]?.error}</span>}</li>;
+              })}</ul> : 'None'}</dd></dl>
             <VoiceSettings voice={voice} name={agent.name} /></div>
         </details>}</div>
       </header>
@@ -292,6 +322,8 @@ export default function App() {
                     {proposalRuns.has(row.run_id) ? <details className="model-note">
                       <summary>Arogo’s original note</summary><MessageText content={row.payload.content} />
                     </details> : <MessageText content={row.payload.content} />}
+                    {row.run_skills.length > 0 && <span className="skill-note">Used skill: {row.run_skills.map(ref =>
+                      ref.replace(/@(\d+)$/, ' (revision $1)')).join(', ')}</span>}
                     <button className="read-reply" aria-label={voice.speaking === String(row.id) ? 'Stop reading reply' : 'Read reply aloud'}
                       onClick={() => voice.speaking === String(row.id) ? voice.stop() : voice.speak(row.payload.content, String(row.id))}>
                       {voice.speaking === String(row.id) ? 'Stop' : 'Read aloud'}</button>
@@ -300,6 +332,15 @@ export default function App() {
           </Fragment>)}
           {showPending && <div className="message message-user pending-message"><p>{pendingMessage.content}</p><span className="sr-only">Sending</span></div>}
           {related.filter(p => p.status === 'pending' && !attachments.has(p.id)).map(card)}
+          {shownRevisions.map(r => <SkillRevisionCard key={revisionKey(r)} revision={r}
+            pending={decisions[revisionKey(r)]?.pending ?? false} error={decisions[revisionKey(r)]?.error}
+            onDecide={approve => { void decideSkill(revisionKey(r),
+              `/skills/${encodeURIComponent(r.skill_id)}/revisions/${r.revision}/decision`, { approve, digest: r.digest }); }} />)}
+          {shownAssignments.map(a => <SkillAssignmentCard key={a.id} assignment={a}
+            agentName={agents.find(person => person.id === a.agent_id)?.name ?? a.agent_id}
+            skillApproved={skills.revisions.some(r => r.skill_id === a.skill_id && r.revision === a.revision && r.status === 'approved')}
+            pending={decisions[assignmentKey(a)]?.pending ?? false} error={decisions[assignmentKey(a)]?.error}
+            onDecide={approve => { void decideSkill(assignmentKey(a), `/skill-assignments/${a.id}/decision`, { approve }); }} />)}
           {working && <div className="working" role="status"><Robot id={activeId} state="working" size={30} />
             <span>{agent?.name} is working<span className="working-dots" aria-hidden="true">…</span></span></div>}
           {problem && <div className="error-notice" role="alert"><p>{problem}</p>

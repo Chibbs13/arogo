@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import contextmanager
 from importlib.resources import files
@@ -5,7 +6,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from .errors import ArogoError
-from .models import AgentConfig, Message, ProviderResponse, VoicePreference
+from .models import AgentConfig, Message, ProviderResponse, SkillDraft, VoicePreference
+from .skills import encode, split_ref
 
 
 class Store:
@@ -17,7 +19,12 @@ class Store:
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            migrations = ("001_initial.sql", "002_agent_proposals.sql", "003_voice_preferences.sql")
+            migrations = (
+                "001_initial.sql",
+                "002_agent_proposals.sql",
+                "003_voice_preferences.sql",
+                "004_runtime_skills.sql",
+            )
             if version > len(migrations):
                 raise ArogoError(
                     "schema_version", "Database version unsupported; use matching Arogo."
@@ -144,14 +151,19 @@ class Store:
         with self.connect() as db:
             rows = db.execute(
                 "SELECT m.*, r.status AS run_status, r.error_code AS run_error_code, "
-                "r.error_message AS run_error_message FROM messages m JOIN runs r ON r.id=m.run_id "
+                "r.error_message AS run_error_message, r.skills AS run_skills "
+                "FROM messages m JOIN runs r ON r.id=m.run_id "
                 f"WHERE {where} ORDER BY m.id {direction} LIMIT ?",
                 (*args, limit),
             ).fetchall()
         if descending:
             rows.reverse()
         return [
-            {**dict(row), "payload": Message.model_validate_json(row["payload"]).model_dump()}
+            {
+                **dict(row),
+                "payload": Message.model_validate_json(row["payload"]).model_dump(),
+                "run_skills": json.loads(row["run_skills"] or "[]"),
+            }
             for row in rows
         ]
 
@@ -210,6 +222,7 @@ class Store:
             ).fetchall()
         return {
             **dict(row),
+            "skills": json.loads(row["skills"] or "[]"),
             "provider_calls": [dict(r) for r in usage],
             "tool_receipts": [dict(r) for r in tools],
         }
@@ -302,3 +315,184 @@ class Store:
             return dict(
                 db.execute("SELECT * FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
             )
+
+    def record_run_skills(self, run_id: str, refs: list[str]) -> None:
+        with self.connect() as db:
+            db.execute("UPDATE runs SET skills=? WHERE id=?", (json.dumps(refs), run_id))
+
+    def propose_skill(self, draft: SkillDraft, created_by: str) -> dict:
+        """Identical content returns its existing revision; changed content is a new revision."""
+        text, digest = encode(draft)
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute(
+                "SELECT * FROM skill_revisions WHERE skill_id=? AND digest=?", (draft.id, digest)
+            ).fetchone()
+            if existing is not None:
+                return dict(existing)
+            revision = db.execute(
+                "SELECT COALESCE(MAX(revision), 0) + 1 FROM skill_revisions WHERE skill_id=?",
+                (draft.id,),
+            ).fetchone()[0]
+            db.execute(
+                "INSERT INTO skill_revisions(skill_id, revision, draft, digest, created_by) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (draft.id, revision, text, digest, created_by),
+            )
+            return self.skill_revision(draft.id, revision, db)
+
+    def skill_revision(self, skill_id: str, revision: int, db=None) -> dict:
+        if db is None:
+            with self.connect() as db:
+                return self.skill_revision(skill_id, revision, db)
+        row = db.execute(
+            "SELECT * FROM skill_revisions WHERE skill_id=? AND revision=?", (skill_id, revision)
+        ).fetchone()
+        if row is None:
+            raise ArogoError("skill_not_found", "Skill revision does not exist.", 404)
+        if encode(SkillDraft.model_validate_json(row["draft"]))[1] != row["digest"]:
+            raise ArogoError("skill_integrity", "Stored skill content changed; disabled.", 500)
+        return dict(row)
+
+    def approved_skill(self, skill_id: str, revision: int) -> SkillDraft:
+        row = self.skill_revision(skill_id, revision)
+        if row["status"] != "approved":
+            raise ArogoError("skill_unavailable", "Assign only operator-approved skills.")
+        return SkillDraft.model_validate_json(row["draft"])
+
+    def skill_revisions(self) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT * FROM skill_revisions ORDER BY created_at DESC, skill_id LIMIT 200"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def decide_skill(self, skill_id: str, revision: int, approve: bool, digest: str) -> dict:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self.skill_revision(skill_id, revision, db)
+            if row["digest"] != digest:
+                raise ArogoError(
+                    "skill_changed", "Skill content differs from what was reviewed.", 409
+                )
+            target = "approved" if approve else "rejected"
+            if row["status"] == target:
+                return row
+            if row["status"] != "pending":
+                raise ArogoError("skill_decided", "Skill already has a different decision.", 409)
+            db.execute(
+                """UPDATE skill_revisions SET status=?,
+                   decided_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                   WHERE skill_id=? AND revision=?""",
+                (target, skill_id, revision),
+            )
+            return self.skill_revision(skill_id, revision, db)
+
+    def propose_assignment(
+        self, agent_id: str, skill_id: str, revision: int, created_by: str
+    ) -> dict:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            agent = db.execute("SELECT config FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if agent is None:
+                raise ArogoError("agent_not_found", "Agent does not exist; check the catalog.", 404)
+            if self.skill_revision(skill_id, revision, db)["status"] == "rejected":
+                raise ArogoError("skill_unavailable", "Rejected skills cannot be assigned.")
+            if f"{skill_id}@{revision}" in AgentConfig.model_validate_json(agent["config"]).skills:
+                raise ArogoError("skill_assigned", "Agent already has this skill revision.", 409)
+            existing = db.execute(
+                "SELECT * FROM skill_assignments WHERE agent_id=? AND skill_id=? AND revision=? "
+                "AND status='pending'",
+                (agent_id, skill_id, revision),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing)
+            assignment_id = str(uuid4())
+            db.execute(
+                "INSERT INTO skill_assignments(id, agent_id, skill_id, revision, created_by) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (assignment_id, agent_id, skill_id, revision, created_by),
+            )
+            return self.assignment(assignment_id, db)
+
+    def assignment(self, assignment_id: str, db=None) -> dict:
+        if db is None:
+            with self.connect() as db:
+                return self.assignment(assignment_id, db)
+        row = db.execute("SELECT * FROM skill_assignments WHERE id=?", (assignment_id,)).fetchone()
+        if row is None:
+            raise ArogoError("assignment_not_found", "Skill assignment does not exist.", 404)
+        return dict(row)
+
+    def assignments(self) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT * FROM skill_assignments ORDER BY rowid DESC LIMIT 200"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def decide_assignment(self, assignment_id: str, approve: bool) -> dict:
+        """Pins the approved revision in the agent profile; tools and limits never change."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self.assignment(assignment_id, db)
+            target = "approved" if approve else "rejected"
+            if row["status"] == target:
+                return row
+            if row["status"] != "pending":
+                raise ArogoError(
+                    "assignment_decided", "Assignment already has a different decision.", 409
+                )
+            if approve:
+                skill = self.skill_revision(row["skill_id"], row["revision"], db)
+                if skill["status"] != "approved":
+                    raise ArogoError(
+                        "skill_unapproved", "Approve the skill revision before assigning it.", 409
+                    )
+                config = AgentConfig.model_validate_json(
+                    db.execute(
+                        "SELECT config FROM agents WHERE id=?", (row["agent_id"],)
+                    ).fetchone()["config"]
+                )
+                refs = tuple(s for s in config.skills if split_ref(s)[0] != row["skill_id"])
+                config = AgentConfig.model_validate_json(
+                    config.model_copy(
+                        update={"skills": (*refs, f"{row['skill_id']}@{row['revision']}")}
+                    ).model_dump_json()
+                )
+                db.execute(
+                    "UPDATE agents SET config=? WHERE id=?", (config.model_dump_json(), config.id)
+                )
+            db.execute(
+                """UPDATE skill_assignments SET status=?,
+                   decided_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id=?""",
+                (target, assignment_id),
+            )
+            return self.assignment(assignment_id, db)
+
+    def remove_skill(self, agent_id: str, skill_id: str) -> AgentConfig:
+        """Operator removal only narrows a profile; the stored revision is retained."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT config FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if row is None:
+                raise ArogoError("agent_not_found", "Agent does not exist; check GET /agents.", 404)
+            config = AgentConfig.model_validate_json(row["config"])
+            refs = tuple(s for s in config.skills if split_ref(s)[0] != skill_id)
+            if refs == config.skills:
+                raise ArogoError("skill_not_assigned", "Agent does not have this skill.", 404)
+            config = config.model_copy(update={"skills": refs})
+            db.execute(
+                "UPDATE agents SET config=? WHERE id=?", (config.model_dump_json(), agent_id)
+            )
+            return config
+
+    def upgrade_agent(self, expected: AgentConfig, config: AgentConfig) -> None:
+        """Compare-and-swap for host-defined profile upgrades; never overwrites other edits."""
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE agents SET config=? WHERE id=? AND config=?",
+                (config.model_dump_json(), expected.id, expected.model_dump_json()),
+            ).rowcount
+        if changed != 1:
+            raise ArogoError("profile_changed", "Agent profile changed; upgrade not applied.", 409)

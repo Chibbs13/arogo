@@ -19,7 +19,7 @@ export interface Agent {
 export interface HistoryRow {
   id: number; run_id: string; created_at: string;
   run_status: 'running' | 'succeeded' | 'failed' | 'cancelled';
-  run_error_code: string | null; run_error_message: string | null;
+  run_error_code: string | null; run_error_message: string | null; run_skills: string[];
   payload: {
     role: 'user' | 'assistant' | 'tool'; content: string;
     tool_calls: { id: string; name: string; arguments: Record<string, unknown> }[];
@@ -29,6 +29,17 @@ export interface Proposal {
   id: string; agent_id: string; created_by: string; config: Agent;
   status: 'pending' | 'approved' | 'rejected'; created_at: string; decided_at: string | null;
 }
+export type Decision = 'pending' | 'approved' | 'rejected';
+export interface SkillRevision {
+  skill_id: string; revision: number; digest: string; created_by: string; status: Decision;
+  created_at: string; decided_at: string | null;
+  draft: { id: string; description: string; instructions: string; keywords: string[] };
+}
+export interface SkillAssignment {
+  id: string; agent_id: string; skill_id: string; revision: number; created_by: string;
+  status: Decision; created_at: string; decided_at: string | null;
+}
+export interface SkillCatalog { revisions: SkillRevision[]; assignments: SkillAssignment[] }
 export interface Health {
   live_inference: boolean;
   provider_error: { code: string; message: string } | null;
@@ -41,10 +52,10 @@ export interface SpeechSettings {
 export class ApiError extends Error {
   constructor(public code: string, message: string) { super(message); }
 }
-export async function request<T>(path: string, body?: unknown): Promise<T> {
+export async function request<T>(path: string, body?: unknown, method?: 'DELETE'): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(path, body === undefined ? { cache: 'no-store' } : {
+    response = await fetch(path, method ? { method } : body === undefined ? { cache: 'no-store' } : {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
   } catch {
@@ -69,6 +80,7 @@ export function errorText(error: unknown): string {
     if (error.code === 'tool_arguments') return 'That request could not be completed. Try rephrasing it.';
     if (error.code === 'interrupted') return 'The app restarted before this reply finished. You can send a new message.';
     if (error.code === 'cancelled') return 'This reply was cancelled.';
+    if (error.code === 'skill_unapproved') return 'Approve the skill first, then its assignment.';
   }
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 }

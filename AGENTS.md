@@ -11,16 +11,23 @@ Start with `skills/platform-build/SKILL.md`. Load companion skills only as neede
 - `build-chat-ui`: messaging interface and interaction design.
 - `verify-build`: tests, debugging, review and evidence for completion claims.
 
-Current scope is Phase 3.1: messaging refinements and optional local voice interaction.
-Do not begin Phase 4 without a request. Keep provider logic behind the shared contract;
-deny unknown capabilities and permissions. Never silently select a paid provider.
+Current scope is Phase 4A: persistent, operator-approved runtime skills (complete).
+Do not begin Phase 4B (model choice) or later work without a request. Keep provider
+logic behind the shared contract; deny unknown capabilities and permissions. Never
+silently select a paid provider. Skills are instructions only and never grant tools.
 
-Use `src/arogo`, `tests` and `frontend`. Run `.venv/bin/python -m pytest -q` (Windows:
-`.venv\\Scripts\\python.exe -m pytest -q`) and the configured Ruff checks.
-Document significant decisions in `docs/architecture.md` and actual verification
-in the phase verification documents. In `frontend`, run `npm run check`,
-`npm run build` and `npm test`; browser tests require a built UI and the selected
-Python environment (`AROGO_PYTHON`). The backend owns identities, permissions and
+Use `src/arogo`, `tests` and `frontend`. In this checkout `.venv` is a WSL environment:
+run `.venv/bin/python -m pytest -q` from WSL. The native Windows environment is
+`.local\windows-check\Scripts\python.exe` (run `-m pytest -q`, `-m ruff check .` and
+`-m ruff format --check .`). Document significant decisions in `docs/architecture.md`
+and actual verification in the phase verification documents. In `frontend`, run
+`npm run check`, `npm run build` and `npm test`; browser tests require a built UI and
+the selected Python environment (`AROGO_PYTHON`). `frontend/node_modules` was installed
+from WSL, so on Windows build with `wsl -e sh -c "cd /mnt/c/Users/Cman6/Arogo/frontend
+&& npm run build"` and run checks/tests with Windows Node directly:
+`& 'C:/Program Files/nodejs/node.exe' node_modules/typescript/bin/tsc --noEmit`,
+`... node_modules/eslint/bin/eslint.js .` and `... node_modules/@playwright/test/cli.js test`
+with `$env:AROGO_PYTHON` set to the absolute native Python path. The backend owns identities, permissions and
 persisted messages. Review staged changes before committing; keep secrets,
 runtime state and personal configuration out of Git. The approved license is
 Apache-2.0. Verify the authenticated personal GitHub destination with the user

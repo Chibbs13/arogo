@@ -43,7 +43,37 @@ class BrowserProvider(DeterministicProvider):
             )
         last = request.messages[-1]
         calls = ()
-        if last.role == "tool":
+        result = json.loads(last.content) if last.role == "tool" else {}
+        if "assignment_id" in result:
+            text = "The proof skill and its assignment are waiting for your approval."
+        elif "revision" in result:
+            calls = (
+                ToolCall(
+                    id=str(uuid4()),
+                    name="propose_skill_assignment",
+                    arguments={"agent_id": "euclid", "skill_id": "proof-steps", "revision": 1},
+                ),
+            )
+            text = ""
+        elif request.instructions.startswith("Arogo\n") and "skill" in last.content.lower():
+            calls = (
+                ToolCall(
+                    id=str(uuid4()),
+                    name="propose_skill",
+                    arguments={
+                        "id": "proof-steps",
+                        "description": "Explain proofs as numbered, justified steps.",
+                        "instructions": "Number every proof step and justify each one.",
+                        "keywords": ["proof", "prove"],
+                    },
+                ),
+            )
+            text = ""
+        elif request.instructions.startswith("Euclid\n") and "Number every proof step" in (
+            request.instructions
+        ):
+            text = "Step 1. State the claim. Step 2. Justify it."
+        elif last.role == "tool":
             profile = json.loads(last.content)["config"]
             text = f"{profile['name']} is ready for your review. Add the agent when it looks right."
         elif request.instructions.startswith("Arogo\n") and "create" in last.content.lower():

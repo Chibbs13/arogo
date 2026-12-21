@@ -13,7 +13,15 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .architect import Approval, Architect, master_config, public_proposal
+from .architect import (
+    LEGACY_MASTER_TOOLS,
+    Approval,
+    Architect,
+    SkillApproval,
+    master_config,
+    public_proposal,
+    public_skill,
+)
 from .engine import Engine
 from .errors import ArogoError
 from .instance import single_instance
@@ -103,6 +111,20 @@ def create_app(
                     raise ArogoError(
                         "master_model_mismatch",
                         "Model differs from the persistent master; use its original model.",
+                    )
+                if (
+                    saved.allowed_tools == LEGACY_MASTER_TOOLS
+                    and configured_master.allowed_tools != LEGACY_MASTER_TOOLS
+                ):
+                    # One-time host upgrade: add propose-only skill tools and their guidance.
+                    store.upgrade_agent(
+                        saved,
+                        saved.model_copy(
+                            update={
+                                "allowed_tools": configured_master.allowed_tools,
+                                "instructions": configured_master.instructions,
+                            }
+                        ),
                     )
             app.state.engine = engine
             app.state.architect = architect
@@ -247,6 +269,29 @@ def create_app(
     @app.post("/agent-proposals/{proposal_id}/decision")
     async def decide(proposal_id: str, approval: Approval, request: Request):
         return request.app.state.architect.decide(proposal_id, approval.approve)
+
+    @app.get("/skills")
+    async def skill_catalog(request: Request):
+        store = request.app.state.engine.store
+        return {
+            "revisions": [public_skill(row) for row in store.skill_revisions()],
+            "assignments": store.assignments(),
+        }
+
+    @app.post("/skills/{skill_id}/revisions/{revision}/decision")
+    async def decide_skill(skill_id: str, revision: int, approval: SkillApproval, request: Request):
+        store = request.app.state.engine.store
+        return public_skill(
+            store.decide_skill(skill_id, revision, approval.approve, approval.digest)
+        )
+
+    @app.post("/skill-assignments/{assignment_id}/decision")
+    async def decide_assignment(assignment_id: str, approval: Approval, request: Request):
+        return request.app.state.engine.store.decide_assignment(assignment_id, approval.approve)
+
+    @app.delete("/agents/{agent_id}/skills/{skill_id}", response_model=AgentConfig)
+    async def remove_skill(agent_id: str, skill_id: str, request: Request):
+        return request.app.state.engine.store.remove_skill(agent_id, skill_id)
 
     site = ui_path or Path(__file__).parent / "web"
     if (site / "index.html").is_file():

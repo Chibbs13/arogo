@@ -166,7 +166,8 @@ Invoke-RestMethod http://127.0.0.1:8000/agents/pip/messages -Method Post `
 `src/arogo/demo.json` seeds **Pip**, an original paper-lantern keeper character.
 The database stores its validated configuration and persistent identity. Existing
 configuration is preserved on restart; editing the seed does not overwrite it.
-There is no profile editing API. Arogo creates new identities through proposals;
+There is no general profile editing API; approved skill assignments and operator
+skill removal change only an agent's `skills`. Arogo creates new identities through proposals;
 a trusted Python caller can also seed an `AgentConfig`. Every identity uses the
 same `Engine`. Existing master model preferences are preserved; changing the
 environment to a different model fails visibly rather than rewriting the profile.
@@ -226,8 +227,35 @@ tools and host-approved runtime skills. Specialists can receive only host-grante
 read tools, never the master's management tools. Unknown capabilities, excessive
 limits, unavailable models/skills and paid spending are rejected. The six project
 development skills are **not** runtime agent skills. A trusted embedding application
-can supply approved `Skill` entries through `create_app(skills=...)`; only assigned
-instructions enter an agent's context. No skill sourcing or generation is implemented.
+can supply approved `Skill` entries through `create_app(skills=...)`; those assigned
+by bare ID load on every request, as before.
+
+## Runtime skills
+
+Arogo can propose a stored skill (`propose_skill`: id, description, instructions and
+up to 16 lowercase keywords) and propose assigning a revision to an existing specialist
+(`propose_skill_assignment`). Both are pending until the operator decides:
+
+```powershell
+$skills = Invoke-RestMethod "$base/skills"   # revisions and assignments
+$r = $skills.revisions[0]                     # review draft.instructions first
+$body = @{approve=$true; digest=$r.digest} | ConvertTo-Json
+Invoke-RestMethod "$base/skills/$($r.skill_id)/revisions/$($r.revision)/decision" -Method Post `
+  -ContentType application/json -Body $body
+$a = $skills.assignments[0]
+Invoke-RestMethod "$base/skill-assignments/$($a.id)/decision" -Method Post `
+  -ContentType application/json -Body '{"approve":true}'
+Invoke-RestMethod "$base/agents/euclid/skills/proof-steps" -Method Delete   # remove
+```
+
+The interface shows the same cards in Arogo's conversation and lists skills, with
+Remove, under About. A skill decision must name the digest of the reviewed content.
+Revisions are immutable and retained; changed content becomes a new revision, and an
+approved assignment pins `skill@revision` in the agent profile. Assigning a newer
+revision replaces the pin. A pinned skill enters the model context only for a message
+containing `#skill-id` or one of its keywords as whole words; replies show which skill
+was used. Skills never change tools, limits or permissions, and Arogo cannot assign
+skills to itself.
 
 Each agent has one conversation. History is paginated with `after_id` and `limit`
 (maximum 200); `latest=true` reads the newest page and `before_id` reads earlier
@@ -289,7 +317,11 @@ AROGO_PYTHON="$(pwd)/../.venv/bin/python" npm test
 ```
 
 For PowerShell, set `$env:AROGO_PYTHON` to the **absolute** native Python/venv
-executable and run `npm test`. Windows tests use installed Microsoft Edge;
+executable and run `npm test`. If `node_modules` was installed from WSL (as in the
+maintainer checkout), npm's Windows shims and the Linux bundler binding are missing:
+build from WSL and run `& 'C:/Program Files/nodejs/node.exe' node_modules/@playwright/test/cli.js test`
+(and `node_modules/typescript/bin/tsc --noEmit`, `node_modules/eslint/bin/eslint.js .`)
+directly. Windows tests use installed Microsoft Edge;
 Linux tests use Playwright Chromium. All routine browser tests use a deterministic
 provider behind the real API, engine and SQLite, with isolated temporary state.
 Browser tests start and stop their own backend. Build the UI before testing and
@@ -322,7 +354,8 @@ Character ownership and the stable appearance recipe are documented in
 
 Read [AGENTS.md](AGENTS.md) and the relevant project skills under `skills/` before
 changing behavior. Keep changes small, test observable behavior, and document
-significant decisions. Phase 4 has not started.
+significant decisions. Phase 4A (persistent runtime skills) is implemented; model
+choice and later Phase 4 work have not started.
 
 Licensed under [Apache-2.0](LICENSE). Arogo is independent of Axiom and has no Axiom
 dependency. Dr. Eggbot's conversational agent creation and selected Pstack engineering
