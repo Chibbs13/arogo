@@ -10,7 +10,7 @@ import { root, startServer } from './server';
 const output = path.join(root, '.local/workspaces/live');
 type Run = { status: string; evidence: { verification: { passed: boolean; current: boolean; command: string | null } | null; files?: { path: string }[] };
   provider_calls: { input_tokens: number; output_tokens: number; cost_usd: number }[];
-  tool_receipts: { tool: string; call_id: string; status: string; arguments: string | null; dispatched_at: string | null; finished_at: string | null }[] };
+  tool_receipts: { tool: string; call_id: string; status: string; arguments: string | null; result?: string | null; dispatched_at: string | null; finished_at: string | null }[] };
 
 async function expand(page: Page, summary: string) {
   const section = page.locator('details', { has: page.locator(':scope > summary', { hasText: summary }) }).first();
@@ -96,6 +96,8 @@ test('a live engineering agent builds, tests, previews and resumes work in a per
     await page.getByLabel('Tool calls per reply').fill('24');
     await page.getByLabel('Model steps per reply').fill('24');
     await page.getByLabel('Time limit per reply (seconds)').fill('1200');
+    // qwen3 reasons at length before answering; 8,192 output tokens per call can run out.
+    await page.getByLabel('Output tokens per model call').fill('16384');
     const verification = page.locator('fieldset', { hasText: 'Verification' });
     await verification.getByLabel('Workspace').selectOption('proj');
     await verification.getByLabel('Command').fill('python3 -m pytest -q');
@@ -188,6 +190,13 @@ test('a live engineering agent builds, tests, previews and resumes work in a per
       restart: true, new_conversation: true, isolation_verified_at_startup: true });
   } catch (error) {
     Object.assign(report, { result: 'FAIL', timings_seconds: timings, error: String(error).slice(0, 2000) });
+    // Keep the failing run's measured calls and receipts: the disposable database is removed.
+    const id = /"run_id":"([0-9a-f-]+)"/.exec(String(error))?.[1];
+    if (id) {
+      const failed = await run(page.request, server.url, id).catch(() => null);
+      const agents = await (await page.request.get(`${server.url}/agents`)).json().catch(() => null) as unknown;
+      Object.assign(report, { failed_run: failed && { ...failed, tool_receipts: failed.tool_receipts.map(r => ({ ...r, result: r.result?.slice(0, 400) })) }, agents });
+    }
     throw error;
   } finally {
     await writeFile(path.join(output, 'live-result.json'), JSON.stringify(report, null, 2)).catch(() => undefined);

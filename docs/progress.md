@@ -45,16 +45,21 @@ workspace panel with live run progress (commits through `ee868ac`). Native suite
 Baseline benchmark on `main` (x3, `qwen3:4b`): 34/42, 1,204 s, 308k/139k tokens, $0
 (`.local/benchmark/workspace-baseline-x3.json`).
 
+Verification so far: [workspaces-verification.md](workspaces-verification.md).
+Benchmark 30/42 on the branch against 34/42 on `main`. Live acceptance: steps 1–8 passed
+once; no attempt passed end to end.
+
+## Blocker (operator decision)
+
+The conservative input estimate (3.8× measured in the live run) cuts the per-call
+output allowance to the model window minus the estimate, so `qwen3:4b` runs that
+write files stop with `output_limit`. Token calibration is frozen.
+
 ## Exact next actions, in order
 
-1. Finish the branch benchmark (`.local/benchmark/workspace-branch-x3.json`) and
-   compare it with the baseline.
-2. Run the live acceptance: `frontend/tests/workspace.live.spec.ts` with
-   `AROGO_LIVE_MODEL=qwen3:4b` and the live Playwright config; record the result in
-   `docs/workspaces-verification.md`.
-3. WSL suite, then a focused PR; merge on operator approval.
-4. Token overestimate (unchanged from before): test whether Ollama reports an exact
-   prompt token count. No new calibration machinery.
+1. Operator decision on the token estimate (frozen area).
+2. Then rerun `frontend/tests/workspace.live.spec.ts` (`AROGO_LIVE_MODEL=qwen3:4b`,
+   live config) to a full pass, update the verification record, and merge on approval.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
