@@ -30,7 +30,14 @@ Open:
 - Push `phase5a`, confirm CI, merge (approved by the operator on green CI).
 - WSL Chromium needs `libnspr4` (system package) before WSL browser tests can run.
 
-## Next milestone: capability benchmark with repeated runs
+## Current milestone: capability benchmark (branch `benchmark`)
 
-Moved ahead of compaction and limits: without pass rates over repeated runs, no
-later change can be shown to help. Single-run results above vary by task.
+Approved ahead of compaction and limits. `--repeat` aggregates pass rates, tokens,
+time, tool calls and failure categories. Baseline on the merged architecture with
+`qwen3:4b`: **89/109 task attempts (81.7%)**; see [benchmark.md](benchmark.md).
+At temperature 0, repeats in one session are not independent; compare changes back
+to back in one session. Only one model size is installed (operator decision).
+
+The real application database was backed up (`.local/benchmark/backup/`, verified
+identical and trial-migrated) and then migrated 7 → 9 by a normal launch; all
+pre-existing rows are preserved.

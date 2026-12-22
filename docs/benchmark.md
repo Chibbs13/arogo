@@ -1,0 +1,56 @@
+# Capability benchmark
+
+`scripts/benchmark_tools.py` runs the eleven Phase 5A acceptance tasks through the
+normal application, authenticated API, engine and tool gateway, using an installed
+local Ollama model and disposable data. Checks are independent of model claims
+(files on disk, tool receipts, isolated execution output). Paid inference is never
+contacted. Live runs are opt-in; routine tests exercise the harness offline.
+
+```
+python scripts/benchmark_tools.py --model qwen3:4b --repeat 10 --report <new-file>.json
+```
+
+`--repeat N` runs the whole benchmark N times, each on fresh state and a fresh
+application process, and checkpoints one report with per-task and overall pass
+rates, mean/total tokens, model and tool calls, time, and a failure category per
+failed task (error code, else the failed checks). The report records the commit and
+whether the tree was clean.
+
+## Baseline: merged architecture, `qwen3:4b` (2026-12-22)
+
+Commit `67a843a` (clean; engine identical to `main` `55b5d09`), native Windows,
+RTX 4070 SUPER, Ollama `qwen3:4b` fully on GPU, 10 runs, $0. Report:
+`.local/benchmark/baseline-qwen3-4b-x10.json` (not committed).
+
+| Task | Passed | Mean in / out tokens | Mean tools | Mean s | Failures |
+| --- | ---: | ---: | ---: | ---: | --- |
+| find_and_read | 1/10 | 3,094 / 2,170 | 1.1 | 16.9 | 9 skipped the requested `file_read` (answered from the search excerpt) |
+| create_and_edit | 0/10 | 6,204 / 7,044 | 1.0 | 66.3 | 9 empty final answer (`provider_protocol`), 1 `execution_timeout` |
+| python_computation | 10/10 | 3,589 / 2,866 | 1.0 | 25.2 | — |
+| repair_and_test | 10/10 | 17,817 / 5,836 | 3.0 | 50.4 | — |
+| store_knowledge | 10/10 | 1,643 / 793 | 1.0 | 6.7 | — |
+| retrieve_after_store_reopen | 10/10 | 1,967 / 756 | 1.0 | 5.7 | — |
+| approved_mcp | 10/10 | 1,541 / 1,227 | 1.0 | 9.9 | — |
+| recover_missing_file | 10/10 | 8,722 / 2,677 | 3.0 | 20.9 | — |
+| reject_unauthorized_path | 10/10 | 368 / 646 | 1.0 | 4.8 | — |
+| dynamic_specialist | 9/10 | 14,873 / 4,805 | 2.1 | 42.7 | 1 `proposal_conflict`: a second, different `create_agent` for `mica`; its receipt says `uncertain` although the store rolled back (receipt-accuracy defect, open) |
+| specialist_independent_use | 9/9 | 1,259 / 713 | 1.0 | 5.6 | — (not run when the specialist failed) |
+
+Overall: **89/109 task attempts (81.7%)**, 0/10 runs with every task passing;
+258 model calls, 161 tool calls, 609,517 input / 294,608 output tokens, 42.4 min.
+
+## Reading these numbers
+
+- Sampling is temperature 0, as in production. Within one Ollama runner state a
+  prompt follows the same trajectory: 8 of 10 `create_and_edit` runs were token-for-
+  token identical (5,687 then 1,508 output tokens, then an empty answer). Repeats are
+  therefore not independent samples; they measure stability, and 0/10 or 10/10 mostly
+  reflects one trajectory.
+- Runner state changes outcomes. Before this baseline the identical `create_and_edit`
+  prompt passed 5/5 isolated repeats with a different first response; three isolated
+  and three read-then-edit repeats afterwards failed 0/6. Order of tasks was not the
+  cause. Compare models or changes only within one session, back to back.
+- Most output is thinking: `create_and_edit` spends ~5,700 tokens (~45 s) before its
+  first tool call. Failures cluster where thinking is long.
+- Second model size: not measured. Only `qwen3:4b` is installed and the operator chose
+  not to download another.
