@@ -126,6 +126,7 @@ def test_no_change_means_no_verification(engine, store):
         "changed_files": False,
         "executed_after_change": False,
         "verification": None,
+        "files": [],
     }
 
 
@@ -182,6 +183,7 @@ def test_unverified_changes_are_reported_from_receipts(engine, store):
         "changed_files": True,
         "executed_after_change": False,
         "verification": None,
+        "files": [],
     }
     row = store.history("pip")[-1]
     assert row["run_evidence"] == result["run"]["evidence"]
@@ -278,6 +280,7 @@ def test_settings_save_with_verification_before_isolation_is_verified(tmp_path):
 
 def receipt(call_id, effects, data, status="succeeded"):
     return {
+        "tool": "execution_run",
         "call_id": call_id,
         "status": status,
         "effects": effects,
@@ -295,9 +298,26 @@ def test_files_published_by_an_execution_count_as_unchecked_changes():
         "changed_files": True,
         "executed_after_change": False,
         "verification": None,
+        "files": [{"workspace": None, "path": "a.py"}],
     }
     assert evidence([wrote, tested])["executed_after_change"]
     # The operator's own check never invalidates itself, even if it wrote files.
     check = receipt("verify-1", "execute", {"return_code": 0, "changed_files": [{"path": "x"}]})
     found = evidence([wrote, check])
     assert found["verification"]["passed"] and found["verification"]["current"]
+
+
+def test_evidence_lists_each_changed_file_once_with_its_workspace():
+    from arogo.runs import evidence
+
+    created = receipt("c1", "local_write", {"verified": True}) | {
+        "tool": "file_create",
+        "arguments": json.dumps({"workspace": "work", "path": "src/app.js", "content": "x"}),
+    }
+    ran = receipt("c2", "execute", {"return_code": 0, "changed_files": [{"path": "out.txt"}]})
+    ran["arguments"] = json.dumps({"workspace": "work", "program": "make"})
+    edited = created | {"call_id": "c3", "tool": "file_edit"}
+    assert evidence([created, ran, edited])["files"] == [
+        {"workspace": "work", "path": "src/app.js"},
+        {"workspace": "work", "path": "out.txt"},
+    ]
