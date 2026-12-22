@@ -1,67 +1,48 @@
 # Development progress
 
-`main` is `ef1c229` (Phase 4C). Phase 5A is on the pushed branch `phase5a`.
+`main` is `416548e`. Development is **paused at the operator's request** (2026-12-22).
 
 ## Direction (accepted 2026-12-21)
 
 Hybrid architecture: persistent agents and one engine loop, controlled privileged
-host tools, and sandboxed general execution. Order of work:
+host tools, and sandboxed general execution. Billing, model routing and token
+calibration are frozen. Paid inference stays at $0. Merges and major architectural
+changes need operator approval. The next product milestone: create a software
+engineering agent, select its model, authorize its workspace, and have it produce a
+working software artifact on its own.
 
-1. Close Phase 5A and merge (operator approval required).
-2. Capability benchmark with repeated-run pass rates as the release gate.
-3. Context compaction instead of the hard `context_limit` stop.
-4. Execution limits that allow real multistep work.
-5. Risk-tiered approvals; grant digests that ignore description prose.
-6. Persistent per-agent sandbox workspace.
-7. Delegation, then scheduling, then skill evolution.
+## Done and merged
 
-Billing, model routing and token calibration are frozen: maintained, not extended.
-Paid inference stays at $0. Major architectural changes and merges need approval.
+- Phase 5A tools and acceptance fixes (`55b5d09`).
+- PR #1 (`3990159`): repeated-run benchmark; context compaction (`long_conversation`
+  0/3 → 3/3); practical default budgets without a master ceiling. Baseline 89/109
+  task attempts; see [benchmark.md](benchmark.md).
+- PR #2 (`416548e`): settings for every agent, master included: instructions, limits
+  and approved skills, beside the existing model, tool and cloud controls. Verified
+  live with `qwen3:4b`.
 
-## Current milestone: close Phase 5A
+## Unmerged: branch `verification` (pushed, no PR)
 
-Done: no-effect edit conflicts, CRLF edits and malformed arguments return to the
-model; redundant `file_verify` removed (operator decision). Every acceptance task
-has passed live with local `qwen3:4b`; single full runs score 9–10/11 because of
-model variance (see `phase5a-verification.md`, Phase 5A.4 follow-up).
+Completion evidence from receipts beside every answer, and an optional operator-set
+verification command per agent that the engine runs after file changes (details in
+[architecture.md](architecture.md)). Backend 422 native / 423 WSL, browser 29/29;
+live `verified_repair` 3/3. A full three-run benchmark on it was stopped by the host
+for low memory before any run completed.
 
-Open:
+## Exact next actions, in order
 
-- Push `phase5a`, confirm CI, merge (approved by the operator on green CI).
-- WSL Chromium needs `libnspr4` (system package) before WSL browser tests can run.
+1. With enough free memory (close other GPU and memory-heavy apps), on branch
+   `verification`: `python scripts/benchmark_tools.py --model qwen3:4b --repeat 3
+   --report .local/benchmark/verification-full-x3.json` (native Python, with
+   `PYTHONPATH=scripts`). Record results in `benchmark.md`.
+2. Open the `verification` PR with that evidence; merge only on operator approval.
+3. Token overestimate (measured 3.5–5.9 bytes per token, estimate assumes 1 plus
+   1,024 + 128 per message): test whether the installed Ollama can report an exact
+   prompt token count before a request. Keep the 1-token-per-byte bound unless an
+   exact count replaces it; no new calibration machinery.
+4. Then the software-engineering agent milestone.
 
-## Agent settings (branch `settings`, PR pending)
-
-Every agent's About panel, master included, now edits purpose, personality,
-instructions and run limits, and adds approved skills, alongside the existing model,
-tool and cloud controls. Live check (`frontend/tests/settings.live.spec.ts`, real
-`qwen3:4b`, disposable data, $0): master and a newly created specialist edited in the
-UI; the next reply used the new instructions, limits and model.
-
-Next: reject unverified completion claims with execution evidence, then a narrow
-correction of the Ollama token overestimate.
-
-## Merged in PR #1 (`3990159`)
-
-- Context compaction: full histories leave out their oldest runs instead of failing.
-  `long_conversation` 0/3 → 3/3.
-- Execution budgets: defaults 20 steps / 20 tool calls / 600 s; no master ceiling.
-  Not the failing constraint on the benchmark (`multi_file_repair` 0/3 before and
-  after: the model claimed tests passed without running them).
-- Stored agents, including the real master, keep their old limits until the operator
-  changes them; settings in the UI are the next item.
-
-Next: agent settings in the frontend (model, instructions, tools, skills, limits)
-for every agent including the master, reusing existing APIs.
-
-## Capability benchmark (branch `benchmark`, included in `compaction`)
-
-Approved ahead of compaction and limits. `--repeat` aggregates pass rates, tokens,
-time, tool calls and failure categories. Baseline on the merged architecture with
-`qwen3:4b`: **89/109 task attempts (81.7%)**; see [benchmark.md](benchmark.md).
-At temperature 0, repeats in one session are not independent; compare changes back
-to back in one session. Only one model size is installed (operator decision).
-
-The real application database was backed up (`.local/benchmark/backup/`, verified
-identical and trial-migrated) and then migrated 7 → 9 by a normal launch; all
-pre-existing rows are preserved.
+Environment notes: the normal app on port 8000 is not running; start it with
+`scripts\start-windows.cmd`. Ollama keeps running, with no model loaded. The real
+database is at schema 9; its pre-migration backup is in `.local/benchmark/backup/`.
+WSL Chromium needs `libnspr4` before WSL browser tests can run.
