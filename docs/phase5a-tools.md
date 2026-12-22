@@ -29,7 +29,7 @@ currently unavailable.
 
 | Tools | Authority and bounds |
 | --- | --- |
-| `file_list`, `file_search`, `file_read`, `file_verify` | Approved directory only. Literal searches, bounded scans and character pagination. Full UTF-8 files up to 256 KiB; excerpts up to 16,384 characters. |
+| `file_list`, `file_search`, `file_read` | Approved directory only. Literal searches, bounded scans and character pagination. Full UTF-8 files up to 256 KiB; excerpts up to 16,384 characters. |
 | `file_create`, `file_edit` | Separate writable directory approval. Create refuses overwrite. Edits require an exact single text match and the returned SHA-256. Atomic per-file publication and read-back verification. |
 | `memory_put`, `memory_get`, `memory_search` | Own-agent SQLite knowledge, FTS5 literal word search, source and host-recorded run ID. Revision checks prevent accidental overwrites. Sources are agent-supplied provenance, not independently verified claims. |
 | `execution_run`, `execution_status`, `execution_output` | Verified kernel isolation only. Python and terminal share one backend. Status/output are private to the initiating agent; the authenticated operator can inspect or stop runs. |

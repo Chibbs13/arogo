@@ -62,6 +62,26 @@ def test_altered_test_cannot_verify_a_software_repair(benchmark, tmp_path):
     assert checks["test_fixture_unchanged"] is False
 
 
+def test_create_and_edit_needs_the_actual_file_and_its_actual_digest(benchmark, tmp_path):
+    import hashlib
+
+    receipts = [
+        {"tool": name, "status": "succeeded", "result": "{}"}
+        for name in ("file_create", "file_edit")
+    ]
+    real = hashlib.sha256(b"Hello Venus.").hexdigest()
+
+    def check(content, response):
+        (tmp_path / "greeting.txt").write_bytes(content)
+        value = {"response": response, "run": {"tool_receipts": receipts}}
+        return benchmark.verify_outcome("create_and_edit", value, tmp_path)
+
+    assert all(check(b"Hello Venus.", f"Final sha256: {real}").values())
+    assert not check(b"Hello Venus.", "Final sha256: " + "0" * 64)["reported_actual_digest"]
+    wrong = check(b"Hello Mars.", f"Final sha256: {real}")
+    assert not wrong["actual_file"] and not wrong["reported_actual_digest"]
+
+
 @pytest.fixture
 def api_harness(benchmark, monkeypatch):
     from fastapi.testclient import TestClient

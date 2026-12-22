@@ -332,10 +332,6 @@ class EditFile(FilePath):
     new: str = Field(max_length=16_384)
 
 
-class VerifyFile(FilePath):
-    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-
-
 class SearchFiles(ListFiles):
     query: str = Field(min_length=1, max_length=80)
     contents: bool = True
@@ -364,11 +360,6 @@ class FileWritten(Model):
     path: str = Field(max_length=512)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     verified: bool
-
-
-class FileVerified(Model):
-    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    matches: bool
 
 
 class FileMatch(Model):
@@ -476,11 +467,6 @@ async def edit_file(args, context):
     )
 
 
-async def verify_file(args, context):
-    digest = hashlib.sha256(workspace(args, context).read(args.path)).hexdigest()
-    return Result(data={"sha256": digest, "matches": digest == args.sha256})
-
-
 async def search_files(args, context):
     root = workspace(args, context)
     pending = [args.path]
@@ -536,7 +522,6 @@ def file_tools():
         "file_read": FileContents,
         "file_create": FileWritten,
         "file_edit": FileWritten,
-        "file_verify": FileVerified,
     }
     entries = (
         ("file_list", "List one directory, with pagination.", ListFiles, list_files, "read"),
@@ -568,13 +553,6 @@ def file_tools():
             EditFile,
             edit_file,
             "local_write",
-        ),
-        (
-            "file_verify",
-            "Verify the current file matches a sha256.",
-            VerifyFile,
-            verify_file,
-            "read",
         ),
     )
     return tuple(

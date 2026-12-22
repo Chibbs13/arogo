@@ -61,7 +61,7 @@ def invoke(engine, name, arguments, agent_id="pip", snapshot=None):
 
 def test_create_read_edit_verify_and_conflict_detection(engine, workspace):
     directory, resource = workspace
-    for name in ("file_create", "file_read", "file_edit", "file_verify"):
+    for name in ("file_create", "file_read", "file_edit"):
         grant(engine, name, resource)
     created, run = invoke(
         engine,
@@ -82,16 +82,9 @@ def test_create_read_edit_verify_and_conflict_detection(engine, workspace):
             "new": "four",
         },
     )
-    assert edited["verified"]
-    verified, _ = invoke(
-        engine,
-        "file_verify",
-        {"workspace": "work", "path": "lesson.txt", "sha256": edited["sha256"]},
-    )
-    assert (
-        verified["matches"]
-        and directory.joinpath("lesson.txt").read_text() == "Two plus two equals four."
-    )
+    final = directory.joinpath("lesson.txt").read_bytes()
+    assert edited["verified"] and final == b"Two plus two equals four."
+    assert edited["sha256"] == hashlib.sha256(final).hexdigest()
     with pytest.raises(ArogoError, match="changed"):
         invoke(
             engine,

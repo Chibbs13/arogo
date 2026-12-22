@@ -82,14 +82,11 @@ def verify_outcome(label, outcome, directory):
     if label == "create_and_edit":
         path = directory / "greeting.txt"
         content = path.read_bytes() if path.exists() else b""
+        # file_create/file_edit re-read their own writes; the harness checks the disk itself.
         return {
-            "required_tools": used(outcome, "file_create", "file_edit", "file_verify"),
+            "required_tools": used(outcome, "file_create", "file_edit"),
             "actual_file": content == b"Hello Venus.",
-            "actual_digest_verified": any(
-                data.get("matches") is True
-                and data.get("sha256") == hashlib.sha256(content).hexdigest()
-                for data in tool_results(outcome, "file_verify")
-            ),
+            "reported_actual_digest": hashlib.sha256(content).hexdigest() in outcome["response"],
         }
     executions = successful_executions(outcome)
     if label == "python_computation":
@@ -423,7 +420,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
         ),
         lambda o: verify_outcome("find_and_read", o, directory),
     )
-    await agent("editor", ("file_create", "file_edit", "file_verify"), "create_and_edit")
+    await agent("editor", ("file_create", "file_edit"), "create_and_edit")
     await task(
         "create_and_edit",
         "editor",
@@ -431,8 +428,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
             'In workspace work create greeting.txt containing exactly "Hello Mars." '
             "(including the period). Then use its returned sha256 "
             "to replace Mars with Venus "
-            "using file_edit. Verify the final digest with "
-            "file_verify."
+            "using file_edit. Report the final sha256."
         ),
         lambda o: verify_outcome("create_and_edit", o, directory),
     )
