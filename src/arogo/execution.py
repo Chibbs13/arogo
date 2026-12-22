@@ -403,21 +403,28 @@ class ExecutionBackend:
             if originals.get(path) == digest:
                 continue
             names = PurePosixPath(path).parts
-            for depth in range(1, len(names)):
-                folder = "/".join(names[:depth])
+            if len(names) > 1:
+                folder = "/".join(names[:-1])
                 try:
-                    root.entries(folder)
-                    continue  # An existing folder.
-                except Exception:  # noqa: BLE001 - classified below; never written through.
-                    pass
-                try:
-                    root.read(folder)
-                except ArogoError as exc:
-                    if exc.code == "file_missing":
-                        break  # Missing: created one checked component at a time.
-                except Exception:  # noqa: BLE001
-                    pass
-                conflict(f"{folder} is not a folder in the workspace.")
+                    # Opens each existing component as a folder without following links
+                    # or listing it; links and other refusals are conflicts.
+                    with root.parent(f"{folder}/probe"):
+                        pass
+                except FileNotFoundError:
+                    pass  # Some folder is missing; it is created one component at a time.
+                except Exception:  # noqa: BLE001 - a link or anything else in the way.
+                    conflict(f"{folder} is not a folder in the workspace.")
+                # A regular file where a folder is needed (Windows can open it as one).
+                for depth in range(1, len(names)):
+                    try:
+                        root.read("/".join(names[:depth]))
+                    except ArogoError as exc:
+                        if exc.code == "file_missing":
+                            break  # Missing from here on.
+                        continue  # Not readable as a file: a folder.
+                    except Exception:  # noqa: BLE001 - a folder (not readable as a file).
+                        continue
+                    conflict(f"{folder} is not a folder in the workspace.")
             try:
                 current = hashlib.sha256(root.read(path)).hexdigest()
             except ArogoError as exc:
@@ -631,7 +638,8 @@ class ExecutionBackend:
                             }
                         )
                     # Synchronous: no cancellation point between the first and last write.
-                    data["changed_files"] = self.publish(root, pending, originals)
+                    published = self.publish(root, pending, originals)
+                    data["changed_files"] = published
                     status = "succeeded"
                     return Result(data=data)
                 except asyncio.CancelledError as exc:

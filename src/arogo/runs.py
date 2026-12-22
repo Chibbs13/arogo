@@ -53,7 +53,11 @@ def evidence(receipts) -> dict:
                 data, code = {}, None
             verification = {
                 "command": arguments.get("program"),
-                "passed": receipt["status"] == "succeeded" and code == 0,
+                # The execution's own outcome too: exit code 0 with nothing trusted or
+                # published (a reported limit) is not a pass.
+                "passed": receipt["status"] == "succeeded"
+                and code == 0
+                and data.get("status") == "succeeded",
                 "current": True,
                 "return_code": code,
                 "output": str(data.get("output", receipt["result"] or ""))[:1_500],

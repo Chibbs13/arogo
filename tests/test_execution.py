@@ -885,3 +885,38 @@ def test_a_result_too_large_for_the_output_limit_publishes_nothing(
     assert data["status"] == "failed" and data["changed_files"] == []
     assert "nothing was published" in data["output"]
     assert not list(directory.iterdir())
+
+
+def test_an_over_long_path_is_reported_never_written(engine, execution, tmp_path, monkeypatch):
+    directory, _, context = staged_context(engine, tmp_path)
+    long = "/".join(["d" * 100] * 5) + "/" + "f" * 100 + ".txt"  # 605 characters.
+    fake_backend(execution, monkeypatch, export({long: encoded("x"), "ok.txt": encoded("y")}))
+    data = run_program(execution, context)
+    assert [f["path"] for f in data["changed_files"]] == ["ok.txt"]
+    assert data["not_published"][0].endswith("protected or ambiguous name; not published")
+    assert sorted(p.name for p in directory.iterdir()) == ["ok.txt"]
+
+
+def test_cancellation_after_publication_is_never_reported_as_no_effect(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    fake_backend(execution, monkeypatch, export({"a.txt": encoded("1")}))
+    import arogo.execution as module
+
+    built = []
+
+    class CancelAfterPublishing(module.Result):
+        def __init__(self, **data):
+            super().__init__(**data)
+            built.append(self)
+            # No output limit in this context, so the first result built is the success
+            # result, after the files were written.
+            if len(built) == 1:
+                raise asyncio.CancelledError
+
+    monkeypatch.setattr(module, "Result", CancelAfterPublishing)
+    with pytest.raises(asyncio.CancelledError) as caught:
+        run_program(execution, context)
+    assert directory.joinpath("a.txt").read_text() == "1"
+    assert not getattr(caught.value, "no_effect", False)

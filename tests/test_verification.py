@@ -302,7 +302,11 @@ def test_files_published_by_an_execution_count_as_unchecked_changes():
     }
     assert evidence([wrote, tested])["executed_after_change"]
     # The operator's own check never invalidates itself, even if it wrote files.
-    check = receipt("verify-1", "execute", {"return_code": 0, "changed_files": [{"path": "x"}]})
+    check = receipt(
+        "verify-1",
+        "execute",
+        {"status": "succeeded", "return_code": 0, "changed_files": [{"path": "x"}]},
+    )
     found = evidence([wrote, check])
     assert found["verification"]["passed"] and found["verification"]["current"]
 
@@ -321,3 +325,14 @@ def test_evidence_lists_each_changed_file_once_with_its_workspace():
         {"workspace": "work", "path": "src/app.js"},
         {"workspace": "work", "path": "out.txt"},
     ]
+
+
+def test_a_check_that_published_nothing_is_not_a_pass_even_with_exit_code_zero():
+    from arogo.runs import evidence
+
+    refused = receipt(
+        "verify-1",
+        "execute",
+        {"status": "failed", "return_code": 0, "output": "nothing was published"},
+    )
+    assert evidence([refused])["verification"]["passed"] is False
