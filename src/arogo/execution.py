@@ -391,40 +391,28 @@ class ExecutionBackend:
 
     @staticmethod
     def plan(root, changes, originals):
-        """Every conflict is found before the first write: a file changed during the run,
-        names that are one file on Windows, or a file or link where a folder is needed."""
+        """Conflicts found before the first write: a file changed during the run, names
+        that are one file on Windows, or a staged file where a folder is needed. A link or
+        special file in the way, or one created during the run, can still stop the writes
+        partway; the receipt is then uncertain and nothing is replayed."""
 
         def conflict(message):
             reject("file_conflict", message + " Nothing was published.")
 
+        staged = {name.casefold() for name in originals}
         pending = {}
         for path, data in changes.items():
             digest = hashlib.sha256(data).hexdigest()
             if originals.get(path) == digest:
                 continue
+            # A file staged before the run where a folder is needed. Staging read every
+            # regular file the workspace listed (or refused the run), so this is complete
+            # for the workspace as it was; anything else in the way fails the write itself.
             names = PurePosixPath(path).parts
-            if len(names) > 1:
-                folder = "/".join(names[:-1])
-                try:
-                    # Opens each existing component as a folder without following links
-                    # or listing it; links and other refusals are conflicts.
-                    with root.parent(f"{folder}/probe"):
-                        pass
-                except FileNotFoundError:
-                    pass  # Some folder is missing; it is created one component at a time.
-                except Exception:  # noqa: BLE001 - a link or anything else in the way.
-                    conflict(f"{folder} is not a folder in the workspace.")
-                # A regular file where a folder is needed (Windows can open it as one).
-                for depth in range(1, len(names)):
-                    try:
-                        root.read("/".join(names[:depth]))
-                    except ArogoError as exc:
-                        if exc.code == "file_missing":
-                            break  # Missing from here on.
-                        continue  # Not readable as a file: a folder.
-                    except Exception:  # noqa: BLE001 - a folder (not readable as a file).
-                        continue
-                    conflict(f"{folder} is not a folder in the workspace.")
+            for depth in range(1, len(names)):
+                folder = "/".join(names[:depth])
+                if folder.casefold() in staged:
+                    conflict(f"{folder} is a file, not a folder, in the workspace.")
             try:
                 current = hashlib.sha256(root.read(path)).hexdigest()
             except ArogoError as exc:
@@ -598,10 +586,13 @@ class ExecutionBackend:
                         )
                     context.check()
                     skipped = held + [item[:200] for item in record["skipped"]]
-                    if context.call_id.startswith(VERIFY):
+                    check = context.call_id.startswith(VERIFY)
+                    if check:
                         # The operator's check is evidence, not work: it never writes.
-                        skipped = [f"{p[:150]}: written by the verification check" for p in changes]
-                        skipped += held
+                        written = len(changes) + len(held)
+                        skipped = [f"{written} files written by the check; not published"] * (
+                            written > 0
+                        )
                         changes = {}
                     pending = self.plan(root, changes, originals)
                     data = {
@@ -617,7 +608,8 @@ class ExecutionBackend:
                     }
                     limit = context.output_limit
                     if (
-                        limit is not None
+                        not check
+                        and limit is not None
                         and len(Result(data=data).model_dump_json().encode()) > limit
                     ):
                         # Decided before writing: the gateway would reject this result after

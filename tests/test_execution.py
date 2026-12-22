@@ -837,7 +837,7 @@ def test_the_operators_verification_check_never_publishes(engine, execution, tmp
     fake_backend(execution, monkeypatch, export({"report.xml": encoded("<testsuite/>")}))
     data = run_program(execution, check)
     assert data["status"] == "succeeded" and data["changed_files"] == []
-    assert data["not_published"] == ["report.xml: written by the verification check"]
+    assert data["not_published"] == ["1 files written by the check; not published"]
     assert not list(directory.iterdir())
 
 
@@ -920,3 +920,39 @@ def test_cancellation_after_publication_is_never_reported_as_no_effect(
         run_program(execution, context)
     assert directory.joinpath("a.txt").read_text() == "1"
     assert not getattr(caught.value, "no_effect", False)
+
+
+def test_a_maximum_length_path_in_a_new_folder_is_published(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    path = ("d" * 100 + "/") * 5 + "x" * 5 + "/y"  # 512 characters, the policy limit.
+    assert len(path) == 512
+    fake_backend(execution, monkeypatch, export({path: encoded("1")}))
+    try:
+        data = run_program(execution, context)
+    except OSError:  # Some hosts cannot hold a path this long under the test directory.
+        pytest.skip("Host path length limit")
+    assert [f["path"] for f in data["changed_files"]] == [path]
+
+
+def test_a_passing_check_with_many_written_files_stays_a_pass(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip",
+        context.run_id,
+        "verify-1",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=1_000,
+    )
+    files = {f".coverage-cache/part{i:02}.json": encoded("{}") for i in range(60)}
+    fake_backend(execution, monkeypatch, export(files, output="3 passed\n" * 100))
+    data = run_program(execution, check)
+    # Nothing is published by a check, so no publication limit applies; it stays a pass.
+    assert data["status"] == "succeeded" and data["return_code"] == 0
+    assert data["not_published"] == ["60 files written by the check; not published"]
+    assert not list(directory.iterdir())
