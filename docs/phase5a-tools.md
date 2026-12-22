@@ -53,8 +53,9 @@ Knowledge entries are limited to 16,384 characters and searches return small pag
 
 ## Secure execution
 
-Execution is unavailable until **Verify secure execution** succeeds in the current
-application session. Linux/WSL requires an already installed recent `bubblewrap`,
+The application verifies isolation automatically at every start, in the background.
+Execution is unavailable while that check runs and whenever it fails; after fixing
+the environment, **Recheck secure execution** retries it. Linux/WSL requires an already installed recent `bubblewrap`,
 a working systemd user manager, unprivileged user namespaces and cgroup v2 CPU,
 memory and process controllers. The probe checks the actual limits before enabling
 tools. The application never installs this infrastructure itself.

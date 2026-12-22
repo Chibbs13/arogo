@@ -869,3 +869,44 @@ test run). The answer is evidence, not text analysis.
   cloud authorizations bound to them) are unchanged.
 
 Not done: classifying claims in the answer text.
+
+## Permission simplification (operator-approved, 2026-12-22)
+
+Four changes, each behind a regression test that held before and after; no new
+permission abstraction and no second authorization path.
+
+- **Registration is the host grant.** `ToolRegistry.operator_grants` duplicated
+  registration: the application added every registered tool's permission to it, so it
+  never changed a decision. It is removed. `tests/test_permissions.py` records the
+  gateway decision for every tool in the assembled application (unlisted, listed
+  without grant, stale grant, exact grant, unverified isolation) and passed unchanged
+  across the removal. Withdrawing a tool from the host still denies it at run time and
+  at approval. Earlier sections that say "operator grants" for schemas now mean
+  `allowed_tools` plus exact `tool_grants` only.
+- **Grants approve authority, not prose.** `Tool.digest()` covers the manifest
+  without `purpose` and `guidance`: schemas, capability, resource binding, effects,
+  idempotency, timeout, output limit, cancellation/recovery and version still count.
+  Rewording a description no longer invalidates grants; any other change does.
+  Receipts record this digest. At startup, a stored grant whose digest is the old full
+  manifest digest of the tool registered now is rewritten to the new digest: it was
+  approved for exactly that definition. Every other digest stays stale (fail closed),
+  including pending proposals made before the change, which need a fresh request.
+  Rewriting a profile changes its digest, so a cloud authorization bound to it needs
+  renewal; spending stays $0.
+- **Isolation verifies itself.** Each start runs the existing probe in a background
+  task. Until it proves isolation, and after any failure, unexpected error or
+  shutdown mid-check, `execution_run` is unavailable and not assignable. The manual
+  endpoint remains for retrying. Routine tests stub the probe at its one seam
+  (`ExecutionBackend.startup_check`), which leaves execution disabled, as before.
+- **Workspace access is granted as one proposal.** The UI lets the operator pick a
+  workspace and any of Read (`file_list`, `file_search`, `file_read`), Write
+  (`file_create`, `file_edit`) and Execute (`execution_run`, `execution_status`,
+  `execution_output`). It sends the existing multi-tool `/tool-proposals` request of
+  individual exact grants, keeping each tool's other current workspace scopes. Levels
+  are presentation only: the backend still sees separate grants, a table shows each
+  level per workspace on the approval card and the agent, and single tools can still
+  be revoked. Write and Execute are disabled for read-only workspaces, Execute while
+  isolation is unverified.
+
+Unchanged and still explicit: agent creation, resource approval (workspaces, HTTPS,
+MCP host trust), every tool grant, spending and cloud context sharing.
