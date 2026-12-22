@@ -825,7 +825,7 @@ gone. Spending stays $0 and is still enforced. Stored agents keep their limits; 
 operator changes them explicitly.
 
 Measured honestly: on the benchmark the old caps were never the failing constraint
-(no `tool_limit` or `step_limit` in 52 baseline-and-after task runs). The new
+(no `tool_limit` or `step_limit` in any of the 204 task attempts recorded so far). The new
 `multi_file_repair` task failed 0/3 before and after: the model fixed both defects but
 claimed the tests passed without running them. The reform matters for real work and
 the next milestone, not for these tasks.

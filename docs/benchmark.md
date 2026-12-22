@@ -47,7 +47,7 @@ context) with a code word in the newest; the agent must answer it. Same session:
 | | long_conversation | Full runs (3×), other tasks |
 | --- | --- | --- |
 | Before | 0/3 (`context_limit`, no model call) | — |
-| After | 3/3, 3,677 input tokens, ~5 s | Unchanged pattern: find/read 0/3, create/edit 0/3 (`output_limit`), 9 others pass; one specialist proposal omitted a tool and was correctly refused |
+| After | 3/3, 3,677 input tokens, ~5 s | 28/35: find/read 0/3, create/edit 0/3 (`output_limit`); seven tasks 3/3 plus long_conversation 3/3; dynamic_specialist 2/3 (a proposal omitted a tool and was correctly refused), so specialist use ran 2/2 |
 
 Tasks without earlier history send identical requests, so compaction cannot affect them.
 
@@ -60,9 +60,12 @@ The harness now uses the limits the master grants (before: 6 steps, 4 tool calls
 | | multi_file_repair | Full runs (3×), other 12 tasks |
 | --- | --- | --- |
 | Before | 0/3: both defects fixed; claimed "All tests passed" without running them | — |
-| After | 0/3, same behaviour | Unchanged: find/read 0/3, create/edit 0/3 (`output_limit`), 10 others 3/3 |
+| After | 0/3, same behaviour | find/read 0/3, create/edit 0/3 (`output_limit`); ten tasks 3/3 |
 
-Full run after: 30/39 task attempts (76.9%; the new task adds three failures).
+Full run after: **30/39** task attempts (76.9%) = ten tasks at 3/3: the nine passing
+before compaction (dynamic_specialist now 3/3) plus long_conversation. The 9 failures
+are find/read, create/edit and the new multi_file_repair, 3 each. Across all 204
+recorded attempts no task stopped at `tool_limit` or `step_limit`.
 
 **Main open capability problem: unverified completion claims.** `qwen3:4b` repeatedly
 reports success for steps it did not perform (tests, reads). The independent checks
