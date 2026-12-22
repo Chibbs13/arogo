@@ -864,6 +864,7 @@ def test_a_file_where_a_published_folder_is_needed_publishes_nothing(
         run_program(execution, context)
     assert caught.value.code == "file_conflict" and caught.value.no_effect
     assert sorted(p.name for p in directory.iterdir()) == ["out"]
+    assert recorded_statuses(engine) == ["failed"]
 
 
 def test_a_result_too_large_for_the_output_limit_publishes_nothing(
@@ -960,7 +961,7 @@ def test_a_passing_check_with_many_written_files_stays_a_pass(
     assert len(Result(data=data).model_dump_json().encode()) <= 1_000
     assert data["output"].startswith("3 passed") and data["next_offset"]
     assert data["status"] == "succeeded" and data["return_code"] == 0
-    assert data["not_published"] == []  # Dropped before any output, to make room.
+    assert data["not_published"] == ["60 files written by the check; not published"]
     assert not list(directory.iterdir())
 
 
@@ -1044,6 +1045,12 @@ def test_a_limit_too_small_for_any_check_result_is_refused_without_effect(
     with pytest.raises(ArogoError) as caught:
         run_program(execution, check)
     assert caught.value.code == "tool_output_limit" and caught.value.no_effect
+    assert recorded_statuses(engine) == ["failed"]  # Never "uncertain": nothing was written.
+
+
+def recorded_statuses(engine):
+    with engine.store.connect() as db:
+        return [row[0] for row in db.execute("SELECT status FROM executions")]
 
 
 @pytest.mark.parametrize(

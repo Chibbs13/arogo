@@ -637,11 +637,17 @@ class ExecutionBackend:
                     if check:
                         # A check publishes nothing: shorten its output to fit the limit the
                         # gateway enforces, rather than failing a passing check.
-                        if oversized():
-                            data["not_published"] = []  # Least useful first.
-                        while oversized() and data["output"]:
-                            data["output"] = data["output"][: len(data["output"]) // 2]
-                            data["next_offset"] = len(data["output"])
+                        note, full = data["not_published"], data["output"]
+
+                        def fit(kept):
+                            data["not_published"], data["output"] = kept, full
+                            while oversized() and data["output"]:
+                                data["output"] = data["output"][: len(data["output"]) // 2]
+                                data["next_offset"] = len(data["output"])
+
+                        fit(note)
+                        if note and full and not data["output"]:
+                            fit([])  # Keep the note unless it would cost all the output.
                         if oversized():
                             # Nothing was published, so refusing has no host effect.
                             reject(
@@ -678,7 +684,8 @@ class ExecutionBackend:
                     raise
                 except BaseException as exc:
                     failure = exc
-                    status = "uncertain"
+                    # A refusal before any write (a conflict, a limit) changed nothing.
+                    status = "failed" if getattr(exc, "no_effect", False) else "uncertain"
                     raise
                 finally:
                     stopped = await asyncio.shield(self.stop_unit(unit))
