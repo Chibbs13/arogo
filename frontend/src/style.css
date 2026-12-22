@@ -88,6 +88,10 @@ h1, h2, h3, p { margin: 0; }
 .capabilities pre, .capability-list pre, .tool-receipts pre { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 240px; overflow: auto; font-size: 11px; }
 .capability-list, .tool-receipts { padding-left: 18px; }
 .capability-list li { margin-bottom: 12px; overflow-wrap: anywhere; }
+.workspace-access { border-collapse: collapse; margin: 8px 0 12px; font-size: 13px; }
+.workspace-access th, .workspace-access td { border: 1px solid var(--line, #d0d0d0); padding: 4px 8px; text-align: left; }
+.access-levels { border: 0; padding: 0; margin: 8px 0; }
+.access-levels label { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; }
 .profile-panel p { white-space: normal; font-size: 13px; line-height: 1.6; margin: 8px 0; }
 .profile-panel dl { margin: 18px 0 0; padding-top: 16px; border-top: 1px solid var(--line); font-size: 12px; }
 .profile-panel dt { color: var(--muted); margin-top: 12px; }

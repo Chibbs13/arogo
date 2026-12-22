@@ -142,3 +142,83 @@ test('Arogo proposes an existing agent grant through the shared engine without a
     await expect(page.getByRole('region', { name: 'Capability proposal: Pip' })).toHaveCount(0);
   } finally { await server.close(); }
 });
+
+test('grant grouped workspace access with read, write and execute kept distinct', async ({ page }) => {
+  const server = await startServer();
+  const base = path.dirname(server.unavailable);
+  await mkdir(path.join(base, 'project')); await mkdir(path.join(base, 'docs'));
+  try {
+    await page.goto(server.url);
+    await page.getByLabel('Operator code').fill(token);
+    await page.getByRole('button', { name: 'Unlock Arogo' }).click();
+    await page.getByRole('button', { name: 'Chat with Pip', exact: true }).click();
+    await page.getByLabel('About Pip', { exact: true }).click();
+    const panel = page.locator('.capabilities');
+    const expand = async (summary: string) => {
+      const section = page.locator('details', { has: page.locator(':scope > summary', { hasText: summary }) }).first();
+      if (await section.getAttribute('open') === null) await section.locator(':scope > summary').click();
+    };
+    await expand('Capabilities and integrations');
+    await expand('Approve a resource');
+    for (const [id, readOnly] of [['project', false], ['docs', true]] as const) {
+      await panel.getByLabel('Resource identifier').fill(id);
+      await panel.getByLabel('Absolute directory').fill(path.join(base, id));
+      await panel.getByLabel('Read only', { exact: true }).setChecked(readOnly);
+      await panel.getByRole('checkbox', { name: 'I approve access to this exact directory and mode.' }).check();
+      await panel.getByRole('button', { name: 'Approve resource', exact: true }).click();
+      await expect(panel.getByRole('status')).toContainText('Resource approved.');
+    }
+    await expand('Grant workspace access');
+    const level = (name: string) => panel.locator('.access-levels').getByRole('checkbox', { name: new RegExp(`^${name}:`) });
+    await panel.getByLabel('Access workspace').selectOption('docs');
+    await expect(level('Read')).toBeEnabled();
+    await expect(level('Write')).toBeDisabled();
+    await expect(level('Execute')).toBeDisabled();
+    await expect(panel.locator('.access-levels')).toContainText('approved for reads only');
+    await panel.getByLabel('Access workspace').selectOption('project');
+    await expect(level('Write')).toBeEnabled();
+    await expect(level('Execute')).toBeDisabled(); // Isolation is not verified in browser tests.
+    await expect(panel.locator('.access-levels')).toContainText('OS isolation');
+    await level('Read').check(); await level('Write').check();
+    await panel.getByLabel('Workspace access justification').fill('Maintain the project source.');
+    await panel.getByRole('button', { name: 'Review workspace access', exact: true }).click();
+    await expect(panel.getByRole('status')).toContainText('Workspace access proposal ready');
+    await page.getByLabel('About Pip', { exact: true }).click();
+    const card = page.getByRole('region', { name: 'Capability proposal: Pip' });
+    const proposed = card.getByRole('table', { name: 'Workspace access after approval' });
+    await expect(proposed.getByRole('row', { name: /project/ })).toHaveText(/projectAllowedAllowedNot allowed/);
+    await card.getByText('Exact configuration and limits', { exact: true }).click();
+    const profile = JSON.parse((await card.locator('.configuration pre').textContent())!);
+    expect(profile.tool_grants.map((g: { tool: string }) => g.tool).sort()).toEqual(['file_create', 'file_edit', 'file_list', 'file_read', 'file_search']);
+    expect(profile.tool_grants.every((g: { resources: object }) => Object.keys(g.resources).join() === 'project')).toBe(true);
+    await card.getByRole('button', { name: 'Approve capabilities', exact: true }).click();
+    await expect(card).toContainText('Capabilities approved');
+
+    // Adding read access to a second workspace keeps the first one's scopes.
+    await page.getByLabel('About Pip', { exact: true }).click();
+    await expand('Capabilities and integrations');
+    await expand('Grant workspace access');
+    await panel.getByLabel('Access workspace').selectOption('docs');
+    await level('Read').check();
+    await panel.getByLabel('Workspace access justification').fill('Read the reference documents.');
+    await panel.getByRole('button', { name: 'Review workspace access', exact: true }).click();
+    await expect(panel.getByRole('status')).toContainText('Workspace access proposal ready');
+    await page.getByLabel('About Pip', { exact: true }).click();
+    const second = page.getByRole('region', { name: 'Capability proposal: Pip' }).filter({ hasText: 'Read the reference documents.' });
+    await expect(second.getByRole('table', { name: 'Workspace access after approval' }).getByRole('row', { name: /project/ })).toHaveText(/projectAllowedAllowedNot allowed/);
+    await second.getByRole('button', { name: 'Approve capabilities', exact: true }).click();
+    await expect(second).toContainText('Capabilities approved');
+    await page.getByLabel('About Pip', { exact: true }).click();
+    await expand('Capabilities and integrations');
+    const access = panel.getByRole('table', { name: 'Workspace access' });
+    await expect(access.getByRole('row', { name: /project/ })).toHaveText(/projectAllowedAllowedNot allowed/);
+    await expect(access.getByRole('row', { name: /docs/ })).toHaveText(/docsAllowedNot allowedNot allowed/);
+
+    // Levels remain individual grants: revoking one tool narrows only that level.
+    await panel.getByRole('button', { name: 'Revoke file_edit', exact: true }).click();
+    await expect(access.getByRole('row', { name: /project/ })).toHaveText(/projectAllowedPartly: file_createNot allowed/);
+    const directory = path.join(root, '.local/permissions/screenshots');
+    await mkdir(directory, { recursive: true });
+    await page.screenshot({ path: path.join(directory, 'workspace-access.png'), fullPage: true });
+  } finally { await server.close(); }
+});
