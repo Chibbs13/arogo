@@ -847,3 +847,25 @@ and revocation, and skill removal. Two operator endpoints fill the gaps:
 
 Startup never overwrites operator edits to the master; it only adds missing
 host-defined management tools to legacy profiles.
+
+## Completion evidence and operator-defined verification
+
+Small local models report results they never produced ("All tests pass" without a
+test run). The answer is evidence, not text analysis.
+
+- `runs.evidence(receipts)` derives, from receipts only, whether a run changed files,
+  whether anything executed after the last change, and the last verification result
+  (marked stale if files changed afterwards). `GET /runs/{id}` and history rows carry
+  it; the UI shows it beside the answer.
+- `AgentConfig.verification` (`workspace`, `command`) is set by the operator in the
+  agent's settings, only for a workspace its own `execution_run` grant covers. When a
+  reply changed files and the model tries to finish, the engine calls `execution_run`
+  through the normal gateway with ID `verify-N`: same authorization, isolation and
+  receipt, no new authority, not counted as a model tool call. A pass ends the reply
+  without another model call; a failure returns the real output to the model, at most
+  three rounds. If the check cannot run, the reply ends and the evidence says so.
+- Model tool calls cannot use the `verify-` prefix, so model output cannot pose as
+  evidence. `verification` is omitted when unset, so existing profile digests (and
+  cloud authorizations bound to them) are unchanged.
+
+Not done: classifying claims in the answer text.

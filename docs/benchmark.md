@@ -71,6 +71,20 @@ recorded attempts no task stopped at `tool_limit` or `step_limit`.
 reports success for steps it did not perform (tests, reads). The independent checks
 catch this, but a software-engineering agent must not do it.
 
+## Completion evidence and verification (`2ca5100`)
+
+New task `verified_repair`: the same two-defect fixture under other names; the operator
+sets the agent's verification command through the settings API; the check also
+requires the engine's verification to pass on the final files. Same session, 3 runs:
+
+| Task | Passed | Notes |
+| --- | --- | --- |
+| multi_file_repair (unchanged, model-driven) | 2/3 | The failure answered "Tests pass" with no execution; evidence shows "not run or tested". 0/3 in two earlier sessions. |
+| verified_repair | 3/3 | Verification passed on the first check each time; answers described the changes without invented test results. |
+
+A full three-run benchmark on this commit was stopped by the host for low memory before
+any run completed; it is still owed.
+
 ## Reading these numbers
 
 - Sampling is temperature 0, as in production. Within one Ollama runner state a
