@@ -617,7 +617,8 @@ the latest model call of its run and the first added message is an assistant mes
 that message is its response; Ollama measured those generated tokens (thinking included)
 as `eval_count`. It is bounded by that output count plus 25% and 128 tokens, plus 64 per
 model tool call, for re-rendering by the chat template; host-attached verification calls
-and provider state are added in bytes; its byte bound stays the ceiling. Every other
+and provider state are added in bytes; its byte bound stays the ceiling; a zero output
+count is treated as no measurement. Every other
 added message, including tool results, keeps the byte bound, and the actual-above-
 estimate check still stops a run. The same table and code path; no new calibration.
 

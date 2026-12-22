@@ -16,7 +16,12 @@ test('a conversation longer than the context keeps working and keeps its history
     await expect(page.getByRole('alert')).toHaveCount(0);
     await page.reload();
     await expect(page.getByText(/Long note 0:/)).toBeVisible();  // Left out of context, not deleted.
-    expect((await (await page.request.get(`${server.url}/agents/pip/messages`)).json()).length).toBe(before + 2);
+    const rows = await (await page.request.get(`${server.url}/agents/pip/messages`)).json() as { left_out: number }[];
+    expect(rows.length).toBe(before + 2);
+    // Never silent: the reply says how many earlier messages it did not send.
+    const leftOut = rows[rows.length - 1].left_out;
+    expect(leftOut).toBeGreaterThan(0);
+    await expect(page.getByText(`Sent without the ${leftOut} oldest earlier messages to fit its context; they stay here.`)).toBeVisible();
   } finally { await server.close(); }
 });
 

@@ -403,6 +403,8 @@ export default function App() {
                       <summary>Arogo’s original note</summary><MessageText content={row.payload.content} />
                     </details> : <MessageText content={row.payload.content} />}
                     {row.run_evidence && <EvidenceNote evidence={row.run_evidence} />}
+                    {(row.left_out ?? 0) > 0 && <p className="context-note">Sent without the {row.left_out} oldest earlier
+                      message{row.left_out === 1 ? '' : 's'} to fit its context; they stay here.</p>}
                     {(row.run_evidence?.files?.length ?? 0) > 0 && <div className="changed-files" aria-label="Files changed in this reply">
                       <span>Files changed:</span>{row.run_evidence.files!.map(f => <button key={`${f.workspace}:${f.path}`} className="file-chip"
                         disabled={!f.workspace || !workspaces.includes(f.workspace)}

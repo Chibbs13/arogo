@@ -87,6 +87,20 @@ def test_full_history_leaves_out_the_oldest_runs_but_keeps_them(engine, store):
     )  # Never half a run.
     assert len(store.history("pip")) == 8 * 2 + 2  # Nothing is deleted.
     assert store.context_starts() == {}  # No hidden boundary was set.
+    # Never silent: the reply says how many earlier messages it did not send.
+    reply = store.history("pip")[-1]
+    left_out = 8 * 2 - (len(sent) - 1)
+    assert left_out > 0 and reply["left_out"] == left_out
+    assert store.history("pip")[-3]["left_out"] == 0  # Earlier seeded runs sent nothing.
+
+
+def test_a_reply_that_sends_everything_reports_nothing_left_out(engine, store):
+    send(engine, "first")
+    send(engine, "second")
+    assert all(row["left_out"] == 0 for row in store.history("pip"))
+    store.new_conversation("pip")  # A deliberate boundary is not "left out".
+    send(engine, "fresh start")
+    assert store.history("pip")[-1]["left_out"] == 0
 
 
 def test_compaction_keeps_the_newest_runs_that_fit_with_few_checks(store):

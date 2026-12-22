@@ -42,6 +42,7 @@ export interface HistoryRow {
   id: number; run_id: string; created_at: string;
   run_status: 'running' | 'succeeded' | 'failed' | 'cancelled';
   run_error_code: string | null; run_error_message: string | null; run_skills: string[];
+  left_out?: number;  // Earlier messages this reply did not send, to fit its context.
   run_selection: {
     mode: string; model: string; reason: string; difficulty: string; signals: string[];
     escalations: { from: string; to: string; cause: string }[];

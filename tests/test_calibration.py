@@ -347,3 +347,19 @@ def test_latest_is_false_once_another_call_follows_in_the_run(calibrated, store)
     steps = calls(store, send(calibrated, "again"))  # m1 fails validation; m2 answers.
     assert [c["model"] for c in steps] == ["m1", "m2"]
     assert store.calibration_base("atlas", "other", steps[0]["prompt_key"])["latest"] == 0
+
+
+def test_a_missing_output_measurement_falls_back_to_bytes(calibrated, store, monkeypatch):
+    from arogo.models import Message
+
+    answer = Message(role="assistant", content="Done.", thinking="r" * 20_000)
+    base = {"input_tokens": 900, "output_tokens": 0, "first": 1, "last": 1, "count": 1}
+    tokens, _ = estimate_with(
+        calibrated,
+        store,
+        base | {"latest": 1},
+        [Message(role="user", content="Go."), answer],
+        monkeypatch,
+    )
+    # A zero count for a non-empty response is no measurement: count its bytes.
+    assert tokens == 900 + size(answer)

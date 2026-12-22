@@ -81,6 +81,62 @@ Git here is 2.47 and would refuse the repository extension, so it was not change
 WSL-native clone of the branch: 496 passed, 12 skipped; with real isolation, 507 passed,
 1 skipped.
 
+## Final review before merge
+
+### Conservative fallback (token estimate)
+
+The measured bound is used only when all of these hold; otherwise the unchanged
+conservative formula (or the byte bound for the message) applies, each covered by a test:
+
+- a measured base exists for the same model, digest, instructions (activated skills
+  included) and tool schemas, after the conversation start, whose context is an exact
+  prefix of this one (no base, a new model build, changed tools or skills, a new
+  conversation, a provider without a prompt revision: conservative);
+- the base was the latest model call of its run (after an escalation or any other call:
+  bytes);
+- the first added message is an assistant message and the measured output is nonzero
+  (a zero count is no measurement: bytes);
+- the result is below the byte bound for that message and below the conservative
+  formula for the whole prompt (both are ceilings).
+
+Ollama responses without `prompt_eval_count` or `eval_count` are rejected as protocol
+errors, so a measurement is never invented. A run whose actual input exceeds its
+estimate still stops before any tool runs.
+
+### Context overflow
+
+- Agent instructions and tool schemas are part of every request and are never trimmed.
+- The current reply is never cut: if its own messages exceed the limits it stops with
+  `context_limit` (tested).
+- To fit, whole earlier replies are left out, oldest first, never half a tool turn; they
+  stay in history. **This was silent before**: only Ollama calls recorded which messages
+  were sent, and nothing in the conversation said so. Every call now records the range
+  it sent, and each reply that left messages out says so in the conversation ("Sent
+  without the N oldest earlier messages to fit its context; they stay here"), covered by
+  backend and browser tests. An instruction given only in an old chat message can still
+  be left out once the conversation outgrows the budget; durable instructions belong in
+  the agent's settings, which are always sent.
+- Ollama is asked for `num_ctx` equal to the declared window, and the engine keeps the
+  estimate (a verified upper bound) plus the output allowance within it, so the prompt
+  is not truncated by Ollama.
+
+### Remaining limitations
+
+- **Benchmark:** 31/42 against 33/42 on `main` back to back. `verified_repair` 0/3
+  against 3/3, explained above (the same model slip in a different task);
+  `find_and_read` 0/3 against 1/3 (same behavior on both, unchanged tools). Not
+  remediated.
+- **Inference overhead:** about 5% more input tokens (323k against 307k), 8% more
+  output tokens and 11% more time (1,319 s against 1,187 s) on the benchmark, from the
+  longer trajectories above and the longer tool descriptions. The live engineering flow
+  uses about 129k input and 26k output tokens over 15 calls and 4.8 minutes per attempt.
+- **Malformed tool calls:** `qwen3:4b` sends about one in four `file_edit` calls without
+  the required `workspace` (3 of 12 in every benchmark report; once per live resume).
+  The gateway rejects it with `tool_arguments` before anything runs, records a denied
+  receipt and returns the error to the model, which usually retries correctly; in
+  `verified_repair` the retry was incomplete and verification rejected the result.
+  Unauthorized calls still end the run. No default workspace or schema change was made.
+
 ## Earlier record (before the correction)
 
 ## Automated checks

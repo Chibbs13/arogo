@@ -231,6 +231,7 @@ h1, h2, h3, p { margin: 0; }
 .run-progress .step code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .run-progress .step-state { text-transform: capitalize; }
 .run-progress .step-time { text-align: right; font-variant-numeric: tabular-nums; }
+.context-note { font-size: 12px; color: var(--muted); margin-top: 6px; }
 .changed-files { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); margin-top: 8px; }
 .file-chip { font-size: 12px; padding: 3px 9px; border-radius: 7px; border: 1px solid var(--line); color: var(--ink); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .file-chip:hover:not(:disabled) { background: var(--hover); }

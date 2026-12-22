@@ -200,7 +200,12 @@ class Store:
                 "'estimated_input_tokens', sum(estimated_input_tokens), "
                 "'duration_ms', sum(duration_ms), 'costs', json_group_array(cost_nanos)) "
                 "FROM provider_calls p WHERE p.run_id=r.id) "
-                "AS run_usage, (SELECT COALESCE(sum(reserved_nanos),0) FROM cloud_attempts "
+                "AS run_usage, (SELECT count(*) FROM messages e JOIN runs er ON er.id=e.run_id "
+                "WHERE e.agent_id=r.agent_id AND er.status='succeeded' AND e.run_id<>r.id "
+                "AND e.id > COALESCE((SELECT after_message_id FROM context_starts "
+                "WHERE agent_id=r.agent_id), 0) AND e.id < (SELECT max(context_first_id) "
+                "FROM provider_calls q WHERE q.run_id=r.id)) AS left_out, "
+                "(SELECT COALESCE(sum(reserved_nanos),0) FROM cloud_attempts "
                 "WHERE run_id=r.id AND status IN ('reserved','sent','uncertain')) AS held_nanos "
                 "FROM messages m JOIN runs r ON r.id=m.run_id "
                 f"WHERE {where} ORDER BY m.id {direction} LIMIT ?",

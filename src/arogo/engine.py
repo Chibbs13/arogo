@@ -127,8 +127,13 @@ class Engine:
         """
         conservative = self._conservative(provider, request)
         revision = provider.model_capabilities(request.model).prompt_revision
-        if revision is None or not ids:
+        if not ids:
             return conservative, {"basis": "conservative"}
+        # The context range is recorded for every call, so the history can say which
+        # earlier messages a reply left out; only calibrating providers get a prompt key.
+        sent = {"first": ids[0], "last": ids[-1], "count": len(ids), "basis": "conservative"}
+        if revision is None:
+            return conservative, sent
         shape = json.dumps(
             [request.model, revision, request.instructions, request.tools], sort_keys=True
         )
@@ -155,7 +160,12 @@ class Engine:
                 128 * len(messages)
             )
 
-        response = added[0] if base["latest"] and added[0].role == "assistant" else None
+        # Only a real measurement counts: a zero output count for a response is none.
+        response = (
+            added[0]
+            if base["latest"] and added[0].role == "assistant" and base["output_tokens"] > 0
+            else None
+        )
         rest = added[1:] if response else added
         calibrated = base["input_tokens"] + size(rest)
         if response:
