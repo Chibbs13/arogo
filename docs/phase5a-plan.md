@@ -46,11 +46,11 @@ durable run/tool identifiers. Parent-child policy can intersect these grants and
 aggregate budgets later. No swarm loop, scheduler or parent/worker execution is
 implemented in this phase.
 
-Resume checkpoint (2026-12-21): milestones 1 and 4–6 are implemented and tested;
-filesystem/memory pass in WSL, and real isolated execution passes in WSL. Native
-Windows filesystem and its WSL bridge still require normal-PowerShell verification
-outside this session's restrictions. Full browser/HTTP restart and operator approval
-paths are tested. Live local memory, MCP, minimal specialist creation/approval and
-independent specialist tool use are verified; the complete live benchmark remains
-pending. No Phase 5A commit/publication is claimed. See `phase5a-verification.md` for
-exact results, unsuccessful attempts and completion gates.
+Latest checkpoint: Phase 5A.2 is verified and pushed as `ee6cce9` on `phase5a`, with
+passing CI. Normal Windows filesystem and its WSL bridge passed 73 targeted tests
+with one file-symlink skip; direct WSL passed all 74. Current Phase 5A.3 reuses the
+live benchmark through the normal application API to address document reading,
+file edits, computation, software repair and missing-file recovery. Earlier real
+memory/MCP/specialist evidence remains valid within its documented direct-engine
+scope. Full-phase acceptance is still pending. See `phase5a-verification.md` and
+`progress.md` for current evidence, unsuccessful attempts and completion gates.

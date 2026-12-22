@@ -1,7 +1,9 @@
 import asyncio
+import hashlib
 import json
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -448,3 +450,31 @@ def test_uncertain_write_never_enters_the_recovery_loop(engine, workspace):
         asyncio.run(engine.send("pip", "Exercise uncertain write recovery"))
     assert len(provider.requests) == 1
     assert engine.store.run(caught.value.run_id)["tool_receipts"][0]["status"] == "uncertain"
+
+
+def test_matching_digest_does_not_authorize_a_different_line_ending_match(
+    engine, workspace, monkeypatch
+):
+    """Reproduce the live CRLF/LF rejection without requiring host handle privileges."""
+    original = b"first\r\nsecond\r\n"
+    writes = []
+    root = SimpleNamespace(read=lambda _: original, write=lambda *args: writes.append(args))
+    monkeypatch.setattr("arogo.filesystem.Workspace", lambda _: root)
+    _, resource = workspace
+    grant(engine, "file_edit", resource)
+    with pytest.raises(ArogoError) as caught:
+        invoke(
+            engine,
+            "file_edit",
+            {
+                "workspace": "work",
+                "path": "example.txt",
+                "sha256": hashlib.sha256(original).hexdigest(),
+                "old": "first\nsecond",
+                "new": "changed\nsecond",
+            },
+        )
+    assert caught.value.code == "file_conflict" and caught.value.no_effect
+    assert writes == []
+    with engine.store.connect() as db:
+        assert db.execute("SELECT status FROM tool_receipts").fetchone()[0] == "failed"

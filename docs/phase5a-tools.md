@@ -168,9 +168,22 @@ uses only disposable SQLite/workspace data and an explicitly selected installed
 model; never point it at the normal database:
 
 ```powershell
-& .\.local\windows-check\Scripts\python.exe -u scripts\benchmark_tools.py --model qwen3:4b --report .local\phase5a\live-windows.json
+$toolCheckPython = '.\.local\windows-check\Scripts\python.exe'
+$toolCheckArgs = @(
+    '--model'
+    'qwen3:4b'
+    '--report'
+    '.local\phase5a\live-windows.json'
+)
+& $toolCheckPython -u scripts\benchmark_tools.py @toolCheckArgs
 ```
 
-The benchmark reports actual outcomes, provider/tool calls, tokens, elapsed time,
-denials and failures, including unavailable isolation. It never retries a failed
-task or converts a model's claimed success into filesystem/test evidence.
+The benchmark launches the ordinary application factory on a separate loopback
+port, using disposable state. It approves exact fixture scopes through the operator
+API and sends chat through the same engine/gateway as the application. The report
+path is required; existing reports are refused to preserve evidence. Reports save
+after each task and include actual outcomes, full receipts/usage, exact approvals,
+independent file observations, time and failures. It never retries a failed task
+or converts a model's claimed success into filesystem/test evidence. `--only` selects
+remaining checks without repeating verified tasks; see the phase verification report
+for paste-safe PowerShell argument arrays and actual failed as well as passed results.

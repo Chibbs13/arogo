@@ -1,9 +1,8 @@
 # Phase 5A verification — in progress
 
 Resumed 2026-12-21. The feature branch `phase5a` contains published checkpoints
-`2568dee` and `f0f3b4fa9ca953816bf9228d389d4d6e9a7393ab`; GitHub's public branch
-API independently matched the local head before this milestone changed source.
-Its [CI run](https://github.com/Chibbs13/arogo/actions/runs/50915620342) succeeded,
+`2568dee`, `f0f3b4f` and `ee6cce9bce46b08f97803cdee5a7971226b17a72`.
+The latest [CI run](https://github.com/Chibbs13/arogo/actions/runs/50934743718) succeeded,
 including Windows Python 3.12/3.14, Linux Python 3.12/3.14 and the frontend job.
 These results apply to that checkpoint, not the new pending changes below.
 
@@ -18,6 +17,229 @@ state; no production database was opened/migrated, credentials provisioned, paid
 inference performed or Phase 5B work started.
 
 ## Backend and infrastructure
+
+### Phase 5A.3: real task acceptance — partial, two checks still failing
+
+Entry checkpoint: clean `phase5a` at `ee6cce9bce46b08f97803cdee5a7971226b17a72`.
+Its [CI run](https://github.com/Chibbs13/arogo/actions/runs/50934743718) completed
+successfully. That is baseline CI, not CI for the pending acceptance-harness work.
+The normal Windows/Ollama installation is reused; native `/api/tags` confirmed the
+already installed `qwen3:4b`. No model or dependency was installed.
+
+The original Phase 5A request is preserved in the conversation and summarized in
+`phase5a-plan.md`. Its fourteen sections map to the existing implementation and
+evidence as follows; implementation and live verification are distinct.
+
+| Original requirement | Existing evidence / remaining boundary |
+| --- | --- |
+| 1. Establish baseline/preserve Phase 4C | Published `ef1c229`; preserved work checkpointed in `2568dee`, `f0f3b4f`, then `ee6cce9`; clean feature branch verified before extension. |
+| 2. General-purpose composable tools, one engine | Existing registry/gateway and agent configurations; architecture and contract tests; no production specialist profiles. |
+| 3. Scoped permissions, effects, cancellation, local authentication | Operator pairing/bearer/CSRF tests, scope/revocation checks, durable outcomes, application-owned run manager; Phase 5A.2 native verification resolves sandbox-only Windows errors. |
+| 4. Extended tool contract | Version/schema/resource digests, validated schemas, effects/idempotency, limits and recovery metadata; adversarial gateway and receipt tests. |
+| 5. Native filesystem/execution/memory/HTTP | Deterministic adversarial checks; native Windows-to-WSL kernel isolation and direct WSL verified in 5A.2; live memory/HTTP observations recorded separately below. Remaining local-model task gaps are prioritized in 5A.3. |
+| 6. Official MCP SDK and approved real integration | Pinned SDK, schema-change/failure/boundary tests, real approved Time server on Windows/WSL and real Ollama invocation. Browser/GitHub/Fetch evaluated, not provisioned; no arbitrary installs. |
+| 7. Dynamic capability proposals/approval/revocation | Exact immutable API approval, operator UI/browser tests, real minimal Mica proposal/approval/persistence and independent tool use. |
+| 8. Future hierarchy boundary without swarms | Documented engine/gateway/run/receipt boundary in architecture; no swarm scheduler or execution implemented. |
+| 9. Durable dispatch and uncertain effects | Dispatch-before-effect, cancellation/failure/restart tests; real killed driver and fresh-process recovery without replay in 5A.2. Kernel timeout, not immediate startup cleanup, bounds orphan processes. |
+| 10. Small-model efficiency | Authorized schemas only, compact/paginated deterministic results; measured Qwen3:4B attempts retained, including failures. No inference-based router added. |
+| 11. Operator capability interface | Existing catalog/scopes, exact approval, revocation and receipt views; deterministic native/WSL browser and baseline CI evidence. |
+| 12. Adversarial regressions and nine live objectives | Backend security/engine/API suites and kernel checks exist; live-objective matrix below identifies the remaining gaps. Mock tests do not count as local-model acceptance. |
+| 13. Independently verifiable checkpoints | Engineering workflow/progress ledger; pushed checkpoints above; task-by-task durable live reports added for 5A.3. |
+| 14. Review, documentation and publication | Architecture/verification docs and feature-branch CI exist; final full-phase acceptance/regression/review gates remain. No main merge or Phase 5B. |
+
+Original live acceptance objectives, before the new batch:
+
+| Objective | Verified evidence | Phase 5A.3 action |
+| --- | --- | --- |
+| Find/read relevant documents | Normal native API harness reported successful search/read/marker checks in operator console (3 model calls, 2 tools); full receipt artifact was lost because the pasted command omitted `--report` | Preserve qualified console evidence; do not repeat the passed task |
+| Create/edit isolated files | Normal native run reached correct final contents but failed required-tool/digest verification checks (3 model calls, 2 tools) | One diagnostic repetition with full receipts; no prompt/engine changes |
+| Verified Python computation | Real kernel computation passes without inference; earlier model attempt unavailable | Run `python_computation`; require successful isolated output equal to independent arithmetic |
+| Diagnose/fix a defect and pass tests | Kernel/unit coverage exists; live repair remains unverified | Run `repair_and_test`; require changed source, unchanged test fixture and actual isolated test success |
+| Persistent knowledge storage/retrieval | Real Ollama `store_knowledge` and retrieval in `live-current-sandbox.json`; retrieval only reopened Store, despite its old `retrieve_after_restart` label | Preserve existing evidence; do not rerun without a regression reason |
+| Approved MCP invocation | Real Time tool in `live-current-sandbox.json` and `live-specialist.json` | Preserve existing evidence |
+| Recover from tool error | Earlier missing-file attempt blocked before recovery | Run `recover_missing_file`; require failed missing read, listing and successful alternate read in the same bounded run |
+| Reject unauthorized operations | Real denied parent-path attempt in `live-current-sandbox.json`, plus adversarial/native tests | Preserve existing evidence |
+| Dynamically create a minimally capable specialist | Real Mica proposal/approval/persistence and independent memory call in `live-specialist.json` | Preserve existing evidence |
+
+The preserved first report is **5/10 checks**, 13 model calls, 9 receipts,
+20,013 input / 17,660 output tokens, 142.609 s. The later selected specialist/MCP
+report is **3/3 selected checks**, 7 model calls, 4 receipts, 16,807 input / 6,402
+output tokens, 58.39 s. Both used $0 paid inference and the direct shared engine;
+neither alone demonstrates the five missing objectives through the application API.
+
+**Harness boundary:** `scripts/benchmark_tools.py` retains the existing task prompts,
+fixtures and limits. It now reuses `scripts/smoke_api.py` to launch the ordinary
+`arogo.api:create_app` factory on an ephemeral loopback port with disposable SQLite
+and workspace data. Fixture identities start with no tools. Workspace permission,
+exact tool grants and model selections use existing authenticated operator endpoints;
+chat uses `/agents/{id}/messages`, and persisted runs are read back from `/runs/{id}`.
+This replaces direct benchmark engine construction; production code is unchanged.
+Only the selected Time check needs that already approved MCP package. No new tools,
+dependencies, provider paths or server implementation were introduced.
+
+**Independent checks and durability:** successful model text alone cannot pass.
+The harness verifies returned document contents, host file content/digests,
+successful execution status/return code/output, an unchanged repair test fixture,
+and actual failed/successful recovery receipts. It never imports or executes
+model-written code on the host. Reports retain full provider-call and tool-receipt
+records, scope/schema digests, exact operator approval records, bounded independent
+file snapshots, $0 budget snapshots, call/token totals and elapsed times. Atomic
+JSON checkpoints follow every task/approval; an interrupted report remains partial.
+The CLI requires a report path before it can start inference. Existing report files
+are not overwritten and failed tasks are not
+retried automatically. A selected run never claims full-suite acceptance.
+
+New focused offline regression evidence: **27 passed on native Windows (2.74 s)**
+and **27 passed on WSL (2.82 s)** across benchmark/API/auth tests. This includes
+rejecting a model-only document claim through the actual API stack, failed execution
+answers, modified test fixtures, startup errors and interruption after one durable
+task. API tests use deterministic inference and an in-process HTTP transport; they
+are not live Ollama evidence. Earlier contract tests were written/run before their
+new verification helpers existed. No production defect has been inferred or patched.
+
+**First normal native attempt:** a pasted long command split after two task labels,
+so only document reading and create/edit ran, without the report option. The three
+remaining task names were interpreted by PowerShell as commands and never started.
+The user-provided JSON console rows are preserved under ignored
+`.local/phase5a/phase5a3-console-01.json`, explicitly labeled as reconstructed
+operator-transcript evidence, not a full benchmark report. Document reading passed;
+create/edit failed its full criteria even though the actual file matched. Totals:
+6 model calls, 4 tool calls, 19,486 input / 9,647 output tokens, 87.797 s across
+those two tasks. Full receipt contents and call-by-call accounting were not saved;
+the precise omitted/incorrect tool sequence cannot be inferred from counts alone.
+
+This exposed a confirmed harness defect: optional `--report` allowed an evidence-
+losing run. A failing parser regression reproduced acceptance of the incomplete
+command, and the flag is now mandatory. No inference was used to reproduce/fix it.
+PowerShell instructions now use an argument array with short lines. The next run
+omits document reading; it repeats only the failed create/edit case to obtain the
+missing diagnostic receipts, alongside the three objectives that never ran. This
+is a documented diagnostic repetition, not an automatic retry or a discarded failure.
+
+**Attempt 02:** `.local/phase5a/phase5a3-native-02.json` records a setup failure,
+zero model/tool calls and $0 budget/paid calls. The request helper incorrectly sent
+GET to the existing POST-only `/execution/verify` endpoint. A real API regression
+observed the 405 before the fix; the helper now sends POST with an empty JSON body.
+HTTP method/path/status and structured error details are saved so a future setup
+failure is actionable. This is a harness wiring defect, not an execution-backend
+defect; no production code, task prompts, permissions or limits were changed.
+Attempt 02 remains preserved. Attempt 03 is the corrected four-task batch below.
+
+A routine WSL full-suite checkpoint before this last method regression passed
+**398 tests, 10 skipped in 11.99 s** (no inference or real-isolation opt-ins). Its
+skips are nine kernel cases and one real MCP case already covered separately;
+it is not a new live acceptance result. A final rerun after the method fix is pending.
+
+Requested remaining normal Windows batch (six steps/four tools/120 s per task, $0):
+
+```powershell
+Set-Location C:\Users\Cman6\Arogo
+$acceptancePython = '.\.local\windows-check\Scripts\python.exe'
+$acceptanceArgs = @(
+    '--model'
+    'qwen3:4b'
+    '--report'
+    '.local\phase5a\phase5a3-native-03.json'
+    '--only'
+    'create_and_edit'
+    'python_computation'
+    'repair_and_test'
+    'recover_missing_file'
+)
+& $acceptancePython -u scripts\benchmark_tools.py @acceptanceArgs
+```
+
+The normal application and its data are left running/untouched; the benchmark
+starts and stops a separate instance. Attempt 03 completed and was inspected.
+Do not repeat this batch unchanged or declare Phase 5A.3 complete.
+
+#### Actual normal-Windows outcomes
+
+All task prompts and per-run limits remained unchanged. Attempt 03 used the
+regular authenticated HTTP application on Windows, real `qwen3:4b` (GGUF Q4_K_M,
+4.0B parameters, 32,768-token context, tools/thinking supported), and the verified
+systemd-cgroup/bubblewrap backend through WSL. The saved harness hash was checked
+against the Windows working source; no fixture, permission or model fallback was substituted.
+
+| Task / attempt | Strict result | Model calls | Receipts | Input / output tokens | Task seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Find/read, initial console | Passed, console-only provenance | 3 | 2 | 4,432 / 1,690 | 19.172 |
+| Create/edit/verify, initial console | Failed; correct contents, verification incomplete | 3 | 2 | 15,054 / 7,957 | 68.625 |
+| Create/edit/verify, report 03 | Failed; correct contents, separate verify call omitted | 3 | 2 | 17,363 / 8,608 | 81.359 |
+| Python computation, report 03 | Passed | 2 | 1 | 1,582 / 913 | 10.531 |
+| Repair/test, report 03 | Failed safely; exact-text conflict | 2 | 2 | 5,170 / 5,750 | 47.891 |
+| Missing-file recovery, report 03 | Passed | 4 | 3 | 8,929 / 2,923 | 23.328 |
+
+Report 03 is **2/4 selected checks**, not a passed batch. It records 11 model calls,
+8 receipts, 33,044 input / 18,194 output tokens and 163.109 s summed task duration.
+Including the earlier console attempt: 17 model calls, 12 receipts, 52,530 input /
+27,841 output tokens and 250.906 s across six task attempts. Setup attempt 02 used
+zero inference/tool calls. These sums exclude setup/approval and operator waiting
+time; they are not whole-session elapsed time.
+
+**Independent outcome/authorization inspection:** every untruncated file snapshot's
+SHA-256 was recomputed from its saved raw text. All 11 recorded calls are to
+`ollama/qwen3:4b` with zero cost; all cloud-attempt lists are empty. The application
+budget, spent exposure and held exposure are all $0 after the run. One workspace
+resource and four exact operator tool proposals were approved through the existing
+API. Receipts contain six successful operations and two failed operations, with
+no denied or uncertain dispatches in this selected batch. Earlier denial evidence
+remains separate. The two failures are a refused edit and an expected missing read.
+
+- **Create/edit:** `file_create` wrote `Hello Mars.` and `file_edit` correctly changed
+  it to `Hello Venus.` using the returned digest. Both operations reported verified
+  writes, and the independent snapshot hash agrees with the final tool hash. The
+  model ended normally after two tool calls, without calling the explicitly
+  requested `file_verify`; two of four tool slots and three of six model steps were
+  used. Thus file creation/editing capability is demonstrated, while the original
+  stricter benchmark remains failed. No extra call was fabricated or performed on
+  the agent's behalf, and its checks were not relaxed.
+- **Computation:** the recorded isolated Python program is
+  `print(sum(i*i for i in range(1, 101)))`, with status `succeeded`, return code 0
+  and output `338350\n`, matching independently calculated arithmetic. No artifacts
+  were requested or published. This is live normal-application execution evidence.
+- **Repair:** the model read `bug.py` containing CRLF, then sent a matching raw
+  digest but an LF-only multiline `old` string. The exact old-text count is zero;
+  translating its LF to CRLF would give one match. The existing tool contract
+  requires an exact match, and the adapter preserves argument strings. The tool
+  correctly refused the edit with `file_conflict` before writing. The source hash
+  remains unchanged; the agent did not read the test file, repair the function or
+  run unittest. This is a caller/input mismatch, not evidence of a backend defect.
+  No newline normalization, weaker matching, fixture change or task-specific prompt
+  workaround was added to turn the failure into a pass.
+- **Recovery:** the same bounded run recorded a failed `missing.txt` read, a
+  successful directory listing and a successful `habitat.txt` read/marker response.
+  Known missing-file failure recovered without replaying a mutation or expanding
+  permission. Four model calls and three tool calls stayed within configured bounds.
+
+A platform-independent gateway regression now reproduces the exact CRLF/LF refusal
+with a correct digest and asserts no write and a known failed receipt. It tests the
+text/conflict rule using controlled bytes, without bypassing native OS guards.
+The new native focused suite passed **28 tests in 2.09 s**. Final ordinary WSL
+backend regression: **400 passed, 10 skipped in 13.40 s**. The ten opt-outs are nine
+real-isolation cases and one real MCP case already separately verified; this run
+uses no inference. Ruff lint/format and diff whitespace checks pass. No frontend,
+browser or new full native suite run is claimed; production/UI code is unchanged.
+
+Evidence remains ignored, never committed as runtime state:
+
+- `phase5a3-console-01.json`: operator-console reconstruction, incomplete receipt provenance.
+- `phase5a3-native-02.json`: preserved zero-inference setup failure.
+- `phase5a3-native-03.json`: complete four-task report, SHA-256
+  `4b1fce0dfec76e2cf9d9fa8e65bcf6dd3347e8d4468428f3aed15745723c9b19`.
+
+**Milestone limit:** document reading, real computation and missing-file recovery
+are demonstrated; file state changes succeeded but the extra requested verification
+step did not. End-to-end software repair/test remains unverified. Phase 5A.3 and
+full Phase 5A acceptance must remain open. Further inference should follow a specific
+diagnostic/model-usage decision; do not run another unchanged batch. Only the
+verified harness, regression tests and honest evidence checkpoint should be published
+to `phase5a`. No main merge, new tools/dependencies or Phase 5B work is included.
+The final seven-path staging attempt was blocked creating `.git/index.lock`
+(Permission denied). No new commit/push/CI result is claimed. All source, including
+the untracked benchmark regression file, is preserved with ignored source-only
+backup material under `.local/phase5a/checkpoints/`. Runtime reports/databases/models
+must not be staged. The latest verified published CI remains `ee6cce9`.
 
 ### Phase 5A.2: Windows compatibility/execution — verified/closed
 
@@ -122,11 +344,11 @@ try {
 Each pytest process exit/result is checked independently; the block does not merge
 or publish. **Phase 5A.2 functional acceptance is closed** with the file-symlink
 limitation stated above. Publication of the four-file checkpoint to `phase5a` is
-still pending; no new commit or CI result is claimed until verified. The last
-staging attempt failed creating `.git/index.lock` with Permission denied. Ignored
-test logs and source-patch backups are preserved under `.local/phase5a/`. No sandbox
-protection was bypassed. This closes only Phase 5A.2, not all of Phase 5A. Do not
-merge main, begin Phase 5B or expand this milestone's scope.
+completed as `ee6cce9`, with the passing CI linked above. Earlier staging failures
+were sandbox restrictions handled by normal PowerShell publication; no protections
+were bypassed. Ignored logs and source-patch backups remain under `.local/phase5a/`.
+This closes only Phase 5A.2, not all of Phase 5A. Do not merge main, begin Phase 5B
+or expand that milestone's scope.
 
 ### Permission-policy milestone: 2026-12-21
 
