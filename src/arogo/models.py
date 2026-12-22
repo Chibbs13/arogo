@@ -33,13 +33,17 @@ class Model(BaseModel):
 
 
 class Limits(Model):
-    max_steps: int = Field(default=4, ge=1, le=32)
-    max_tool_calls: int = Field(default=2, ge=0, le=16)
-    max_total_tokens: int = Field(default=32_768, ge=1, le=1_000_000)
-    max_output_tokens: int = Field(default=2_048, ge=1, le=16_384)
-    max_context_bytes: int = Field(default=65_536, ge=1, le=1_000_000)
-    max_tool_output_bytes: int = Field(default=4_096, ge=1, le=65_536)
-    timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
+    """Per-run budget. Tokens and wall-clock time are the real bounds; step and tool-call
+    counts are safety backstops. The operator can stop any run. Spending stays $0 unless
+    separately authorized."""
+
+    max_steps: int = Field(default=20, ge=1, le=100)
+    max_tool_calls: int = Field(default=20, ge=0, le=100)
+    max_total_tokens: int = Field(default=262_144, ge=1, le=1_000_000)
+    max_output_tokens: int = Field(default=8_192, ge=1, le=32_768)
+    max_context_bytes: int = Field(default=131_072, ge=1, le=1_000_000)
+    max_tool_output_bytes: int = Field(default=16_384, ge=1, le=65_536)
+    timeout_seconds: float = Field(default=600.0, gt=0, le=3_600, allow_inf_nan=False)
     max_cost_usd: USD = 0
 
 

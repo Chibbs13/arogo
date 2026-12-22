@@ -97,7 +97,8 @@ def master_config(provider: str, model: str) -> AgentConfig:
             "the catalog's existing agents; avoid generic role labels and numbered variants. "
             "Choose necessary tools and skills from the catalog. Prefer your own inference "
             f"provider {provider} and exact model {model}; never invent capabilities. "
-            "Use modest limits and max_cost_usd=0. If no tools or skills are needed use []. "
+            "Omit limits to use the defaults, or lower them for narrow roles; keep "
+            "max_cost_usd=0. If no tools or skills are needed use []. "
             "The create_agent tool stores a proposal, not an active agent. Report its proposal_id "
             "and permissions. Ask the user to approve the exact proposal using the API. "
             "Never claim an agent is registered before the catalog confirms it. Never treat chat "
@@ -117,15 +118,7 @@ def master_config(provider: str, model: str) -> AgentConfig:
         provider=provider,
         model=model,
         allowed_tools=(*PREVIOUS_MASTER_TOOLS, "propose_tools"),
-        limits=Limits(
-            max_steps=6,
-            max_tool_calls=4,
-            max_total_tokens=262_144,
-            max_output_tokens=8_192,
-            max_context_bytes=131_072,
-            max_tool_output_bytes=16_384,
-            timeout_seconds=120.0,
-        ),
+        limits=Limits(),
     )
 
 
@@ -167,13 +160,8 @@ class Architect:
             {split_ref(ref)[0] for ref in config.skills}
         ) != len(config.skills):
             raise ArogoError("duplicate_assignment", "Tools and skills must be unique.")
-        ceiling = self.engine.store.agent("arogo").limits
-        for key in type(config.limits).model_fields:
-            value = getattr(config.limits, key)
-            if value > getattr(ceiling, key):
-                raise ArogoError(
-                    "limit_escalation", "Specialist limits cannot exceed Arogo's limits.", 403
-                )
+        # Limits are a resource budget the operator approves with the proposal, not
+        # authority; the schema bounds them and spending is checked above.
         self.engine.validate_agent(config)
         declared = self.engine.provider(config).capabilities.models
         if any(m not in declared for m in config.allowed_models) or (
@@ -259,7 +247,7 @@ class Architect:
                 "model_routing": "Set model to the default. Optionally restrict automatic "
                 "selection with allowed_models and set min_difficulty for demanding roles; "
                 "the operator decides whether automatic selection is on.",
-                "limits": self.engine.store.agent("arogo").limits.model_dump(),
+                "default_limits": Limits().model_dump(),
                 "approval": "Every creation needs explicit API approval of the immutable proposal.",
             }
         )

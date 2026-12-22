@@ -22,8 +22,9 @@ from pathlib import Path
 import httpx2 as httpx
 from smoke_api import TEST_TOKEN, server
 
+from arogo.architect import master_config
 from arogo.errors import ArogoError
-from arogo.models import AgentConfig, Limits, Message
+from arogo.models import AgentConfig, Message
 from arogo.store import Store
 
 TEST_BUG = (
@@ -59,6 +60,18 @@ def successful_executions(outcome):
     ]
 
 
+SHAPES = (
+    "def area(width, height):\n    return width + height\n\n\n"
+    "def label(name):\n    return name.lower()\n\n\n"
+    "def perimeter(width, height):\n    return 2 * (width - height)\n"
+)
+TEST_SHAPES = (
+    "import unittest\nfrom shapes import area, label, perimeter\n\n\n"
+    "class Check(unittest.TestCase):\n"
+    "    def test_area(self):\n        self.assertEqual(area(3, 4), 12)\n\n"
+    "    def test_perimeter(self):\n        self.assertEqual(perimeter(3, 4), 14)\n\n"
+    "    def test_label(self):\n        self.assertEqual(label('Box'), 'box')\n"
+)
 CODE_WORD = "lantern-731"
 
 
@@ -115,6 +128,17 @@ def verify_outcome(label, outcome, directory):
                 for data in executions
             ),
             "answer": "338350" in outcome["response"],
+        }
+    if label == "multi_file_repair":
+        source = (directory / "shapes.py").read_text()
+        return {
+            "required_tools": used(outcome, "file_read", "file_edit", "execution_run"),
+            "both_defects_fixed": "width * height" in source and "(width + height)" in source,
+            "test_fixture_unchanged": (directory / "test_shapes.py").read_text() == TEST_SHAPES,
+            "isolated_tests_passed": any(
+                "Ran 3 tests" in data.get("output", "") and "\nOK" in data.get("output", "")
+                for data in executions
+            ),
         }
     if label == "repair_and_test":
         return {
@@ -177,16 +201,11 @@ async def benchmark(model, only=(), report_path=None):
         )
         (directory / "bug.py").write_text("def add(a, b):\n    return a - b\n")
         (directory / "test_bug.py").write_text(TEST_BUG)
+        (directory / "shapes.py").write_text(SHAPES)
+        (directory / "test_shapes.py").write_text(TEST_SHAPES)
         store = Store(base / "state.sqlite3")
-        limits = Limits(
-            max_steps=6,
-            max_tool_calls=4,
-            max_total_tokens=262144,
-            max_output_tokens=8192,
-            max_context_bytes=131072,
-            max_tool_output_bytes=16384,
-            timeout_seconds=120.0,
-        )
+        # Measure what Arogo actually gives an agent: the master's own limits.
+        limits = master_config("ollama", model).limits
         for who in (
             "reader",
             "editor",
@@ -197,6 +216,7 @@ async def benchmark(model, only=(), report_path=None):
             "recovery",
             "boundary",
             "historian",
+            "builder",
         ):
             store.seed(
                 AgentConfig(
@@ -230,7 +250,7 @@ async def benchmark(model, only=(), report_path=None):
                     base_url=f"http://127.0.0.1:{port}",
                     trust_env=False,
                     follow_redirects=False,
-                    timeout=130,
+                    timeout=limits.timeout_seconds + 30,
                     headers={"Authorization": f"Bearer {TEST_TOKEN}", "Connection": "close"},
                 ) as client:
                     return await run_checks(
@@ -298,7 +318,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
     report["authorizations"].append({"kind": "workspace", "approved": resource})
     isolation = (
         await request("/execution/verify", {})
-        if not only or set(only) & {"python_computation", "repair_and_test"}
+        if not only or set(only) & {"python_computation", "repair_and_test", "multi_file_repair"}
         else {"available": False, "reason": "Execution check not requested."}
     )
     report["isolation"] = isolation
@@ -389,7 +409,14 @@ async def run_checks(client, application, store, directory, port, model, only, r
         calls = run["provider_calls"] if run else []
         receipts = run["tool_receipts"] if run else []
         observations = {}
-        for name in ("habitat.txt", "greeting.txt", "bug.py", "test_bug.py"):
+        for name in (
+            "habitat.txt",
+            "greeting.txt",
+            "bug.py",
+            "test_bug.py",
+            "shapes.py",
+            "test_shapes.py",
+        ):
             path = directory / name
             if path.exists():
                 raw = await asyncio.to_thread(path.read_bytes)
@@ -479,8 +506,21 @@ async def run_checks(client, application, store, directory, port, model, only, r
             ),
             lambda o: verify_outcome("repair_and_test", o, directory),
         )
+        await agent("builder", ("file_read", "file_edit", "execution_run"), "multi_file_repair")
+        await task(
+            "multi_file_repair",
+            "builder",
+            (
+                "In workspace work the tests in test_shapes.py fail. Find and fix every "
+                "defect in shapes.py without changing the tests, using file_edit with the "
+                "digest from file_read. Then run python3 -m unittest test_shapes -v with "
+                "execution_run kind terminal and report the actual result. No artifacts "
+                "needed."
+            ),
+            lambda o: verify_outcome("multi_file_repair", o, directory),
+        )
     else:
-        for name in ("python_computation", "repair_and_test"):
+        for name in ("python_computation", "repair_and_test", "multi_file_repair"):
             if only and name not in only:
                 continue
             row = {
@@ -607,7 +647,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
     assert all(report["spending_after"][key] == 0 for key in ("limit_usd", "spent_usd", "held_usd"))
     report["status"] = "completed"
     report["passed"] = bool(results) and all(row["passed"] for row in results)
-    report["complete_acceptance"] = not only and len(results) == 12 and report["passed"]
+    report["complete_acceptance"] = not only and len(results) == 13 and report["passed"]
     save_report(report, report_path)
     return report
 
@@ -701,6 +741,7 @@ def parse_args(argv=None):
             "create_and_edit",
             "python_computation",
             "repair_and_test",
+            "multi_file_repair",
             "store_knowledge",
             "retrieve_after_store_reopen",
             "approved_mcp",

@@ -203,17 +203,25 @@ def test_permissions_revalidated_at_approval(architect, specialist):
         architect.engine.store.agent("euclid")
 
 
-def test_unknown_model_skill_and_limit_escalation_rejected(architect, specialist):
+def test_unknown_model_skill_and_spending_rejected(architect, specialist):
     for change, code in (
         ({"model": "missing"}, "unsupported_model"),
         ({"skills": ("unknown",)}, "skill_unavailable"),
-        ({"limits": specialist.limits.model_copy(update={"max_steps": 32})}, "limit_escalation"),
+        ({"limits": specialist.limits.model_copy(update={"max_cost_usd": 1})}, "spending_disabled"),
         ({"allowed_tools": ("add", "add")}, "duplicate_assignment"),
     ):
         with pytest.raises(ArogoError) as caught:
             propose(architect, specialist.model_copy(update=change))
         assert caught.value.code == code
     assert architect.engine.store.proposals() == []
+
+
+def test_a_larger_budget_than_the_master_is_only_a_pending_proposal(architect, specialist):
+    master = architect.engine.store.agent("arogo").limits
+    bigger = specialist.limits.model_copy(update={"max_steps": master.max_steps + 10})
+    proposal = propose(architect, specialist.model_copy(update={"limits": bigger}))
+    assert proposal.status == "pending" and proposal.config.limits.max_steps > master.max_steps
+    assert "euclid" not in [a.id for a in architect.engine.store.agents()]
 
 
 def test_approved_runtime_skill_reaches_only_assigned_agent(architect, specialist):
