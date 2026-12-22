@@ -245,17 +245,26 @@ class Workspace:
 
     def makedirs(self, path):
         """Create the missing parent directories of path, one checked component at a time;
-        an existing link or file in the way fails when the next component is opened."""
+        an existing link or file in the way fails when the next component is opened.
+        Returns whether it created any; a failure after creating one has an effect."""
         names = parts(path)
-        for depth in range(1, len(names)):
-            with self.parent("/".join(names[:depth])) as (parent, absolute, name):
-                try:
-                    if parent is None:
-                        os.mkdir(absolute)
-                    else:
-                        os.mkdir(name, 0o700, dir_fd=parent)
-                except FileExistsError:
-                    pass
+        created = False
+        try:
+            for depth in range(1, len(names)):
+                with self.parent("/".join(names[:depth])) as (parent, absolute, name):
+                    try:
+                        if parent is None:
+                            os.mkdir(absolute)
+                        else:
+                            os.mkdir(name, 0o700, dir_fd=parent)
+                        created = True
+                    except FileExistsError:
+                        pass
+        except BaseException as exc:
+            if created:
+                exc.no_effect = False
+            raise
+        return created
 
     def write(self, path, data, expected=None):
         if len(data) > MAX_FILE:

@@ -1131,3 +1131,21 @@ def test_a_conflict_after_folders_were_created_is_uncertain(
     assert directory.joinpath("new", "dir").is_dir()  # The folders were made.
     assert not caught.value.no_effect
     assert recorded_statuses(engine) == ["uncertain"]
+
+
+def test_a_conflict_on_the_first_top_level_write_stays_without_effect(
+    engine, execution, tmp_path, monkeypatch
+):
+    from arogo.filesystem import Workspace
+
+    directory, _, context = staged_context(engine, tmp_path)
+    fake_backend(execution, monkeypatch, export({"a.txt": encoded("1")}))
+
+    def conflicting(self, path, data, expected=None):
+        raise ArogoError("file_conflict", "changed", no_effect=True, recoverable=True)
+
+    monkeypatch.setattr(Workspace, "write", conflicting)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.no_effect and caught.value.recoverable
+    assert recorded_statuses(engine) == ["failed"]

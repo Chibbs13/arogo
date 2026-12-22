@@ -140,7 +140,7 @@ estimate still stops before any tool runs.
 
 ### Review rounds before merge
 
-Seven medium code-review rounds found 23 issues; 22 were fixed, each with a
+Eight medium code-review rounds found 25 issues; 24 were fixed, each with a
 failing-first regression, and one (over-long paths) was already handled and is now
 tested (`49463b2` to the merge head): the verification check published
 files; protected names failed the whole run; folder, case and link conflicts were found
@@ -152,7 +152,7 @@ can before writing: changed files, case duplicates, files of any size or links w
 folder is needed, unreadable components. Only a change made between that check and the
 writes can still stop them partway; the receipt is then uncertain and never replayed.
 
-Checks at the merge head: native 514 passed, 15 skipped; WSL clone with real isolation 528
+Checks at the merge head: native 515 passed, 15 skipped; WSL clone with real isolation 529
 passed, 1 skipped; browser 31/31 (at `59c3d3b`, no frontend change since); Ruff,
 TypeScript, ESLint and the build clean.
 

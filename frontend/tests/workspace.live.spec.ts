@@ -194,8 +194,12 @@ test('a live engineering agent builds, tests, previews and resumes work in a per
     // Keep the failing run's measured calls and receipts: the disposable database is removed.
     let id = /"run_id":"([0-9a-f-]+)"/.exec(String(error))?.[1];
     if (!id) {  // An assertion failed after a reply: keep Forge's latest run.
-      const rows = await (await page.request.get(`${server.url}/agents/forge/messages`)).json().catch(() => []) as { run_id: string }[];
-      id = rows.at(-1)?.run_id;
+      try {
+        const rows: unknown = await (await page.request.get(`${server.url}/agents/forge/messages`)).json();
+        if (Array.isArray(rows)) id = (rows.at(-1) as { run_id?: string } | undefined)?.run_id;
+      } catch {
+        // No diagnostics; the original failure is reported below.
+      }
     }
     if (id) {
       const failed = await run(page.request, server.url, id).catch(() => null);

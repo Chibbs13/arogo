@@ -453,15 +453,15 @@ class ExecutionBackend:
     @staticmethod
     def publish(root, pending, originals):
         """Write a checked plan; each write is still digest-guarded itself."""
-        published = []
+        published, created = [], False
         for path, (data, digest) in pending.items():
             try:
-                root.makedirs(path)
+                created = root.makedirs(path) or created
                 root.write(path, data, originals.get(path))
             except BaseException as exc:
-                # Folders or files may already exist: the outcome is uncertain, not "none".
-                exc.no_effect = False
-                exc.recoverable = False
+                if published or created:  # Something exists now: uncertain, not "none".
+                    exc.no_effect = False
+                    exc.recoverable = False
                 raise
             published.append({"path": path, "sha256": digest})
         return published
