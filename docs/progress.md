@@ -1,6 +1,6 @@
 # Development progress
 
-`main` is `8e055b7`. Development resumed 2026-12-22.
+`main` is `5375c88`. Development resumed 2026-12-22.
 
 ## Direction (accepted 2026-12-21)
 
@@ -24,32 +24,40 @@ working software artifact on its own.
   verification command per agent. Merged after a compatibility review (no schema
   change; a copy of the real database loads with history, evidence and run details)
   and green CI.
+- PR #4 (`5375c88`): the four permission simplifications (registration is the host
+  grant, prose-free grant digests carried forward, startup isolation check that fails
+  closed, grouped Read/Write/Execute workspace access). See
+  [permissions-verification.md](permissions-verification.md).
 
-## Ready for merge: branch `permissions` (PR open, awaiting approval)
+## Current milestone: branch `workspaces` (persistent sandbox workspaces and panel)
 
-The four approved permission simplifications: registration is the host grant
-(`operator_grants` removed), grants approve authority rather than description prose
-(equivalent stored grants carried forward at startup), isolation verifies itself at
-startup and fails closed, and workspace access is granted as one proposal with
-distinct Read, Write and Execute levels. Native 462 / WSL 463 / real isolation 26 /
-browser 30/30 / smoke; see [permissions-verification.md](permissions-verification.md).
+Contract and decisions (operator-approved): see "Persistent sandbox workspaces" in
+[architecture.md](architecture.md). Acceptance: a live local agent is created,
+budgeted, granted grouped access, builds and tests a project, its files are reviewed
+and previewed in the panel, and a later conversation after a restart resumes in the
+same workspace; unauthorized access is refused; benchmark compared with the baseline.
+
+Done: publication of changed files, offline toolchains (64 processes, no swap),
+read-only workspace views and sandboxed preview, changed files in evidence, the
+workspace panel with live run progress (commits through `ee868ac`). Native suite
+487 passed; real isolation and browser suites pass (31/31).
+
+Baseline benchmark on `main` (x3, `qwen3:4b`): 34/42, 1,204 s, 308k/139k tokens, $0
+(`.local/benchmark/workspace-baseline-x3.json`).
 
 ## Exact next actions, in order
 
-1. Merge the `permissions` PR on operator approval.
-2. Persistent sandbox workspaces (approved). Define the contract first: where the
-   per-agent workspace lives, size limits, lifecycle and how it maps to the existing
-   workspace resource and grants.
-3. The approved UI concepts: not recorded in the repository; get them from the
-   operator.
-4. Token overestimate (measured 3.5–5.9 bytes per token, estimate assumes 1 plus
-   1,024 + 128 per message): test whether the installed Ollama can report an exact
+1. Finish the branch benchmark (`.local/benchmark/workspace-branch-x3.json`) and
+   compare it with the baseline.
+2. Run the live acceptance: `frontend/tests/workspace.live.spec.ts` with
+   `AROGO_LIVE_MODEL=qwen3:4b` and the live Playwright config; record the result in
+   `docs/workspaces-verification.md`.
+3. WSL suite, then a focused PR; merge on operator approval.
+4. Token overestimate (unchanged from before): test whether Ollama reports an exact
    prompt token count. No new calibration machinery.
-5. Then the software-engineering agent milestone.
 
 Environment notes: the normal app on port 8000 runs from `main`
-(`scripts\start-windows.cmd`). Starting `permissions` with real data rewrites
-equivalent grants to the new digest, which `main` would then treat as stale; the
-real database currently has no scoped grants. The real
+(`scripts\start-windows.cmd`). The real database has no scoped grants, so the
+stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
 database is at schema 9; its pre-migration backup is in `.local/benchmark/backup/`.
 WSL Chromium needs `libnspr4` before WSL browser tests can run.

@@ -67,17 +67,23 @@ other tools usable. Execution is not a command-filter sandbox.
 
 The process receives only credential-filtered staged input (500 entries/8 MiB),
 read-only system binaries/libraries, isolated PID/mount/user/network namespaces,
-no capabilities and no new privileges. The kernel enforces 256 MiB aggregate memory,
-16 processes, one CPU core and at most 30 seconds per execution. `/work` and `/tmp`
+no capabilities and no new privileges. The kernel enforces 256 MiB aggregate memory
+with no swap, 64 processes, one CPU core and at most 30 seconds per execution.
+Offline toolchains are available read-only: python3 with pytest, and node (with
+`/usr/share/nodejs`, so `node --test` works). There is no package installation. `/work` and `/tmp`
 are separate 16 MiB tmpfs mounts; all writes remain in memory, with no writable host
 bind. Two executions can run concurrently. The network namespace has no host route.
 
 Combined program output is limited to 64 KiB. Output is available after completion,
-not streamed. Up to ten predeclared artifacts (256 KiB each) can be validated and
-published using original workspace digests. The export is untrusted, even though
-the runner is supplied by Arogo. Artifact parent directories must already exist
-in the approved workspace. Cancellation stops the entire cgroup, including
-descendants. A runtime limit remains if the application crashes. Restart marks
+not streamed. When the program succeeds, every regular file it created or changed
+(up to 100 files, 256 KiB each, 2 MiB in all) is published to the workspace;
+nothing is published after a failure, a limit or cancellation. Links and special
+files are skipped and deletions are not applied; both are reported. Caches
+(`__pycache__`, `.pytest_cache`) are not published. The export is untrusted, even
+though the runner is supplied by Arogo: the host revalidates every path and size,
+creates missing folders one checked component at a time, and writes nothing if any
+file changed in the workspace during the run (`file_conflict`). Cancellation stops
+the entire cgroup, including descendants. A runtime limit remains if the application crashes. Restart marks
 unfinished executions/side effects uncertain and never repeats them.
 
 ## HTTP scopes

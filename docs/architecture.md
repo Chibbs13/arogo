@@ -736,7 +736,7 @@ Execution has one Linux/WSL backend, not an unrestricted Windows fallback. It ch
 actual cgroup CPU/memory/PID ceilings before untrusted code, then uses bubblewrap
 namespaces, no capabilities/new privileges and no network. Filtered input/system
 libraries are read-only; bounded tmpfs holds writes. The host validates untrusted
-exports and publishes only planned artifacts against original digests. Entire
+exports and publishes the files a successful program changed against original digests. Entire
 cgroups stop on cancellation and kernel runtime bounds survive application failure.
 Missing isolation fails closed. Output is bounded and available after completion.
 
@@ -910,3 +910,35 @@ permission abstraction and no second authorization path.
 
 Unchanged and still explicit: agent creation, resource approval (workspaces, HTTPS,
 MCP host trust), every tool grant, spending and cloud context sharing.
+
+## Persistent sandbox workspaces (operator-approved, 2026-12-22)
+
+The approved workspace resource is the persistent workspace: its files live on the
+host, outlive conversations and restarts, and are reached only through the existing
+grants and gateway. No second store, engine or orchestration path was added.
+
+- **Publication (chosen over a read-write bind mount).** Execution still runs on a
+  staged copy in tmpfs. After a successful run the host copies back every regular
+  file the program created or changed, within count and size limits, after
+  revalidating each path and checking that no workspace file changed meanwhile. The
+  model-declared `artifacts` list is removed. The sandbox never writes host disk, so
+  links, special files, partial writes on cancel and Windows drive semantics cannot
+  reach the workspace. Deletions are reported, not applied.
+- **Dependencies (offline toolchains, chosen over registry installs).** python3 with
+  pytest and node are mounted read-only; the process limit is 64 and swap is off, so
+  the 256 MiB memory limit is real. Installing packages from a registry would be a new
+  external-network path with its own approval; it is not part of this milestone.
+- **Preview (sandboxed frame, chosen over a second origin).** `/workspaces/{id}/preview`
+  returns a capability URL whose token is an HMAC of the workspace's approval digest
+  under a key that rotates on login and logout; re-approval or a new session ends it.
+  The frame has no `allow-same-origin` and the response CSP repeats the sandbox, so
+  the page has an opaque origin: no cookies, storage, parent access or API access,
+  and `connect-src 'none'`. The preview route serves only GET/HEAD of regular files.
+- **Views.** Files, file content and the per-agent execution list are read-only
+  operator views of approved workspaces and receipts; they grant no tool authority.
+- **Interface.** The workspace panel (Preview, Files, Terminal) appears only for an
+  agent with an active workspace grant. Running replies show their real receipts as
+  steps; completion evidence lists the files a reply changed.
+
+The `execution_run` and `file_create` authority changed, so their earlier grants are
+stale and fail closed until re-approved; no stored data changed shape.
