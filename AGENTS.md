@@ -11,9 +11,10 @@ Start with `skills/platform-build/SKILL.md`. Load companion skills only as neede
 - `build-chat-ui`: messaging interface and interaction design.
 - `verify-build`: tests, debugging, review and evidence for completion claims.
 
-Current scope is Phase 5A: authenticated, scoped filesystem, memory, isolated
-execution, HTTP and approved MCP tools. Do not begin Phase 5B. Local remains the
-default; application and run spending limits default to $0.
+Current work and its order are in `docs/progress.md`: close Phase 5A, then the
+hybrid-architecture roadmap. Merges and major architectural changes need operator
+approval. Billing, model routing and token calibration are frozen (maintain, do not
+extend). Local remains the default; application and run spending limits default to $0.
 Model selection never grants tools, skills or permissions. Keep provider
 logic behind the shared contract; deny unknown capabilities and permissions. Never
 silently select a paid provider. Skills are instructions only and never grant tools.

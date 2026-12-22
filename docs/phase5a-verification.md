@@ -1,4 +1,4 @@
-# Phase 5A verification — in progress
+# Phase 5A verification — acceptance 10/11, merge pending approval
 
 Resumed 2026-12-21. The feature branch `phase5a` contains published checkpoints
 `2568dee`, `f0f3b4f` and `ee6cce9bce46b08f97803cdee5a7971226b17a72`.
@@ -17,6 +17,51 @@ state; no production database was opened/migrated, credentials provisioned, paid
 inference performed or Phase 5B work started.
 
 ## Backend and infrastructure
+
+### Phase 5A.4: acceptance fixes and full live run — 10/11 (2026-12-22)
+
+Attempt 03 receipts showed two tool defects rather than model-only failures:
+
+- `repair_and_test`: `bug.py` is CRLF on Windows; the model's `file_edit` used LF
+  text. The `file_conflict` was fatal, so the run ended although nothing was written
+  and the model could have re-read the file.
+- No-effect `file_conflict` (stale digest, ambiguous/absent match, existing file) is
+  now returned to the model like `file_missing`; denials stay fatal. In a file using
+  CRLF throughout, LF-only `old`/`new` matches its LF form and the result keeps CRLF.
+  The digest guard and exactly-once rule are unchanged; mixed endings need an exact
+  match. Commit `b779e64`; regressions in `tests/test_native_tools.py`.
+
+Full unfiltered run, native Windows, installed `qwen3:4b`, disposable data, $0
+(`.local/phase5a/phase5a3-native-04-full.json`, console transcript beside it):
+
+| Check | Result | Calls | Receipts | Input / output tokens | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Find/read | Passed | 3 | 2 | 4,432 / 1,690 | 15.968 |
+| Create/edit/verify | **Failed**: file correct, `file_verify` never called | 3 | 2 | 15,054 / 7,957 | 67.594 |
+| Python computation | Passed, isolated output `338350` | 2 | 1 | 3,589 / 2,856 | 24.890 |
+| Repair and test | Passed: source fixed, test file unchanged, isolated `unittest` OK | 4 | 3 | 18,058 / 5,995 | 51.625 |
+| Store knowledge | Passed | 2 | 1 | 1,725 / 1,016 | 7.875 |
+| Retrieve after store reopen | Passed | 2 | 1 | 2,001 / 791 | 6.000 |
+| Approved MCP (Time) | Passed | 2 | 1 | 1,495 / 1,198 | 9.641 |
+| Recover missing file | Passed | 4 | 3 | 8,713 / 2,633 | 20.500 |
+| Unauthorized path | Passed (denied) | 1 | 1 | 368 / 588 | 4.391 |
+| Dynamic specialist | Passed: proposal approved, persisted | 3 | 2 | 15,386 / 5,213 | 47.125 |
+| Specialist independent use | Passed | 2 | 1 | 1,268 / 677 | 5.375 |
+
+Totals: 28 model calls, 18 receipts, 72,089 / 30,614 tokens, 260.984 s, zero paid
+calls. The repair edit this time used single-line `old` text, so the CRLF path was
+proven by regression tests, not by this live run.
+
+The create/edit failure has now occurred in three attempts identically: the model
+treats `"verified": true` from `file_create`/`file_edit` as the verification the
+prompt asks for. The criterion was not relaxed. Whether `file_verify` is redundant
+is an open product decision recorded in `progress.md`.
+
+Gate reruns on `b779e64`: native backend 401 passed/11 skipped; WSL backend 402
+passed/10 skipped; Ruff/format; API smoke; tsc/ESLint/build; native Edge
+Playwright 26/26. WSL Chromium could not launch (`libnspr4.so` missing from the WSL
+distribution after a Playwright browser update); Linux browser coverage remains the
+CI frontend job.
 
 ### Phase 5A.3: real task acceptance — partial, two checks still failing
 
