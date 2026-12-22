@@ -607,7 +607,19 @@ runs. No inference call or tokenizer is involved.
   after the request, so the probe in ignored `.local/token-calibration` should be
   repeated after Ollama upgrades.
 - Added messages are still counted at one byte per token, so estimates stay several
-  times above actual.
+  times above actual, except the base call's own response (below).
+
+**The base call's own response (operator-approved, 2026-12-22).** The next step re-sends
+the previous step's response, reasoning included. Counted in bytes, a 6,488-token
+reasoning step made the next estimate 32,054 against 8,434 actual, so qwen3:4b's 32K
+window left 714 output tokens and live runs ended with `output_limit`. When the base is
+the latest model call of its run and the first added message is an assistant message,
+that message is its response; Ollama measured those generated tokens (thinking included)
+as `eval_count`. It is bounded by that output count plus 25% and 128 tokens, plus 64 per
+model tool call, for re-rendering by the chat template; host-attached verification calls
+and provider state are added in bytes; its byte bound stays the ceiling. Every other
+added message, including tool results, keeps the byte bound, and the actual-above-
+estimate check still stops a run. The same table and code path; no new calibration.
 
 ### Stopping a reply
 

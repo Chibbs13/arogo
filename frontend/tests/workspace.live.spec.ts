@@ -7,7 +7,8 @@ import { root, startServer } from './server';
 
 // Live acceptance for persistent workspaces: one explicitly selected local model, $0,
 // disposable data. Nothing here is mocked: the agent, isolation and files are real.
-const output = path.join(root, '.local/workspaces/live');
+// Each predetermined attempt keeps its own evidence, passed or failed.
+const output = path.join(root, '.local/workspaces/live', process.env.AROGO_LIVE_ATTEMPT ?? 'latest');
 type Run = { status: string; evidence: { verification: { passed: boolean; current: boolean; command: string | null } | null; files?: { path: string }[] };
   provider_calls: { input_tokens: number; output_tokens: number; cost_usd: number }[];
   tool_receipts: { tool: string; call_id: string; status: string; arguments: string | null; result?: string | null; dispatched_at: string | null; finished_at: string | null }[] };
