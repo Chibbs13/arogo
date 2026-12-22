@@ -30,7 +30,20 @@ Open:
 - Push `phase5a`, confirm CI, merge (approved by the operator on green CI).
 - WSL Chromium needs `libnspr4` (system package) before WSL browser tests can run.
 
-## Current milestone: capability benchmark (branch `benchmark`)
+## Done on branch `compaction` (not merged)
+
+- Context compaction: full histories leave out their oldest runs instead of failing.
+  `long_conversation` 0/3 → 3/3.
+- Execution budgets: defaults 20 steps / 20 tool calls / 600 s; no master ceiling.
+  Not the failing constraint on the benchmark (`multi_file_repair` 0/3 before and
+  after: the model claimed tests passed without running them).
+- Stored agents, including the real master, keep their old limits until the operator
+  changes them; settings in the UI are the next item.
+
+Next: agent settings in the frontend (model, instructions, tools, skills, limits)
+for every agent including the master, reusing existing APIs.
+
+## Capability benchmark (branch `benchmark`, included in `compaction`)
 
 Approved ahead of compaction and limits. `--repeat` aggregates pass rates, tokens,
 time, tool calls and failure categories. Baseline on the merged architecture with

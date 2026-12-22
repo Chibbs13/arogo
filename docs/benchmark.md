@@ -51,6 +51,23 @@ context) with a code word in the newest; the agent must answer it. Same session:
 
 Tasks without earlier history send identical requests, so compaction cannot affect them.
 
+## Execution budgets (`9dae521`)
+
+The harness now uses the limits the master grants (before: 6 steps, 4 tool calls,
+120 s; after: 20, 20, 600 s). New task `multi_file_repair`: two defects in
+`shapes.py`, three tests, checked by an isolated `unittest` run.
+
+| | multi_file_repair | Full runs (3×), other 12 tasks |
+| --- | --- | --- |
+| Before | 0/3: both defects fixed; claimed "All tests passed" without running them | — |
+| After | 0/3, same behaviour | Unchanged: find/read 0/3, create/edit 0/3 (`output_limit`), 10 others 3/3 |
+
+Full run after: 30/39 task attempts (76.9%; the new task adds three failures).
+
+**Main open capability problem: unverified completion claims.** `qwen3:4b` repeatedly
+reports success for steps it did not perform (tests, reads). The independent checks
+catch this, but a software-engineering agent must not do it.
+
 ## Reading these numbers
 
 - Sampling is temperature 0, as in production. Within one Ollama runner state a

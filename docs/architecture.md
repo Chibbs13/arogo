@@ -809,3 +809,23 @@ benchmark shows a need. Known cost: the conservative Ollama bound (bytes + overh
 overestimated a long history 6.7× (24,464 vs 3,677 actual tokens), so only 13 of 82
 messages were sent. A tighter but still safe bound would let agents keep far more
 history; it belongs to the frozen calibration area and needs a separate decision.
+
+## Execution budgets: practical defaults, no master ceiling
+
+New agents defaulted to 4 steps, 2 tool calls and 10 s, and `Architect.validate`
+refused any specialist limit above the master's (6 steps, 4 tool calls, 120 s). Even a
+two-file repair needs four or five tool calls, and a software task many more.
+
+Defaults are now 20 steps, 20 tool calls, 600 s, 8,192 output and 262,144 total tokens
+per run (maxima 100, 100, one hour). The master uses the defaults. The run's token
+budget and wall-clock timeout are the real bounds; step and tool-call counts are
+backstops; the operator can stop any run. A specialist's limits are a resource budget
+shown in its proposal and approved by the operator, not authority, so the ceiling is
+gone. Spending stays $0 and is still enforced. Stored agents keep their limits; the
+operator changes them explicitly.
+
+Measured honestly: on the benchmark the old caps were never the failing constraint
+(no `tool_limit` or `step_limit` in 52 baseline-and-after task runs). The new
+`multi_file_repair` task failed 0/3 before and after: the model fixed both defects but
+claimed the tests passed without running them. The reform matters for real work and
+the next milestone, not for these tasks.
