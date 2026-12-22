@@ -89,6 +89,24 @@ def test_full_history_leaves_out_the_oldest_runs_but_keeps_them(engine, store):
     assert store.context_starts() == {}  # No hidden boundary was set.
 
 
+def test_compaction_keeps_the_newest_runs_that_fit_with_few_checks(store):
+    for number in range(500):
+        run = store.start("pip", f"note {number}")
+        store.append("pip", run, Message(role="assistant", content=f"ok {number}"))
+        store.finish(run, "succeeded")
+    current = store.start("pip", "now")
+    calls = []
+
+    def fits(messages):
+        calls.append(len(messages))
+        return len(messages) <= 21  # Ten earlier runs plus the current message.
+
+    kept = [m.content for _, m in store.context_rows("pip", current, fits)]
+    assert kept[0] == "note 490" and kept[-1] == "now" and len(kept) == 21
+    assert len(calls) <= 10  # Binary search, not one check per run.
+    assert [m.content for _, m in store.context_rows("pip", current, lambda m: False)] == ["now"]
+
+
 def test_a_reply_that_outgrows_the_limit_still_stops(engine, store):
     pip = store.agent("pip")
     limits = pip.limits.model_copy(update={"max_context_bytes": 2_000})

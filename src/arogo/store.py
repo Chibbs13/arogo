@@ -161,10 +161,18 @@ class Store:
             if row["run_id"] != run_id:
                 message = message.model_copy(update={"thinking": None, "provider_state": None})
             messages.append((row["run_id"], row["id"], message))
-        while messages and messages[0][0] != run_id and not fits([m for _, _, m in messages]):
-            oldest = messages[0][0]
-            messages = [item for item in messages if item[0] != oldest]
-        return [(message_id, message) for _, message_id, message in messages]
+        # Candidate cuts are run starts; the current run is never cut. Leaving out more
+        # can only help, so binary search finds the fewest earlier runs to leave out.
+        starts = [i for i, item in enumerate(messages) if i == 0 or item[0] != messages[i - 1][0]]
+        low, high = 0, max(len(starts) - 1, 0)
+        while low < high:
+            middle = (low + high) // 2
+            if fits([m for _, _, m in messages[starts[middle] :]]):
+                high = middle
+            else:
+                low = middle + 1
+        kept = messages[starts[low] :] if starts else messages
+        return [(message_id, message) for _, message_id, message in kept]
 
     def history(
         self,
