@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from arogo.engine import Engine
+from arogo.execution import ExecutionBackend
 from arogo.models import AgentConfig
 from arogo.providers import DeterministicProvider
 from arogo.store import Store
@@ -32,6 +33,17 @@ def operator_client(monkeypatch):
         )
 
     monkeypatch.setattr(TestClient, "__init__", init)
+
+
+@pytest.fixture(autouse=True)
+def no_isolation_probe(monkeypatch):
+    """Routine tests never launch WSL or systemd at startup; execution stays disabled
+    exactly as when verification fails. Startup tests opt back in explicitly."""
+
+    async def skipped(self):
+        return None
+
+    monkeypatch.setattr(ExecutionBackend, "startup_check", skipped)
 
 
 @pytest.fixture(autouse=True)

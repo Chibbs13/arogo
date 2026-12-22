@@ -14,6 +14,7 @@ from arogo.api import create_app
 from arogo.architect import master_config
 from arogo.cloud import CloudModel, CloudProvider
 from arogo.errors import ArogoError
+from arogo.execution import ExecutionBackend
 from arogo.models import AgentConfig, Message, ProviderResponse, ToolCall, Usage
 from arogo.providers import DeterministicProvider
 from arogo.speech import OfflineSpeech
@@ -233,6 +234,11 @@ def main():
         providers["openai"] = CloudProvider(
             "openai", [offer], httpx.AsyncClient(transport=httpx.MockTransport(respond))
         )
+
+    async def no_probe(self):
+        return None  # Browser tests never launch WSL; execution stays disabled.
+
+    ExecutionBackend.startup_check = no_probe
     app = create_app(
         args.db,
         providers=providers,

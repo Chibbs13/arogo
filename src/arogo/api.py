@@ -1,7 +1,7 @@
 import asyncio
 import os
 import sqlite3
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import asdict
 from importlib.resources import files
 from pathlib import Path
@@ -176,6 +176,9 @@ def create_app(
             execution = ExecutionBackend(store)
             engine.tools.tools.update({tool.name: tool for tool in execution.tools()})
             app.state.execution = execution
+            # Verified in the background so startup never waits on WSL; until it passes,
+            # execution_run reports unavailable and cannot be assigned or run.
+            app.state.isolation_check = asyncio.create_task(execution.startup_check())
             web = WebRetrieval()
             engine.tools.tools.update({tool.name: tool for tool in web.tools()})
             integration = MCPIntegration(store)
@@ -222,6 +225,9 @@ def create_app(
             try:
                 yield
             finally:
+                app.state.isolation_check.cancel()
+                with suppress(asyncio.CancelledError):
+                    await app.state.isolation_check
                 await app.state.runs.close()
 
     app = FastAPI(title="Arogo", version="0.1.0", lifespan=lifespan)

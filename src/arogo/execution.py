@@ -23,6 +23,12 @@ from .sandbox_runner import RUNNER
 from .tools import Result, Tool
 
 OUTPUT_LIMIT = 65_536
+FAILED = (
+    "OS isolation verification failed; arbitrary execution stays disabled. "
+    "Check bubblewrap, the systemd user manager and cgroup limits"
+    + (" in your default WSL distribution" if os.name == "nt" else "")
+    + ", then retry verification."
+)
 EXPORT_LIMIT = 4 * 1024 * 1024
 
 
@@ -85,9 +91,17 @@ class ProcessOutput(Model):
 class ExecutionBackend:
     def __init__(self, store):
         self.store = store
-        self.reason = "OS isolation has not been verified; ask the operator to verify execution."
+        self.reason = "OS isolation has not been verified yet; arbitrary execution is disabled."
         self.active = {}
         self.capacity = asyncio.Semaphore(2)
+        self.checking = asyncio.Lock()
+
+    async def startup_check(self):
+        """Run at every application start; any failure leaves execution disabled."""
+        try:
+            await self.verify()
+        except Exception:
+            self.reason = FAILED  # Already set by verify; kept explicit for any other error.
 
     def unavailable(self):
         return self.reason
@@ -255,13 +269,14 @@ class ExecutionBackend:
             raise ArogoError(
                 "execution_busy", "Stop active executions before verifying the backend again.", 409
             )
-        self.reason = (
-            "OS isolation verification failed; arbitrary execution stays disabled. "
-            "Check bubblewrap, the systemd user manager and cgroup limits"
-            + (" in your default WSL distribution" if os.name == "nt" else "")
-            + ", then retry verification."
-        )
+        async with self.checking:
+            return await self._verify()
+
+    async def _verify(self):
+        # Fail closed while checking; anything but proven isolation ends as FAILED.
+        self.reason = "OS isolation is being verified; arbitrary execution is disabled until then."
         unit = "arogo-probe-" + uuid4().hex
+        verified = False
         try:
             with tempfile.TemporaryDirectory(prefix="arogo-probe-") as directory:
                 mapped = await self.linux_path(Path(directory))
@@ -276,8 +291,8 @@ class ExecutionBackend:
                 )
                 code, output = await self.utility(self.command(unit, mapped, "python", program, 5))
                 if code or json.loads(output).get("output", "").strip() != "AROGO_ISOLATED":
-                    return {"available": False, "reason": self.reason}
-                self.reason = None
+                    return {"available": False, "reason": FAILED}
+                verified = True
                 return {
                     "available": True,
                     "backend": "systemd-cgroup+bubblewrap",
@@ -288,8 +303,9 @@ class ExecutionBackend:
                     "max_seconds": 30,
                 }
         except (OSError, TimeoutError, ArogoError, ValueError):
-            return {"available": False, "reason": self.reason}
+            return {"available": False, "reason": FAILED}
         finally:
+            self.reason = None if verified else FAILED
             await self.stop_unit(unit)
 
     async def stop_unit(self, unit):

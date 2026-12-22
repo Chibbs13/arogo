@@ -11,6 +11,7 @@ from test_native_tools import grant, invoke
 
 from arogo.errors import ArogoError
 from arogo.execution import ExecutionBackend, RunProgram
+from arogo.providers import DeterministicProvider
 from arogo.resources import WorkspaceApproval, approve_workspace
 from arogo.tools import ToolContext
 
@@ -576,3 +577,89 @@ def test_real_isolation_stops_resource_abuse_and_artifact_escape(
         assert not execution.active
 
     asyncio.run(check())
+
+
+REAL_STARTUP_CHECK = ExecutionBackend.startup_check  # Captured before conftest stubs it.
+
+
+def isolation_probe(monkeypatch, outcome):
+    """Fake only the subprocess boundary; the real verification logic runs."""
+    monkeypatch.setattr(ExecutionBackend, "startup_check", REAL_STARTUP_CHECK)
+    calls = []
+
+    async def utility(self, arguments):
+        calls.append(arguments)
+        if "wslpath" in arguments[0]:
+            return 0, "/mnt/c/probe\n"
+        if "systemctl" in arguments[0]:
+            return 0, ""
+        if outcome == "error":
+            raise RuntimeError("unexpected probe failure")
+        if outcome == "slow":
+            await asyncio.sleep(60)
+        output = "AROGO_ISOLATED\n" if outcome == "isolated" else "network escaped"
+        return 0, json.dumps({"output": output})
+
+    monkeypatch.setattr(ExecutionBackend, "utility", utility)
+    return calls
+
+
+def settle(api, app):
+    async def wait(task):
+        await task
+
+    api.portal.call(wait, app.state.isolation_check)
+
+
+def started(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from arogo.api import create_app
+
+    app = create_app(tmp_path / "startup.db", providers={"deterministic": DeterministicProvider()})
+    return app, TestClient(app, base_url="http://127.0.0.1")
+
+
+def test_startup_verifies_isolation_without_an_operator_click(tmp_path, monkeypatch):
+    calls = isolation_probe(monkeypatch, "isolated")
+    app, client = started(tmp_path)
+    with client as api:
+        settle(api, app)
+        assert app.state.execution.unavailable() is None
+        tools = {t["name"]: t for t in api.get("/tools").json()["tools"]}
+        assert tools["execution_run"]["assignable"]
+    assert any("systemctl" in c[0] for c in calls)  # The probe unit was stopped.
+
+
+@pytest.mark.parametrize("outcome", ["escaped", "error"])
+def test_failed_startup_verification_keeps_execution_disabled(tmp_path, monkeypatch, outcome):
+    isolation_probe(monkeypatch, outcome)
+    app, client = started(tmp_path)
+    with client as api:
+        settle(api, app)
+        assert "bubblewrap" in app.state.execution.unavailable()
+        tools = {t["name"]: t for t in api.get("/tools").json()["tools"]}
+        assert not tools["execution_run"]["assignable"]
+
+
+def test_shutdown_during_startup_verification_fails_closed(tmp_path, monkeypatch):
+    isolation_probe(monkeypatch, "slow")
+    app, client = started(tmp_path)
+    with client:
+        assert app.state.execution.unavailable()
+    assert app.state.isolation_check.cancelled() or app.state.isolation_check.done()
+    assert app.state.execution.unavailable()
+
+
+def test_execution_stays_disabled_while_isolation_is_being_checked(tmp_path, monkeypatch):
+    isolation_probe(monkeypatch, "slow")
+    app, client = started(tmp_path)
+    with client as api:
+
+        async def pause():
+            await asyncio.sleep(0.05)
+
+        api.portal.call(pause)
+        assert "being verified" in app.state.execution.unavailable()
+        tools = {t["name"]: t for t in api.get("/tools").json()["tools"]}
+        assert not tools["execution_run"]["assignable"]
