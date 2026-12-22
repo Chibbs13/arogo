@@ -12,6 +12,7 @@ import hashlib
 import json
 import platform
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -111,16 +112,17 @@ def verify_outcome(label, outcome, directory):
 
 
 def save_report(report, path):
-    report["totals"] = {
-        key: sum(row.get(key, 0) for row in report["tasks"])
-        for key in (
-            "model_calls",
-            "tool_calls",
-            "input_tokens",
-            "output_tokens",
-            "duration_seconds",
-        )
-    }
+    if "tasks" in report:
+        report["totals"] = {
+            key: sum(row.get(key, 0) for row in report["tasks"])
+            for key in (
+                "model_calls",
+                "tool_calls",
+                "input_tokens",
+                "output_tokens",
+                "duration_seconds",
+            )
+        }
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + ".tmp")
@@ -582,10 +584,87 @@ async def run_checks(client, application, store, directory, port, model, only, r
     return report
 
 
+def failure_category(row):
+    """One stable label per failed task: the error code, else the failed check names."""
+    if row["passed"]:
+        return None
+    if row.get("unavailable"):
+        return "unavailable"
+    if row.get("error"):
+        return "error:" + row["error"]["code"]
+    if row.get("approval_error"):
+        return "approval"
+    failed = sorted(name for name, ok in row.get("checks", {}).items() if not ok)
+    return "check:" + "+".join(failed) if failed else "check:none"
+
+
+def summarize(runs):
+    """Per-task and overall pass rates, cost and failure categories across repeated runs."""
+    metrics = ("model_calls", "tool_calls", "input_tokens", "output_tokens", "duration_seconds")
+    tasks = {}
+    for run in runs:
+        for row in run["tasks"]:
+            entry = tasks.setdefault(
+                row["task"], {"attempts": 0, "passes": 0, "failures": {}, "totals": {}}
+            )
+            entry["attempts"] += 1
+            entry["passes"] += bool(row["passed"])
+            if category := failure_category(row):
+                entry["failures"][category] = entry["failures"].get(category, 0) + 1
+            for key in metrics:
+                entry["totals"][key] = round(entry["totals"].get(key, 0) + row.get(key, 0), 3)
+    for entry in tasks.values():
+        entry["pass_rate"] = round(entry["passes"] / entry["attempts"], 3)
+        entry["mean"] = {k: round(v / entry["attempts"], 1) for k, v in entry["totals"].items()}
+    attempts = sum(e["attempts"] for e in tasks.values())
+    passes = sum(e["passes"] for e in tasks.values())
+    return {
+        "runs": len(runs),
+        "complete_runs": sum(run["status"] == "completed" for run in runs),
+        "all_passed_runs": sum(bool(run["passed"]) for run in runs),
+        "task_attempts": attempts,
+        "task_passes": passes,
+        "task_pass_rate": round(passes / attempts, 3) if attempts else 0.0,
+        "totals": {
+            k: round(sum(e["totals"].get(k, 0) for e in tasks.values()), 3) for k in metrics
+        },
+        "paid_calls": sum(run["paid_calls"] for run in runs),
+        "tasks": tasks,
+    }
+
+
+async def repeated(model, only, repeat, path):
+    """Run the whole benchmark `repeat` times on fresh disposable state; checkpoint each run."""
+
+    def git(*args):
+        result = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+        return result.stdout.strip() or None
+
+    report = {
+        "model": model,
+        "commit": git("rev-parse", "HEAD"),
+        "uncommitted_changes": bool(git("status", "--porcelain", "--untracked-files=no")),
+        "repeat": repeat,
+        "selected": list(only) or "all",
+        "sampling": "temperature 0; variance comes from inference nondeterminism",
+        "runs": [],
+    }
+    for index in range(repeat):
+        run = await benchmark(model, only, None)
+        report["runs"].append(run)
+        report["summary"] = summarize(report["runs"])
+        save_report(report, path)
+        print(json.dumps({"run": index + 1, "passed": run["passed"]}), flush=True)
+    return report
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument(
+        "--repeat", type=int, default=1, help="Fresh full runs to aggregate into pass rates."
+    )
     parser.add_argument(
         "--only",
         nargs="+",
@@ -604,6 +683,8 @@ def parse_args(argv=None):
         ),
     )
     args = parser.parse_args(argv)
+    if not 1 <= args.repeat <= 20:
+        parser.error("--repeat must be between 1 and 20")
     if args.report and args.report.exists():
         parser.error("Report already exists; choose a new filename to preserve previous evidence.")
     if (
@@ -624,6 +705,14 @@ def parse_args(argv=None):
 if __name__ == "__main__":
     args = parse_args()
     print(f"Evidence report: {args.report.resolve()}", flush=True)
+    if args.repeat > 1:
+        summary = asyncio.run(repeated(args.model, args.only or (), args.repeat, args.report))[
+            "summary"
+        ]
+        for name, entry in summary["tasks"].items():
+            print(f"{name:28} {entry['passes']}/{entry['attempts']}  {entry['failures'] or ''}")
+        print(json.dumps({k: v for k, v in summary.items() if k != "tasks"}))
+        raise SystemExit(0)
     report = asyncio.run(benchmark(args.model, args.only or (), args.report))
     print(
         json.dumps(

@@ -188,6 +188,60 @@ def test_startup_failure_saves_actionable_error_without_inference(benchmark, tmp
     assert report["setup_error"]["message"] == "Application could not start"
 
 
+def row(task, passed, **extra):
+    base = {"task": task, "passed": passed, "model_calls": 2, "tool_calls": 1}
+    return base | {"input_tokens": 100, "output_tokens": 50, "duration_seconds": 1.5} | extra
+
+
+def test_summary_counts_pass_rates_costs_and_failure_categories(benchmark):
+    runs = [
+        {
+            "status": "completed",
+            "passed": False,
+            "paid_calls": 0,
+            "tasks": [
+                row("read", True),
+                row("edit", False, error={"code": "output_limit", "message": "x"}),
+            ],
+        },
+        {
+            "status": "completed",
+            "passed": False,
+            "paid_calls": 0,
+            "tasks": [
+                row("read", False, checks={"answer": True, "document_actually_read": False}),
+                row("edit", True),
+            ],
+        },
+    ]
+    summary = benchmark.summarize(runs)
+    assert summary["task_attempts"] == 4 and summary["task_passes"] == 2
+    assert summary["task_pass_rate"] == 0.5 and summary["all_passed_runs"] == 0
+    assert summary["tasks"]["read"]["failures"] == {"check:document_actually_read": 1}
+    assert summary["tasks"]["edit"]["failures"] == {"error:output_limit": 1}
+    assert summary["tasks"]["edit"]["mean"]["input_tokens"] == 100
+    assert summary["totals"]["duration_seconds"] == 6.0 and summary["paid_calls"] == 0
+
+
+def test_repeated_runs_use_fresh_state_and_checkpoint_a_summary(benchmark, api_harness, tmp_path):
+    path = tmp_path / "repeated.json"
+    report = asyncio.run(benchmark.repeated("deterministic-v1", ("find_and_read",), 2, path))
+    assert report == json.loads(path.read_text())
+    assert len(report["runs"]) == 2 and report["commit"]
+    assert report["runs"][0]["application_url"] != report["runs"][1]["application_url"]
+    task = report["summary"]["tasks"]["find_and_read"]
+    assert task["attempts"] == 2 and task["passes"] == 0
+    assert task["failures"] == {"check:document_actually_read+required_tools": 2}
+    assert report["summary"]["paid_calls"] == 0
+
+
+def test_cli_bounds_repeat(benchmark, tmp_path):
+    with pytest.raises(SystemExit):
+        benchmark.parse_args(
+            ["--model", "m", "--report", str(tmp_path / "r.json"), "--repeat", "0"]
+        )
+
+
 def test_cli_rejects_missing_durable_report_before_starting_application(benchmark):
     with pytest.raises(SystemExit) as caught:
         benchmark.parse_args(["--model", "qwen3:4b", "--only", "find_and_read"])
