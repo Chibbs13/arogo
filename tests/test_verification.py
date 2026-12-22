@@ -274,3 +274,30 @@ def test_settings_save_with_verification_before_isolation_is_verified(tmp_path):
         body["verification"] = {"workspace": "other", "command": "true"}
         outside = client.post("/agents/pip/profile", json=body)
         assert outside.status_code == 403 and outside.json()["error"]["code"] == "resource_denied"
+
+
+def receipt(call_id, effects, data, status="succeeded"):
+    return {
+        "call_id": call_id,
+        "status": status,
+        "effects": effects,
+        "result": json.dumps({"data": data}),
+        "arguments": json.dumps({"program": "python3 -m pytest"}),
+    }
+
+
+def test_files_published_by_an_execution_count_as_unchecked_changes():
+    from arogo.runs import evidence
+
+    wrote = receipt("c1", "execute", {"return_code": 0, "changed_files": [{"path": "a.py"}]})
+    tested = receipt("c2", "execute", {"return_code": 0, "changed_files": []})
+    assert evidence([wrote]) | {"verification": None} == {
+        "changed_files": True,
+        "executed_after_change": False,
+        "verification": None,
+    }
+    assert evidence([wrote, tested])["executed_after_change"]
+    # The operator's own check never invalidates itself, even if it wrote files.
+    check = receipt("verify-1", "execute", {"return_code": 0, "changed_files": [{"path": "x"}]})
+    found = evidence([wrote, check])
+    assert found["verification"]["passed"] and found["verification"]["current"]
