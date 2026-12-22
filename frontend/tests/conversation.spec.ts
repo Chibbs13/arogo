@@ -5,18 +5,18 @@ import { root, startServer } from './server';
 
 const screenshots = path.join(root, '.local/phase4b1/screenshots');
 
-test('a full conversation explains that a shorter request cannot help', async ({ page }) => {
+test('a conversation longer than the context keeps working and keeps its history', async ({ page }) => {
   const server = await startServer(undefined, false, false, true);
   try {
     await page.goto(`${server.url}/?agent=pip`);
+    const before = (await (await page.request.get(`${server.url}/agents/pip/messages`)).json()).length;
     const field = page.getByRole('textbox', { name: /^Message / });
     await field.fill('Hi'); await field.press('Enter');
-    const alert = page.getByRole('alert').filter({ hasText: 'This conversation is full' });
-    await expect(alert).toBeVisible();
-    await expect(alert).toContainText('Start a new conversation from the header');
-    await expect(page.getByText('Try a shorter or simpler request')).toHaveCount(0);
+    await expect(page.getByText('Hello. What would you like to make?')).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
     await page.reload();
-    await expect(page.getByRole('alert').filter({ hasText: 'This conversation is full' })).toBeVisible();
+    await expect(page.getByText(/Long note 0:/)).toBeVisible();  // Left out of context, not deleted.
+    expect((await (await page.request.get(`${server.url}/agents/pip/messages`)).json()).length).toBe(before + 2);
   } finally { await server.close(); }
 });
 
@@ -40,7 +40,7 @@ test('the operator starts a new conversation and the boundary stays visible', as
     const field = page.getByRole('textbox', { name: /^Message / });
     await field.fill('Fresh start'); await field.press('Enter');
     await expect(page.getByText('Hello. What would you like to make?')).toBeVisible();
-    await expect(page.getByRole('alert').filter({ hasText: 'This conversation is full' })).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
 
     await page.reload();
     await expect(divider).toBeVisible();

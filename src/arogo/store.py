@@ -126,10 +126,13 @@ class Store:
             )
 
     def context(self, agent_id: str, run_id: str, byte_limit: int) -> tuple[Message, ...]:
-        return tuple(m for _, m in self.context_rows(agent_id, run_id, byte_limit))
+        def fits(messages):
+            return sum(len(m.model_dump_json().encode()) for m in messages) <= byte_limit
+
+        return tuple(m for _, m in self.context_rows(agent_id, run_id, fits))
 
     def context_rows(
-        self, agent_id: str, run_id: str, byte_limit: int
+        self, agent_id: str, run_id: str, fits=lambda messages: True
     ) -> list[tuple[int, Message]]:
         """Model context with message IDs: history after the operator's conversation
         start, with thinking only from the current run.
@@ -138,6 +141,10 @@ class Store:
         Earlier runs' thinking stays persisted and visible in history, but is not resent:
         chat templates such as Qwen3 do not render it, and counting it exhausted the
         conservative preflight. Current-run thinking is kept for tool-turn continuity.
+
+        While `fits` rejects the messages, whole earlier runs are left out, oldest first,
+        so tool calls stay paired with their results. They remain in history. The current
+        run is always included; the caller enforces its own limits on it.
         """
         with self.connect() as db:
             rows = db.execute(
@@ -153,13 +160,11 @@ class Store:
             message = Message.model_validate_json(row["payload"])
             if row["run_id"] != run_id:
                 message = message.model_copy(update={"thinking": None, "provider_state": None})
-            messages.append((row["id"], message))
-        if sum(len(m.model_dump_json().encode()) for _, m in messages) > byte_limit:
-            raise ArogoError(
-                "context_limit",
-                "Conversation history is full; start a new conversation for this agent.",
-            )
-        return messages
+            messages.append((row["run_id"], row["id"], message))
+        while messages and messages[0][0] != run_id and not fits([m for _, _, m in messages]):
+            oldest = messages[0][0]
+            messages = [item for item in messages if item[0] != oldest]
+        return [(message_id, message) for _, message_id, message in messages]
 
     def history(
         self,

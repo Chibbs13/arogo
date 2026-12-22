@@ -184,14 +184,34 @@ class Engine:
             self.store.record_run_skills(run_id, loaded)
 
         limits = agent.limits
-        rows = self.store.context_rows(agent.id, run_id, limits.max_context_bytes)
-        ids = [message_id for message_id, _ in rows]
         first = Request(
             model=routing_agent.model,
             instructions=instructions,
-            messages=tuple(message for _, message in rows),
+            messages=(),
             tools=schemas,
             max_output_tokens=limits.max_output_tokens,
+        )
+
+        def context(request: Request, context_tokens: int, used: int):
+            """History that fits: earlier runs are left out, oldest first, until the request
+            fits the byte limit and the conservative input bound leaves the full output
+            budget (at most half the window) within the model window and the run budget."""
+            window = min(context_tokens, limits.max_total_tokens - used)
+            reserve = min(limits.max_output_tokens, context_tokens // 2)
+
+            def fits(messages):
+                candidate = replace(request, messages=tuple(messages))
+                return (
+                    len(candidate.context_bytes()) <= limits.max_context_bytes
+                    and self._conservative(provider, candidate) + reserve <= window
+                )
+
+            rows = self.store.context_rows(agent.id, run_id, fits)
+            ids = [message_id for message_id, _ in rows]
+            return replace(request, messages=tuple(message for _, message in rows)), ids
+
+        first, ids = context(
+            first, provider.model_capabilities(routing_agent.model).context_tokens, 0
         )
         # Deterministic selection once per run, from the registry discovered at startup.
         profiles = provider.profiles(provider_id)
@@ -236,15 +256,13 @@ class Engine:
         tool_calls = 0
         seen_call_ids: set[str] = set()
         for step in range(limits.max_steps):
-            request = replace(first, model=selection.model)
-            if step:
-                rows = self.store.context_rows(agent.id, run_id, limits.max_context_bytes)
-                ids = [message_id for message_id, _ in rows]
-                request = replace(request, messages=tuple(message for _, message in rows))
+            request, ids = context(
+                replace(first, model=selection.model), capabilities.context_tokens, used_tokens
+            )
             if len(request.context_bytes()) > limits.max_context_bytes:
                 raise ArogoError(
                     "context_limit",
-                    "Conversation is full; start a new conversation for this agent.",
+                    "This reply's own messages and tool results exceed the context limit.",
                 )
             input_tokens, prompt = self._estimate(agent, run_id, provider, request, ids)
             remaining = min(

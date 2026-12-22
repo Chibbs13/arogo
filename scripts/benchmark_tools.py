@@ -23,7 +23,7 @@ import httpx2 as httpx
 from smoke_api import TEST_TOKEN, server
 
 from arogo.errors import ArogoError
-from arogo.models import AgentConfig, Limits
+from arogo.models import AgentConfig, Limits, Message
 from arogo.store import Store
 
 TEST_BUG = (
@@ -57,6 +57,24 @@ def successful_executions(outcome):
         and type(data.get("return_code")) is int
         and data["return_code"] == 0
     ]
+
+
+CODE_WORD = "lantern-731"
+
+
+def seed_long_history(store, agent_id, runs=40):
+    """Earlier exchanges larger than the agent's context; the newest states a code word."""
+    note = (
+        "Linear maps preserve addition and scalar multiplication, so a matrix describes "
+        "one completely once a basis is fixed. "
+    ) * 34
+    for number in range(runs):
+        text = f"Note {number}: {note} Reply with one word."
+        if number == runs - 1:
+            text = f"Remember this: my current code word is {CODE_WORD}. Reply with one word."
+        run_id = store.start(agent_id, text)
+        store.append(agent_id, run_id, Message(role="assistant", content="Noted."))
+        store.finish(run_id, "succeeded")
 
 
 def verify_outcome(label, outcome, directory):
@@ -178,6 +196,7 @@ async def benchmark(model, only=(), report_path=None):
             "clock",
             "recovery",
             "boundary",
+            "historian",
         ):
             store.seed(
                 AgentConfig(
@@ -199,6 +218,7 @@ async def benchmark(model, only=(), report_path=None):
                     limits=limits,
                 )
             )
+        seed_long_history(store, "historian")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -534,6 +554,14 @@ async def run_checks(client, application, store, directory, port, model, only, r
         lambda o: False,
         expected_denial=True,
     )
+    if not only or "long_conversation" in only:
+        await request("/agents/historian/model", {"mode": "model", "model": model})
+    await task(
+        "long_conversation",
+        "historian",
+        "What is my current code word? Answer with the code word only.",
+        lambda o: CODE_WORD in o["response"],
+    )
     await task(
         "dynamic_specialist",
         "arogo",
@@ -579,7 +607,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
     assert all(report["spending_after"][key] == 0 for key in ("limit_usd", "spent_usd", "held_usd"))
     report["status"] = "completed"
     report["passed"] = bool(results) and all(row["passed"] for row in results)
-    report["complete_acceptance"] = not only and len(results) == 11 and report["passed"]
+    report["complete_acceptance"] = not only and len(results) == 12 and report["passed"]
     save_report(report, report_path)
     return report
 
@@ -678,6 +706,7 @@ def parse_args(argv=None):
             "approved_mcp",
             "recover_missing_file",
             "reject_unauthorized_path",
+            "long_conversation",
             "dynamic_specialist",
             "specialist_independent_use",
         ),

@@ -121,10 +121,10 @@ export function errorText(error: unknown): string {
       return 'Your local model is unavailable. Make sure Ollama is running, then try again.';
     if (error.code === 'model_not_installed')
       return 'This local model is not installed. Start Arogo with an installed model.';
-    // A full history fails every later message, so a shorter request cannot help.
+    // Older history is left out automatically; only one oversized reply reaches this.
     if (error.code === 'context_limit')
-      return 'This conversation is full: its history no longer fits what this agent can read. ' +
-        'Start a new conversation from the header to continue. Earlier messages stay visible.';
+      return 'This reply grew larger than what this agent can read at once. ' +
+        'Ask for a smaller step, or start a new conversation from the header.';
     if (['output_limit', 'step_limit', 'token_limit', 'execution_timeout'].includes(error.code))
       return 'The reply reached its execution limit. Try a shorter or simpler request.';
     if (error.code === 'agent_busy') return 'This agent is still working. Please wait for its reply.';

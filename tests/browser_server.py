@@ -254,7 +254,7 @@ def main():
 
         from arogo.store import Store
 
-        # Pip's history alone exceeds its 64 KiB context, so every new message fails.
+        # Pip's history alone exceeds its 64 KiB context; the oldest runs are left out.
         store = Store(args.db)
         store.seed(
             AgentConfig.model_validate_json(files("arogo").joinpath("demo.json").read_text())

@@ -94,9 +94,7 @@ def test_estimate_is_calibrated_from_the_previous_measured_call(calibrated, stor
     second = calls(store, result)[0]
     assert second["estimate_basis"] == "calibrated"
     assert second["input_tokens"] <= second["estimated_input_tokens"]
-    added = Request(
-        "m1", "", tuple(m for _, m in store.context_rows("atlas", "x", 10**6)[1:3]), (), 0
-    )
+    added = Request("m1", "", tuple(m for _, m in store.context_rows("atlas", "x")[1:3]), (), 0)
     assert second["estimated_input_tokens"] == (
         first["input_tokens"] + len(added.context_bytes()) + 128 * 2
     )

@@ -61,25 +61,43 @@ def test_new_conversation_and_model_choice_are_independent(store):
 
 
 def test_assessment_and_context_fit_see_only_the_new_conversation(engine, store):
-    run = store.start("pip", "Earlier " + "x" * 30_000)
+    run = store.start("pip", "Earlier " + "x" * 20_000)
     store.append("pip", run, Message(role="assistant", content="Noted."))
     store.finish(run, "succeeded")
     before = send(engine, "hello")["run"]["selection"]["estimated_input_tokens"]
     store.new_conversation("pip")
     after = send(engine, "hello")["run"]["selection"]["estimated_input_tokens"]
-    assert before > 30_000 > after
+    assert before > 20_000 > after
 
 
-def test_full_conversation_recovers_only_after_explicit_reset(engine, store):
-    for number in range(5):
+def test_full_history_leaves_out_the_oldest_runs_but_keeps_them(engine, store):
+    provider = Recording()
+    engine.providers["deterministic"] = provider
+    for number in range(8):
         run = store.start("pip", f"note {number} " + "x" * 15_000)
+        store.append("pip", run, Message(role="assistant", content=f"Noted {number}."))
         store.finish(run, "succeeded")
+    result = send(engine, "latest question")
+    assert result["response"] == "Offline demo: latest question"
+    sent = [m.content for m in provider.requests[-1].messages]
+    assert sent[-1] == "latest question" and sent[-2] == "Noted 7."
+    assert not any(c.startswith("note 0 ") for c in sent)  # Oldest run left out whole.
+    assert all(
+        sent.count(f"Noted {n}.") == any(c.startswith(f"note {n} ") for c in sent) for n in range(8)
+    )  # Never half a run.
+    assert len(store.history("pip")) == 8 * 2 + 2  # Nothing is deleted.
+    assert store.context_starts() == {}  # No hidden boundary was set.
+
+
+def test_a_reply_that_outgrows_the_limit_still_stops(engine, store):
+    pip = store.agent("pip")
+    limits = pip.limits.model_copy(update={"max_context_bytes": 2_000})
+    store.upgrade_agent(pip, pip.model_copy(update={"limits": limits}))
+    run = store.start("pip", "short earlier note")
+    store.finish(run, "succeeded")
     with pytest.raises(ArogoError) as caught:
-        send(engine, "New conversation please")
-    assert caught.value.code == "context_limit"
-    assert store.context_starts() == {}  # Chat text cannot move the boundary.
-    store.new_conversation("pip")
-    assert send(engine, "hello")["response"] == "Offline demo: hello"
+        send(engine, "y" * 3_000)
+    assert caught.value.code == "context_limit"  # The current run is never cut.
 
 
 def test_operator_endpoint_and_restart_persistence(tmp_path):
