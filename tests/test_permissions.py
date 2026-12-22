@@ -4,6 +4,7 @@ The expected outcomes are written out, not derived from the implementation, so t
 same table must hold before and after any simplification of the permission layers.
 """
 
+import asyncio
 import hashlib
 import json
 from dataclasses import replace
@@ -189,3 +190,29 @@ def test_startup_keeps_only_grants_for_the_identical_definition(tmp_path, config
             }
             assert decision(registry, agent, "memory_put") == "allowed"
             assert decision(registry, agent, "memory_get") == "tool_grant_required"
+
+
+def test_an_agent_cannot_reach_another_agents_workspace(app, config, tmp_path):
+    from arogo.models import ToolCall
+
+    registry = app.state.engine.tools
+    store = app.state.engine.store
+    (tmp_path / "theirs").mkdir()
+    approve_workspace(
+        store,
+        WorkspaceApproval(
+            id="theirs", path=str(tmp_path / "theirs"), read_only=False, approve=True
+        ),
+    )
+    # The probe agent holds file_create for its own workspace only.
+    store.seed(profile(config, "file_create", grant(registry, "file_create")))
+    agent = store.agent("probe")
+    run = store.start("probe", "Write elsewhere")
+    call = ToolCall(
+        id="c1", name="file_create", arguments={"workspace": "theirs", "path": "x", "content": "x"}
+    )
+    with pytest.raises(ArogoError) as caught:
+        asyncio.run(registry.invoke(agent, run, call, 16_384))
+    assert caught.value.code == "resource_denied"
+    assert not list((tmp_path / "theirs").iterdir())
+    assert store.run(run)["tool_receipts"][0]["status"] == "denied"

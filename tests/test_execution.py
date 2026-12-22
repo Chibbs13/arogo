@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import os
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -86,12 +87,15 @@ def test_isolation_command_has_kernel_limits_and_no_writable_host_bind():
         "--die-with-parent",
         "--clearenv",
         "--property=MemoryMax=268435456",
-        "--property=TasksMax=16",
+        "--property=MemorySwapMax=0",
+        "--property=TasksMax=64",
         "--property=KillMode=control-group",
         "--property=RuntimeMaxSec=3",
     ):
         assert required in command
     assert "--bind" not in command and "--ro-bind" in command
+    shared = command.index("/usr/share/nodejs")  # Node's own read-only runtime files only.
+    assert command[shared - 1] == "--ro-bind-try" and "/usr/share" not in command
     assert command.count("--size") == 2
     assert "memory.max" in command[command.index("-c") + 1]
     environment = ExecutionBackend.environment()
@@ -109,13 +113,29 @@ def fake_process(record, returncode=0):
     return SimpleNamespace(stdout=stream, returncode=returncode, wait=wait)
 
 
+def export(changed=None, **extra):
+    return {
+        "return_code": 0,
+        "output": "",
+        "changed": changed or {},
+        "skipped": [],
+        "problem": None,
+    } | extra
+
+
 @pytest.mark.parametrize(
     "record",
     [
-        {"return_code": 0, "output": "", "artifacts": {"unplanned.txt": "c2VjcmV0"}},
-        {"return_code": 0, "output": "x" * 65537, "artifacts": {}},
-        {"return_code": "0", "output": "", "artifacts": {}},
-        {"return_code": 0, "output": "", "artifacts": {"result.txt": "!invalid!"}},
+        export({"../escape.txt": "c2VjcmV0"}),
+        export({"./result.txt": "c2VjcmV0"}),
+        export({"__pycache__/x.pyc": "c2VjcmV0"}),
+        export({"result.txt": "!invalid!"}),
+        export({"result.txt": base64.b64encode(b"x" * 262_145).decode()}),
+        export({f"f{i}.txt": "eA==" for i in range(101)}),
+        export(output="x" * 65537),
+        export(return_code="0"),
+        export(skipped="not a list"),
+        {"return_code": 0, "output": "", "artifacts": {}},
     ],
 )
 def test_forged_exports_never_publish(engine, execution, tmp_path, monkeypatch, record):
@@ -138,12 +158,7 @@ def test_forged_exports_never_publish(engine, execution, tmp_path, monkeypatch, 
     monkeypatch.setattr(execution, "linux_path", mapped)
     with pytest.raises((ArogoError, ValueError)):
         asyncio.run(
-            execution.run(
-                RunProgram(
-                    workspace="work", kind="python", program="print(1)", artifacts=("result.txt",)
-                ),
-                context,
-            )
+            execution.run(RunProgram(workspace="work", kind="python", program="print(1)"), context)
         )
     assert not list(directory.iterdir()) and not execution.active
     with engine.store.connect() as db:
@@ -182,18 +197,6 @@ def test_staging_failure_never_leaves_a_running_execution(engine, execution, tmp
         assert db.execute("SELECT status FROM executions").fetchone()[0] == "failed"
 
 
-def test_artifact_aliases_are_normalized_and_duplicates_rejected():
-    value = RunProgram(workspace="work", kind="python", program="pass", artifacts=("./result.txt",))
-    assert value.artifacts == ("result.txt",)
-    with pytest.raises(ArogoError):
-        RunProgram(
-            workspace="work",
-            kind="python",
-            program="pass",
-            artifacts=("./result.txt", "result.txt"),
-        )
-
-
 def test_unconfirmed_cleanup_cannot_return_success(engine, execution, tmp_path, monkeypatch):
     _, _, context = staged_context(engine, tmp_path)
     execution.reason = None
@@ -206,7 +209,7 @@ def test_unconfirmed_cleanup_cannot_return_success(engine, execution, tmp_path, 
         return False
 
     async def launch(*args):
-        return fake_process({"return_code": 0, "output": "done", "artifacts": {}})
+        return fake_process(export(output="done"))
 
     monkeypatch.setattr(execution, "linux_path", mapped)
     monkeypatch.setattr(execution, "launch", launch)
@@ -226,7 +229,13 @@ def test_failed_receipt_write_cannot_erase_published_side_effects(
     _, _, context = staged_context(engine, tmp_path)
     execution.reason = None
     published = []
-    root = SimpleNamespace(write=lambda *args: published.append(args))
+
+    def missing(path):
+        raise ArogoError("file_missing", "missing", recoverable=True)
+
+    root = SimpleNamespace(
+        read=missing, makedirs=lambda path: None, write=lambda *args: published.append(args)
+    )
     monkeypatch.setattr("arogo.execution.Workspace", lambda _: root)
     monkeypatch.setattr(execution, "stage", lambda *args: {})
 
@@ -238,11 +247,7 @@ def test_failed_receipt_write_cannot_erase_published_side_effects(
 
     async def launch(*args):
         return fake_process(
-            {
-                "return_code": 0,
-                "output": "done",
-                "artifacts": {"result.txt": base64.b64encode(b"artifact").decode()},
-            }
+            export({"result.txt": base64.b64encode(b"artifact").decode()}, output="done")
         )
 
     def failed_record(*args):
@@ -254,12 +259,7 @@ def test_failed_receipt_write_cannot_erase_published_side_effects(
     monkeypatch.setattr(execution, "record", failed_record)
     with pytest.raises(OSError):
         asyncio.run(
-            execution.run(
-                RunProgram(
-                    workspace="work", kind="python", program="pass", artifacts=("result.txt",)
-                ),
-                context,
-            )
+            execution.run(RunProgram(workspace="work", kind="python", program="pass"), context)
         )
     assert published and not execution.active
     with engine.store.connect() as db:
@@ -291,7 +291,7 @@ def test_execution_output_is_agent_isolated_and_crash_recovery_is_uncertain(
     os.environ.get("AROGO_TEST_ISOLATION") != "1",
     reason="Explicit opt-in requires installed kernel isolation; never runs arbitrary host code",
 )
-def test_real_os_isolation_limits_artifacts_and_cleanup(engine, execution, tmp_path):
+def test_real_os_isolation_limits_publication_and_cleanup(engine, execution, tmp_path):
     async def check():
         assert (await execution.verify())["available"], execution.reason
         directory, _, context = staged_context(engine, tmp_path)
@@ -302,8 +302,7 @@ def test_real_os_isolation_limits_artifacts_and_cleanup(engine, execution, tmp_p
             "print('done')"
         )
         result = await execution.run(
-            RunProgram(workspace="work", kind="python", program=program, artifacts=("result.txt",)),
-            context,
+            RunProgram(workspace="work", kind="python", program=program), context
         )
         assert (
             result.data["status"] == "succeeded"
@@ -343,7 +342,7 @@ def test_real_os_isolation_limits_artifacts_and_cleanup(engine, execution, tmp_p
             ["/usr/bin/systemctl", "--user", "show", unit, "--property=ActiveState", "--value"]
         )
         assert output.strip() in {"inactive", "failed", ""} and code in {0, 1, 4}
-        # Host changes are published only from declared artifacts after successful execution.
+        # A cancelled execution publishes nothing; only the successful run's file remains.
         assert list(directory.iterdir()) == [directory / "result.txt"]
 
     asyncio.run(check())
@@ -554,24 +553,22 @@ else:
     "program",
     [
         "open('/work/huge','wb').write(b'x'*(32*1024*1024))",
-        "x=bytearray(512*1024*1024)",
+        "x=b'x'*(512*1024*1024)",  # Touches every page, unlike a lazy bytearray.
         "print('x'*100000)",
         "while True: pass",
-        "import os; os.symlink('/usr/bin/python3','escape')",
-        "import subprocess; [subprocess.Popen(['/usr/bin/sleep','20']) for _ in range(32)]",
+        "import subprocess; [subprocess.Popen(['/usr/bin/sleep','20']) for _ in range(100)]",
+        "open('/work/big','wb').write(b'x'*300000)",
+        "[open('/work/f%d'%i,'w').write('x') for i in range(101)]",
     ],
 )
-def test_real_isolation_stops_resource_abuse_and_artifact_escape(
+def test_real_isolation_stops_resource_abuse_and_publishes_nothing(
     engine, execution, tmp_path, program
 ):
     async def check():
         assert (await execution.verify())["available"]
         directory, _, context = staged_context(engine, tmp_path)
         result = await execution.run(
-            RunProgram(
-                workspace="work", kind="python", program=program, seconds=2, artifacts=("escape",)
-            ),
-            context,
+            RunProgram(workspace="work", kind="python", program=program, seconds=2), context
         )
         assert result.data["status"] == "failed" and not list(directory.iterdir())
         assert not execution.active
@@ -663,3 +660,492 @@ def test_execution_stays_disabled_while_isolation_is_being_checked(tmp_path, mon
         assert "being verified" in app.state.execution.unavailable()
         tools = {t["name"]: t for t in api.get("/tools").json()["tools"]}
         assert not tools["execution_run"]["assignable"]
+
+
+def fake_backend(execution, monkeypatch, record, before_export=None):
+    execution.reason = None
+
+    async def launch(*args):
+        if before_export:
+            before_export()
+        return fake_process(record)
+
+    async def stop(*args):
+        return True
+
+    async def mapped(*args):
+        return "/stage"
+
+    monkeypatch.setattr(execution, "launch", launch)
+    monkeypatch.setattr(execution, "stop_unit", stop)
+    monkeypatch.setattr(execution, "linux_path", mapped)
+
+
+def encoded(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+def run_program(execution, context, program="pass"):
+    return asyncio.run(
+        execution.run(RunProgram(workspace="work", kind="terminal", program=program), context)
+    ).data
+
+
+def test_changed_and_new_files_are_published_into_new_folders(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    directory.joinpath("app.py").write_text("old")
+    record = export(
+        {"app.py": encoded("new"), "src/lib/util.js": encoded("export {}")},
+        skipped=["old.txt: deleted in isolation; kept in the workspace"],
+    )
+    fake_backend(execution, monkeypatch, record)
+    data = run_program(execution, context)
+    assert data["status"] == "succeeded"
+    assert directory.joinpath("app.py").read_text() == "new"
+    assert directory.joinpath("src/lib/util.js").read_text() == "export {}"
+    assert sorted(f["path"] for f in data["changed_files"]) == ["app.py", "src/lib/util.js"]
+    assert data["not_published"] == ["old.txt: deleted in isolation; kept in the workspace"]
+
+
+def test_unchanged_files_are_not_rewritten(engine, execution, tmp_path, monkeypatch):
+    directory, _, context = staged_context(engine, tmp_path)
+    directory.joinpath("same.txt").write_text("same")
+    fake_backend(execution, monkeypatch, export({"same.txt": encoded("same")}))
+    assert run_program(execution, context)["changed_files"] == []
+
+
+def test_a_workspace_edit_during_execution_blocks_every_write(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    directory.joinpath("a.txt").write_text("staged")
+    record = export({"b.txt": encoded("new"), "a.txt": encoded("from isolation")})
+    fake_backend(
+        execution, monkeypatch, record, lambda: directory.joinpath("a.txt").write_text("operator")
+    )
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.code == "file_conflict"
+    assert directory.joinpath("a.txt").read_text() == "operator"
+    assert not directory.joinpath("b.txt").exists()
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new-files", "changed-files"])
+def test_a_conflict_after_the_first_published_file_is_not_reported_as_no_effect(
+    engine, execution, tmp_path, monkeypatch, existing
+):
+    from arogo.filesystem import Workspace
+
+    directory, _, context = staged_context(engine, tmp_path)
+    if existing:
+        directory.joinpath("a.txt").write_text("old")
+        directory.joinpath("b.txt").write_text("old")
+    fake_backend(execution, monkeypatch, export({"a.txt": encoded("1"), "b.txt": encoded("2")}))
+    original = Workspace.makedirs
+    calls = []
+
+    def racing(self, path):
+        calls.append(path)
+        if len(calls) == 2:  # After the pre-check and the first write: a rival file appears.
+            directory.joinpath(path).write_text("operator")
+        return original(self, path)
+
+    monkeypatch.setattr(Workspace, "makedirs", racing)
+    with pytest.raises(Exception) as caught:
+        run_program(execution, context)
+    written = [p.name for p in directory.iterdir() if p.read_text() in {"1", "2"}]
+    assert len(written) == 1
+    # Something was published, so the receipt must not claim the run had no effect.
+    assert getattr(caught.value, "no_effect", False) is False
+
+
+def test_reported_limit_problem_publishes_nothing(engine, execution, tmp_path, monkeypatch):
+    directory, _, context = staged_context(engine, tmp_path)
+    record = export({"a.txt": encoded("x")}, problem="big.bin exceeds 256 KiB")
+    fake_backend(execution, monkeypatch, record)
+    data = run_program(execution, context)
+    assert data["status"] == "failed" and "nothing was published" in data["output"]
+    assert not list(directory.iterdir())
+
+
+@pytest.mark.skipif(
+    os.environ.get("AROGO_TEST_ISOLATION") != "1",
+    reason="Requires explicitly opted-in OS isolation",
+)
+def test_real_workspace_persists_across_separate_runs(engine, execution, tmp_path):
+    async def check():
+        assert (await execution.verify())["available"], execution.reason
+        directory, _, context = staged_context(engine, tmp_path)
+        directory.joinpath("old.txt").write_text("keep")
+
+        async def run(program, seconds=20):
+            result = await execution.run(
+                RunProgram(workspace="work", kind="terminal", program=program, seconds=seconds),
+                context,
+            )
+            return result.data
+
+        first = await run(
+            "mkdir -p src && printf 'exports.sum=(a,b)=>a+b;\\n' > src/sum.js && "
+            "printf \"const t=require('node:test'),a=require('node:assert');"
+            "t('sum',()=>a.equal(require('./src/sum.js').sum(2,3),5));\\n\" > sum.test.js && "
+            "printf 'def test_one():\\n    assert 1 == 1\\n' > test_one.py && "
+            "ln -s /etc/passwd link && rm old.txt"
+        )
+        assert first["status"] == "succeeded", first
+        assert {f["path"] for f in first["changed_files"]} == {
+            "src/sum.js",
+            "sum.test.js",
+            "test_one.py",
+        }
+        assert "link: not a regular file" in first["not_published"]
+        assert any(item.startswith("old.txt: deleted") for item in first["not_published"])
+        assert directory.joinpath("old.txt").read_text() == "keep"
+        assert not directory.joinpath("link").exists()
+        # A separate run sees the files the first one published, and runs their tests.
+        second = await run("node --test && python3 -m pytest -q test_one.py")
+        assert second["status"] == "succeeded", second
+        assert "pass 1" in second["output"] and "1 passed" in second["output"]
+        assert second["changed_files"] == []  # Test caches are not project files.
+        assert not directory.joinpath(".pytest_cache").exists()
+
+    asyncio.run(check())
+
+
+def test_protected_and_windows_ambiguous_names_are_reported_never_written(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    names = [".ssh/id_rsa", "data/results.csv", "app.db", ".env", "notes:v1.txt", "nul.txt"]
+    record = export({"app.py": encoded("print(1)")} | {n: encoded("x") for n in names})
+    fake_backend(execution, monkeypatch, record)
+    data = run_program(execution, context)
+    # The run's ordinary files are kept; protected or ambiguous names are never written.
+    assert data["status"] == "succeeded"
+    assert [f["path"] for f in data["changed_files"]] == ["app.py"]
+    assert sorted(p.name for p in directory.iterdir()) == ["app.py"]
+    assert sorted(item.split(": ")[0] for item in data["not_published"]) == sorted(names)
+    assert all("protected or ambiguous name" in item for item in data["not_published"])
+
+
+def test_the_operators_verification_check_never_publishes(engine, execution, tmp_path, monkeypatch):
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip", context.run_id, "verify-1", engine.store, {"work": resource}, lambda: None
+    )
+    fake_backend(execution, monkeypatch, export({"report.xml": encoded("<testsuite/>")}))
+    data = run_program(execution, check)
+    assert data["status"] == "succeeded" and data["changed_files"] == []
+    assert data["not_published"] == ["1 files written by the check; not published"]
+    assert not list(directory.iterdir())
+
+
+def test_names_that_differ_only_by_case_publish_nothing(engine, execution, tmp_path, monkeypatch):
+    directory, _, context = staged_context(engine, tmp_path)
+    record = export({"a.txt": encoded("1"), "README.md": encoded("2"), "readme.md": encoded("3")})
+    fake_backend(execution, monkeypatch, record)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    # Checked before the first write: one name on Windows, so nothing is half-published.
+    assert caught.value.code == "file_conflict" and caught.value.no_effect
+    assert not list(directory.iterdir())
+
+
+def test_a_file_where_a_published_folder_is_needed_publishes_nothing(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    directory.joinpath("out").write_text("a file")
+    record = export({"a.txt": encoded("1"), "out/b.txt": encoded("2")})
+    fake_backend(execution, monkeypatch, record)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.code == "file_conflict" and caught.value.no_effect
+    assert sorted(p.name for p in directory.iterdir()) == ["out"]
+    assert recorded_statuses(engine) == ["failed"]
+
+
+def test_a_result_too_large_for_the_output_limit_publishes_nothing(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, resource, context = staged_context(engine, tmp_path)
+    limited = ToolContext(
+        "pip",
+        context.run_id,
+        "exec",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=2_000,
+    )
+    record = export({f"src/components/part{i:02}/view.js": encoded("x") for i in range(40)})
+    fake_backend(execution, monkeypatch, record)
+    data = run_program(execution, limited)
+    # Decided before any write: an oversized result would fail after publishing.
+    assert data["status"] == "failed" and data["changed_files"] == []
+    assert "nothing was published" in data["output"]
+    assert not list(directory.iterdir())
+
+
+def test_an_over_long_path_is_reported_never_written(engine, execution, tmp_path, monkeypatch):
+    directory, _, context = staged_context(engine, tmp_path)
+    long = "/".join(["d" * 100] * 5) + "/" + "f" * 100 + ".txt"  # 605 characters.
+    fake_backend(execution, monkeypatch, export({long: encoded("x"), "ok.txt": encoded("y")}))
+    data = run_program(execution, context)
+    assert [f["path"] for f in data["changed_files"]] == ["ok.txt"]
+    assert data["not_published"][0].endswith("protected or ambiguous name; not published")
+    assert sorted(p.name for p in directory.iterdir()) == ["ok.txt"]
+
+
+def test_cancellation_after_publication_is_never_reported_as_no_effect(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    fake_backend(execution, monkeypatch, export({"a.txt": encoded("1")}))
+    import arogo.execution as module
+
+    built = []
+
+    class CancelAfterPublishing(module.Result):
+        def __init__(self, **data):
+            super().__init__(**data)
+            built.append(self)
+            # No output limit in this context, so the first result built is the success
+            # result, after the files were written.
+            if len(built) == 1:
+                raise asyncio.CancelledError
+
+    monkeypatch.setattr(module, "Result", CancelAfterPublishing)
+    with pytest.raises(asyncio.CancelledError) as caught:
+        run_program(execution, context)
+    assert directory.joinpath("a.txt").read_text() == "1"
+    assert not getattr(caught.value, "no_effect", False)
+
+
+def test_a_maximum_length_path_in_a_new_folder_is_published(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    path = ("d" * 100 + "/") * 5 + "x" * 5 + "/y"  # 512 characters, the policy limit.
+    assert len(path) == 512
+    fake_backend(execution, monkeypatch, export({path: encoded("1")}))
+    try:
+        data = run_program(execution, context)
+    except OSError:  # Some hosts cannot hold a path this long under the test directory.
+        pytest.skip("Host path length limit")
+    assert [f["path"] for f in data["changed_files"]] == [path]
+
+
+def test_a_passing_check_with_many_written_files_stays_a_pass(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip",
+        context.run_id,
+        "verify-1",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=1_000,
+    )
+    files = {f".coverage-cache/part{i:02}.json": encoded("{}") for i in range(60)}
+    fake_backend(execution, monkeypatch, export(files, output="3 passed\n" * 100))
+    data = run_program(execution, check)
+    # Nothing is published by a check: its output is shortened to fit the limit the
+    # gateway enforces (the same encoded size), and it stays a pass.
+    from arogo.execution import Result
+
+    assert len(Result(data=data).model_dump_json().encode()) <= 1_000
+    assert data["output"].startswith("3 passed") and data["next_offset"]
+    assert data["status"] == "succeeded" and data["return_code"] == 0
+    assert data["not_published"] == ["60 files written by the check; not published"]
+    assert not list(directory.iterdir())
+
+
+def test_a_file_created_during_the_run_where_a_folder_is_needed_publishes_nothing(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    record = export({"a.txt": encoded("1"), "out/b.txt": encoded("2")})
+    fake_backend(
+        execution,
+        monkeypatch,
+        record,
+        before_export=lambda: directory.joinpath("out").write_text("made meanwhile"),
+    )
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.code == "file_conflict" and caught.value.no_effect
+    assert sorted(p.name for p in directory.iterdir()) == ["out"]
+
+
+def test_a_link_where_a_folder_is_needed_publishes_nothing(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        directory.joinpath("vendor").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(directory / "vendor"), str(elsewhere)],
+            check=True,
+            capture_output=True,
+        )
+    fake_backend(
+        execution, monkeypatch, export({"a.txt": encoded("1"), "vendor/x.js": encoded("2")})
+    )
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.code == "file_conflict" and caught.value.no_effect
+    assert not directory.joinpath("a.txt").exists() and not list(elsewhere.iterdir())
+
+
+def test_a_passing_check_fits_even_a_tiny_output_limit(engine, execution, tmp_path, monkeypatch):
+    from arogo.execution import Result
+
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip",
+        context.run_id,
+        "verify-1",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=190,  # Below the size with the not-published line (208).
+    )
+    fake_backend(execution, monkeypatch, export({"x.txt": encoded("1")}, output="3 passed\n" * 50))
+    data = run_program(execution, check)
+    assert len(Result(data=data).model_dump_json().encode()) <= 190
+    assert data["status"] == "succeeded" and data["return_code"] == 0
+    assert data["output"].startswith("3 passed")  # Output is kept before the note.
+    assert data["not_published"] == []
+
+
+def test_a_limit_too_small_for_any_check_result_is_refused_without_effect(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip",
+        context.run_id,
+        "verify-1",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=100,
+    )
+    fake_backend(execution, monkeypatch, export({}, output="ok"))
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, check)
+    assert caught.value.code == "tool_output_limit" and caught.value.no_effect
+    assert recorded_statuses(engine) == ["failed"]  # Never "uncertain": nothing was written.
+
+
+def recorded_statuses(engine):
+    with engine.store.connect() as db:
+        return [row[0] for row in db.execute("SELECT status FROM executions")]
+
+
+@pytest.mark.parametrize(
+    "error, code",
+    [
+        (
+            ArogoError("resource_changed", "Workspace identity changed; review it again."),
+            "resource_changed",
+        ),
+        (PermissionError("denied"), "file_conflict"),
+        (RuntimeError("symlink loop"), "file_conflict"),
+    ],
+)
+def test_a_parent_check_failure_publishes_nothing_and_keeps_its_reason(
+    engine, execution, tmp_path, monkeypatch, error, code
+):
+    import contextlib
+
+    from arogo.filesystem import Workspace
+
+    directory, _, context = staged_context(engine, tmp_path)
+    (directory / "out").mkdir()
+    fake_backend(execution, monkeypatch, export({"a.txt": encoded("1"), "out/b.txt": encoded("2")}))
+    original = Workspace.parent
+
+    @contextlib.contextmanager
+    def failing(self, path):
+        if path == "out/b.txt":
+            raise error
+        with original(self, path) as opened:
+            yield opened
+
+    monkeypatch.setattr(Workspace, "parent", failing)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.code == code and caught.value.no_effect
+    assert sorted(p.name for p in directory.iterdir()) == ["out"]
+
+
+@pytest.mark.parametrize("output", ["", "ok"])
+def test_a_check_drops_its_note_to_fit_and_keeps_an_exact_offset(
+    engine, execution, tmp_path, monkeypatch, output
+):
+    from arogo.execution import Result
+
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip",
+        context.run_id,
+        "verify-1",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=170,  # Fits the result without the note (163 + output), not with it.
+    )
+    files = {f"cache/p{i:02}.json": encoded("{}") for i in range(60)}
+    fake_backend(execution, monkeypatch, export(files, output=output))
+    data = run_program(execution, check)
+    assert len(Result(data=data).model_dump_json().encode()) <= 170
+    assert data["status"] == "succeeded" and data["not_published"] == []
+    assert data["output"] == output and data["next_offset"] is None
+
+
+def test_a_conflict_after_folders_were_created_is_uncertain(
+    engine, execution, tmp_path, monkeypatch
+):
+    from arogo.filesystem import Workspace
+
+    directory, _, context = staged_context(engine, tmp_path)
+    fake_backend(execution, monkeypatch, export({"new/dir/a.txt": encoded("1")}))
+
+    def conflicting(self, path, data, expected=None):
+        raise ArogoError("file_conflict", "changed", no_effect=True)
+
+    monkeypatch.setattr(Workspace, "write", conflicting)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert directory.joinpath("new", "dir").is_dir()  # The folders were made.
+    assert not caught.value.no_effect
+    assert recorded_statuses(engine) == ["uncertain"]
+
+
+def test_a_conflict_on_the_first_top_level_write_stays_without_effect(
+    engine, execution, tmp_path, monkeypatch
+):
+    from arogo.filesystem import Workspace
+
+    directory, _, context = staged_context(engine, tmp_path)
+    fake_backend(execution, monkeypatch, export({"a.txt": encoded("1")}))
+
+    def conflicting(self, path, data, expected=None):
+        raise ArogoError("file_conflict", "changed", no_effect=True, recoverable=True)
+
+    monkeypatch.setattr(Workspace, "write", conflicting)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.no_effect and caught.value.recoverable
+    assert recorded_statuses(engine) == ["failed"]

@@ -27,6 +27,7 @@ class OperatorAuth:
         self.generated = supplied is None
         self.session = secrets.token_urlsafe(32)
         self.csrf = secrets.token_urlsafe(32)
+        self.preview_key = secrets.token_bytes(32)  # Signs workspace previews; rotates.
         self.expires = 0.0
         self.failures = []
 
@@ -72,4 +73,5 @@ class OperatorAuth:
         self.failures.clear()
         self.session = secrets.token_urlsafe(32)
         self.csrf = secrets.token_urlsafe(32)
+        self.preview_key = secrets.token_bytes(32)
         self.expires = now + 12 * 60 * 60

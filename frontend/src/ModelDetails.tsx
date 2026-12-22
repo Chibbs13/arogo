@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { errorText, request } from './api';
 import type { Agent, HistoryRow, LocalModel, ModelCatalog, ModelPreference, Spending, ToolReceipt } from './api';
 
@@ -19,6 +19,51 @@ export function EvidenceNote({ evidence }: { evidence: HistoryRow['run_evidence'
   if (evidence.changed_files && !evidence.executed_after_change)
     return <p className="evidence-note">Changed files were not run or tested in this reply.</p>;
   return null;
+}
+
+function target(receipt: ToolReceipt) {
+  try {
+    const args = JSON.parse(receipt.arguments ?? '{}') as Record<string, unknown>;
+    const value = args.program ?? args.path ?? args.query ?? args.url;
+    return typeof value === 'string' ? value : '';
+  } catch { return ''; }
+}
+
+// A receipt's "succeeded" means the call completed; an execution reports its own outcome.
+function stepState(step: ToolReceipt) {
+  if (step.status === 'running') return 'Running';
+  if (step.tool !== 'execution_run' || step.status !== 'succeeded') return step.status;
+  try {
+    const data = (JSON.parse(step.result ?? '') as { data?: { status?: string } }).data;
+    return data?.status === 'succeeded' ? 'Passed' : 'Failed';
+  } catch { return 'Failed'; }
+}
+
+// Live steps of a running reply, straight from its tool receipts; nothing is inferred.
+export function RunProgress({ runId, name }: { runId: string; name: string }) {
+  const [run, setRun] = useState<{ selection: HistoryRow['run_selection']; tool_receipts: ToolReceipt[] } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    let current = true;
+    const load = () => request<{ selection: HistoryRow['run_selection']; tool_receipts: ToolReceipt[] }>(`/runs/${runId}`)
+      .then(result => { if (current) setRun(result); }).catch(() => undefined);
+    void load();
+    const timer = window.setInterval(() => { void load(); setNow(Date.now()); }, 1000);
+    return () => { current = false; window.clearInterval(timer); };
+  }, [runId]);
+  const steps = run?.tool_receipts ?? [];
+  return <div className="run-progress" role="status" aria-label={`${name} progress`}>
+    <p>{name} is working{run?.selection ? ` with ${run.selection.model}` : ''}<span className="working-dots" aria-hidden="true">…</span></p>
+    {steps.length > 0 && <ol>{steps.map(step => {
+      const end = step.finished_at ? Date.parse(step.finished_at) : now;
+      const time = step.dispatched_at ? `${Math.max(0, (end - Date.parse(step.dispatched_at)) / 1000).toFixed(1)} s` : '';
+      const label = step.call_id.startsWith('verify-') ? 'Operator check' : step.tool;
+      const state = stepState(step);
+      return <li key={step.id} className={`step status-${state === 'Failed' ? 'failed' : step.status}`}>
+        <span className="step-state">{state}</span>
+        <span className="step-name">{label}</span><code>{target(step)}</code><span className="step-time">{time}</span></li>;
+    })}</ol>}
+  </div>;
 }
 
 // Measured values come from the provider or a clock; the preflight figure is a conservative estimate.

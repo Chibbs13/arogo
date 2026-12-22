@@ -200,7 +200,12 @@ class Store:
                 "'estimated_input_tokens', sum(estimated_input_tokens), "
                 "'duration_ms', sum(duration_ms), 'costs', json_group_array(cost_nanos)) "
                 "FROM provider_calls p WHERE p.run_id=r.id) "
-                "AS run_usage, (SELECT COALESCE(sum(reserved_nanos),0) FROM cloud_attempts "
+                "AS run_usage, (SELECT count(*) FROM messages e JOIN runs er ON er.id=e.run_id "
+                "WHERE e.agent_id=r.agent_id AND er.status='succeeded' AND e.run_id<>r.id "
+                "AND e.id > COALESCE((SELECT after_message_id FROM context_starts "
+                "WHERE agent_id=r.agent_id), 0) AND e.id < (SELECT max(context_first_id) "
+                "FROM provider_calls q WHERE q.run_id=r.id)) AS left_out, "
+                "(SELECT COALESCE(sum(reserved_nanos),0) FROM cloud_attempts "
                 "WHERE run_id=r.id AND status IN ('reserved','sent','uncertain')) AS held_nanos "
                 "FROM messages m JOIN runs r ON r.id=m.run_id "
                 f"WHERE {where} ORDER BY m.id {direction} LIMIT ?",
@@ -307,11 +312,15 @@ class Store:
 
     def calibration_base(self, agent_id: str, run_id: str, prompt_key: str) -> dict | None:
         """Latest measured call with this exact prompt shape, from this run or an earlier
-        succeeded run, whose whole context lies after the current conversation start."""
+        succeeded run, whose whole context lies after the current conversation start.
+        `latest` says no later model call followed it in its run, so the next assistant
+        message of that run is its own response."""
         with self.connect() as db:
             row = db.execute(
-                """SELECT p.input_tokens, p.context_first_id AS first,
-                   p.context_last_id AS last, p.context_count AS count
+                """SELECT p.input_tokens, p.output_tokens, p.context_first_id AS first,
+                   p.context_last_id AS last, p.context_count AS count,
+                   NOT EXISTS (SELECT 1 FROM provider_calls q
+                               WHERE q.run_id=p.run_id AND q.id>p.id) AS latest
                    FROM provider_calls p JOIN runs r ON r.id=p.run_id
                    WHERE r.agent_id=? AND p.prompt_key=? AND (r.status='succeeded' OR r.id=?)
                    AND p.context_first_id > COALESCE(

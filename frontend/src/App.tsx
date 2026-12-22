@@ -7,7 +7,9 @@ import Capabilities, { ToolApproval } from './Capabilities';
 import CloudControls from './CloudControls';
 import ProposalCard from './ProposalCard';
 import { SkillAssignmentCard, SkillPicker, SkillRevisionCard } from './SkillCard';
-import { EvidenceNote, LocalModels, ModelControl, RunDetails } from './ModelDetails';
+import { EvidenceNote, LocalModels, ModelControl, RunDetails, RunProgress } from './ModelDetails';
+import WorkspacePanel from './WorkspacePanel';
+import type { Focus } from './WorkspacePanel';
 import Robot from './Robot';
 import type { RobotState } from './Robot';
 import Dictation from './Dictation';
@@ -59,6 +61,8 @@ export default function App() {
   const [boot, setBoot] = useState<{ loading: boolean; error?: string }>({ loading: true });
   const [theme, setTheme] = useState(initialTheme);
   const [dictating, setDictating] = useState(false);
+  const [panelHidden, setPanelHidden] = useState<Record<string, boolean>>({});
+  const [focus, setFocus] = useState<Focus | null>(null);
   const voice = useVoice(activeId);
   const locks = useRef(new Set<string>());
   const decisionLocks = useRef(new Set<string>());
@@ -151,11 +155,21 @@ export default function App() {
   const last = thread.rows.at(-1);
   const running = thread.reachable && last?.run_status === 'running';
   const working = Boolean(busy[activeId] || running);
+  // The workspace panel is relevant only for an agent granted an approved workspace.
+  const workspaces = [...new Set((agent?.tool_grants ?? [])
+    .filter(g => toolCatalog?.tools.find(t => t.name === g.tool)?.resource_kind === 'workspace')
+    .flatMap(g => Object.keys(g.resources))
+    .filter(id => toolCatalog?.resources.some(r => r.id === id && r.active)))].sort();
+  const panelShown = Boolean(agent && workspaces.length && !panelHidden[activeId]);
+  const activeModel = agent ? (modelCatalog?.preferences[agent.id]?.mode === 'auto' ? 'Automatic model' :
+    modelCatalog?.preferences[agent.id]?.model ?? agent.model) : '';
+  const sending = Boolean(busy[activeId]);
   useEffect(() => {
-    if (!running) return;
+    // The send request returns when the reply ends; poll meanwhile to show real progress.
+    if (!running && !sending) return;
     const timer = window.setInterval(() => { void loadThread(activeId); }, 1000);
     return () => window.clearInterval(timer);
-  }, [activeId, running, loadThread]);
+  }, [activeId, running, sending, loadThread]);
   useLayoutEffect(() => {
     const element = scroll.current;
     if (!element) return;
@@ -294,7 +308,7 @@ export default function App() {
   if (boot.error && !agents.length) return <main className="boot"><Robot id="arogo" state="error" size={72} />
     <h1>Let’s reconnect.</h1><p role="alert">{boot.error}</p><button className="primary" onClick={() => { void bootstrap(); }}>Reconnect</button></main>;
 
-  return <div className="app-shell">
+  return <div className={`app-shell${panelShown ? ' with-panel' : ''}`}>
     <aside className="sidebar" aria-label="Your agents">
       <div className="wordmark">arogo</div>
       <nav aria-label="Agent conversations">
@@ -324,7 +338,10 @@ export default function App() {
     <main className="conversation" aria-label={agent ? `Conversation with ${agent.name}` : 'Conversation'}>
       <header className="conversation-header"><div className="header-identity"><Robot id={activeId} state={state} size={44} />
         <div><h1>{agent?.name ?? 'Arogo'}</h1><p>{agent?.id === 'arogo' ? 'A little help, shaped around you.' : agent?.purpose}</p></div></div>
-        <div className="header-actions">{voice.speaking && <button className="quiet" onClick={voice.stop}>Stop speech</button>}
+        <div className="header-actions">{agent && agent.id !== 'arogo' && <span className="model-chip" title="Active model">{activeModel}</span>}
+        {agent && workspaces.length > 0 && <button className="quiet header-button" aria-pressed={panelShown}
+          onClick={() => setPanelHidden(old => ({ ...old, [activeId]: panelShown }))}>{panelShown ? 'Hide workspace' : 'Workspace'}</button>}
+        {voice.speaking && <button className="quiet" onClick={voice.stop}>Stop speech</button>}
         {agent && (resetting?.agent === agent.id ? <div className="reset-confirm" role="group" aria-label="Confirm new conversation">
           <span>Start fresh? Earlier messages stay here but are not sent to {agent.name}.</span>
           <button className="primary" disabled={resetting.pending || working} onClick={() => { void newConversation(agent.id); }}>
@@ -386,6 +403,12 @@ export default function App() {
                       <summary>Arogo’s original note</summary><MessageText content={row.payload.content} />
                     </details> : <MessageText content={row.payload.content} />}
                     {row.run_evidence && <EvidenceNote evidence={row.run_evidence} />}
+                    {(row.left_out ?? 0) > 0 && <p className="context-note">Sent without the {row.left_out} oldest earlier
+                      message{row.left_out === 1 ? '' : 's'} to fit its context; they stay here.</p>}
+                    {(row.run_evidence?.files?.length ?? 0) > 0 && <div className="changed-files" aria-label="Files changed in this reply">
+                      <span>Files changed:</span>{row.run_evidence.files!.map(f => <button key={`${f.workspace}:${f.path}`} className="file-chip"
+                        disabled={!f.workspace || !workspaces.includes(f.workspace)}
+                        onClick={() => { setPanelHidden(old => ({ ...old, [activeId]: false })); setFocus({ workspace: f.workspace!, path: f.path, tab: 'files', nonce: Date.now() }); }}>{f.path}</button>)}</div>}
                     <RunDetails row={row} />
                     {row.run_skills.length > 0 && <span className="skill-note">Used skill: {row.run_skills.map(ref =>
                       ref.replace(/@(\d+)$/, ' (revision $1)')).join(', ')}</span>}
@@ -412,8 +435,9 @@ export default function App() {
             <ToolApproval key={p.id} proposal={p} catalog={toolCatalog} onSaved={async () => {
               setDecisions(old => ({ ...old, [`tool:${p.id}`]: { pending: false } })); await loadRegistry();
             }} />)}
-          {working && <div className="working" role="status"><Robot id={activeId} state="working" size={30} />
-            <span>{agent?.name} is working<span className="working-dots" aria-hidden="true">…</span></span></div>}
+          {working && <div className="working"><Robot id={activeId} state="working" size={30} />
+            {running && last ? <RunProgress runId={last.run_id} name={agent?.name ?? 'Agent'} /> :
+              <span role="status">{agent?.name} is working<span className="working-dots" aria-hidden="true">…</span></span>}</div>}
           {problem && <div className="error-notice" role="alert"><p>{problem}</p>
             <button className="quiet" onClick={() => {
               setSendErrors(old => ({ ...old, [activeId]: undefined }));
@@ -449,5 +473,7 @@ export default function App() {
         </button>}
       </form></div>
     </main>
+    {panelShown && agent && <WorkspacePanel key={agent.id} agentId={agent.id} workspaces={workspaces}
+      version={thread.rows.length + (running ? 0 : 1)} focus={focus} onClose={() => setPanelHidden(old => ({ ...old, [activeId]: true }))} />}
   </div>;
 }

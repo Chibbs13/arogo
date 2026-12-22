@@ -30,11 +30,19 @@ export interface ToolDefinition {
 }
 export interface ToolCatalog { tools: ToolDefinition[]; resources: ToolResource[] }
 export interface ToolProposal { id: string; agent_id: string; config: Agent; digest: string; status: Decision }
-export interface ToolReceipt { id: number; tool: string; status: string; version: string | null; effects: string; arguments: string | null; resources: string | null; result: string | null }
+export interface ToolReceipt { id: number; call_id: string; tool: string; status: string; version: string | null; effects: string; arguments: string | null; resources: string | null; result: string | null; dispatched_at: string | null; finished_at: string | null }
+export interface WorkspaceEntry { name: string; directory: boolean; size: number }
+export interface WorkspaceFile { path: string; size: number; sha256: string; text: string | null }
+export interface ExecutionRecord {
+  run_id: string; call_id: string; status: string; workspace: string | null; kind: string | null; program: string | null;
+  execution_id: string | null; outcome: string | null; return_code: number | null; output: string; changed_files: { path: string }[];
+  dispatched_at: string | null; finished_at: string | null;
+}
 export interface HistoryRow {
   id: number; run_id: string; created_at: string;
   run_status: 'running' | 'succeeded' | 'failed' | 'cancelled';
   run_error_code: string | null; run_error_message: string | null; run_skills: string[];
+  left_out?: number;  // Earlier messages this reply did not send, to fit its context.
   run_selection: {
     mode: string; model: string; reason: string; difficulty: string; signals: string[];
     escalations: { from: string; to: string; cause: string }[];
@@ -54,6 +62,7 @@ export interface HistoryRow {
 export interface RunEvidence {
   changed_files: boolean; executed_after_change: boolean;
   verification: { command: string | null; passed: boolean; current: boolean; return_code: number | null; output: string } | null;
+  files?: { workspace: string | null; path: string }[];
 }
 export interface Proposal {
   id: string; agent_id: string; created_by: string; config: Agent;

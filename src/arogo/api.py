@@ -9,12 +9,13 @@ from typing import Annotated
 
 import httpx2 as httpx
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import workspace_view
 from .architect import (
     LEGACY_MASTER_TOOLS,
     PREVIOUS_MASTER_TOOLS,
@@ -235,6 +236,13 @@ def create_app(
 
     @app.middleware("http")
     async def check_origin(request: Request, call_next):
+        # Previews are fetched by an opaque-origin frame (no cookie, Origin: null). They
+        # are read-only GETs authorized by their own signed path, checked by the route.
+        if request.method in {"GET", "HEAD"} and request.url.path.startswith("/preview/"):
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
         origin = request.headers.get("origin")
         if origin and origin != str(request.base_url).rstrip("/"):
             return JSONResponse(
@@ -295,6 +303,7 @@ def create_app(
     async def logout(request: Request):
         request.app.state.auth.authorize(request)
         request.app.state.auth.expires = 0
+        request.app.state.auth.preview_key = os.urandom(32)
         response = JSONResponse({"authenticated": False})
         response.delete_cookie(COOKIE, path="/")
         return response
@@ -374,6 +383,41 @@ def create_app(
     @app.post("/tool-resources/workspace")
     async def add_workspace(value: WorkspaceApproval, request: Request):
         return approve_workspace(request.app.state.engine.store, value)
+
+    @app.get("/workspaces/{resource_id}/entries")
+    async def workspace_entries(resource_id: str, request: Request, path: str = "."):
+        return await run_in_threadpool(
+            workspace_view.entries, request.app.state.engine.store, resource_id, path
+        )
+
+    @app.get("/workspaces/{resource_id}/content")
+    async def workspace_content(resource_id: str, request: Request, path: str):
+        return await run_in_threadpool(
+            workspace_view.content, request.app.state.engine.store, resource_id, path
+        )
+
+    @app.get("/workspaces/{resource_id}/preview")
+    async def workspace_preview_url(resource_id: str, request: Request):
+        resource, _ = workspace_view.workspace(request.app.state.engine.store, resource_id)
+        token = workspace_view.preview_token(request.app.state.auth.preview_key, resource)
+        return {"url": f"/preview/{resource_id}/{token}/"}
+
+    @app.get("/preview/{resource_id}/{token}/{path:path}", include_in_schema=False)
+    async def workspace_preview(resource_id: str, token: str, path: str, request: Request):
+        data, kind, policy = await run_in_threadpool(
+            workspace_view.preview,
+            request.app.state.engine.store,
+            request.app.state.auth.preview_key,
+            resource_id,
+            token,
+            path,
+            str(request.base_url).rstrip("/"),
+        )
+        return Response(data, media_type=kind, headers={"Content-Security-Policy": policy})
+
+    @app.get("/agents/{agent_id}/executions")
+    async def agent_executions(agent_id: str, request: Request):
+        return workspace_view.executions(request.app.state.engine.store, agent_id)
 
     @app.post("/execution/verify")
     async def verify_execution(request: Request):

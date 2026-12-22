@@ -98,6 +98,9 @@ class ToolContext:
     store: object
     resources: dict
     check: Callable[[], None] | None = None
+    # The byte limit the gateway applies to this call's encoded result, so a tool with
+    # effects can decline before acting rather than fail after.
+    output_limit: int | None = None
 
 
 class ToolRegistry:
@@ -284,7 +287,15 @@ class ToolRegistry:
             def recheck():
                 self.effective_resources(agent, tool, args)
 
-            context = ToolContext(agent.id, run_id, call.id, self.store, resources, recheck)
+            context = ToolContext(
+                agent.id,
+                run_id,
+                call.id,
+                self.store,
+                resources,
+                recheck,
+                min(output_limit, tool.max_output_bytes),
+            )
         except ArogoError as exc:
             self.store.receipt(run_id, call.id, call.name, "denied", exc.message, call.arguments)
             raise

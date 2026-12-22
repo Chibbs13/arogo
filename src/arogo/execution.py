@@ -9,17 +9,19 @@ import base64
 import hashlib
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import Field, field_validator
+from pydantic import Field
 
 from .errors import ArogoError, reject
 from .filesystem import MAX_FILE, Workspace, parts
 from .models import Identifier, Model
-from .sandbox_runner import RUNNER
+from .runs import VERIFY
+from .sandbox_runner import MAX_CHANGED, MAX_CHANGED_BYTES, RUNNER, SKIPPED_DIRECTORIES
 from .tools import Result, Tool
 
 OUTPUT_LIMIT = 65_536
@@ -37,20 +39,6 @@ class RunProgram(Model):
     kind: Literal["python", "terminal"]
     program: str = Field(min_length=1, max_length=8192)
     seconds: int = Field(default=10, ge=1, le=30)
-    artifacts: tuple[str, ...] = Field(default=(), max_length=10)
-
-    @field_validator("artifacts")
-    @classmethod
-    def artifact_paths(cls, values):
-        normalized = []
-        for value in values:
-            names = parts(value)
-            if not names:
-                reject("execution_artifact", "Declare file artifacts, not the workspace directory.")
-            normalized.append(PurePosixPath(*names).as_posix())
-        if len(set(normalized)) != len(normalized):
-            reject("execution_artifact", "Declare each artifact path only once.")
-        return tuple(normalized)
 
 
 class ExecutionId(Model):
@@ -62,7 +50,7 @@ class Output(ExecutionId):
     limit: int = Field(default=1500, ge=1, le=4000)
 
 
-class Artifact(Model):
+class ChangedFile(Model):
     path: str = Field(max_length=512)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
@@ -71,7 +59,8 @@ class ProgramResult(ExecutionId):
     status: Literal["succeeded", "failed"]
     return_code: int
     output: str = Field(max_length=1500)
-    artifacts: list[Artifact] = Field(default_factory=list, max_length=10)
+    changed_files: list[ChangedFile] = Field(default_factory=list, max_length=MAX_CHANGED)
+    not_published: list[str] = Field(default_factory=list, max_length=20)
     next_offset: int | None
 
 
@@ -167,13 +156,14 @@ class ExecutionBackend:
         return output.strip()
 
     @staticmethod
-    def command(unit, directory, kind, program, seconds, artifacts=()):
+    def command(unit, directory, kind, program, seconds):
         verify_limits = (
             "import os,sys,pathlib; "
             "c=open('/proc/self/cgroup').read().split('::',1)[1].strip().lstrip('/'); "
             "p=pathlib.Path('/sys/fs/cgroup')/c; "
             "assert (p/'memory.max').read_text().strip()=='268435456'; "
-            "assert (p/'pids.max').read_text().strip()=='16'; "
+            "assert (p/'memory.swap.max').read_text().strip()=='0'; "
+            "assert (p/'pids.max').read_text().strip()=='64'; "
             "q,t=(p/'cpu.max').read_text().split(); assert int(q)<=int(t); "
             "os.execv(sys.argv[1],sys.argv[1:])"
         )
@@ -186,7 +176,8 @@ class ExecutionBackend:
             "--pipe",
             "--unit=" + unit,
             "--property=MemoryMax=268435456",
-            "--property=TasksMax=16",
+            "--property=MemorySwapMax=0",  # Otherwise the excess silently swaps.
+            "--property=TasksMax=64",
             "--property=CPUQuota=100%",
             "--property=RuntimeMaxSec=" + str(seconds),
             "--property=TimeoutStopSec=1",
@@ -215,6 +206,9 @@ class ExecutionBackend:
             "--ro-bind-try",
             "/usr/lib64",
             "/usr/lib64",
+            "--ro-bind-try",
+            "/usr/share/nodejs",
+            "/usr/share/nodejs",
             "--symlink",
             "usr/bin",
             "/bin",
@@ -261,7 +255,14 @@ class ExecutionBackend:
             RUNNER,
             kind,
             program,
-            json.dumps(list(artifacts)),
+            json.dumps(
+                {
+                    "skip": SKIPPED_DIRECTORIES,
+                    "file": MAX_FILE,
+                    "count": MAX_CHANGED,
+                    "bytes": MAX_CHANGED_BYTES,
+                }
+            ),
         ]
 
     async def verify(self):
@@ -298,7 +299,7 @@ class ExecutionBackend:
                     "backend": "systemd-cgroup+bubblewrap",
                     "network": "none",
                     "memory_bytes": 268435456,
-                    "processes": 16,
+                    "processes": 64,
                     "cpu_cores": 1,
                     "max_seconds": 30,
                 }
@@ -351,6 +352,120 @@ class ExecutionBackend:
                     originals[relative] = hashlib.sha256(data).hexdigest()
         return originals
 
+    @staticmethod
+    def changes(record):
+        """Validate the untrusted export: bounded count and size, canonical relative paths.
+
+        A path the runner cannot produce (absolute, parent, non-canonical, a skipped cache)
+        means a tampered export: nothing is trusted. A real file whose name the workspace
+        policy protects or Windows finds ambiguous (`data/`, `*.db`, `.env`, `a:b`) is
+        returned separately, never written, and reported."""
+        if len(record["changed"]) > MAX_CHANGED:
+            raise ArogoError("execution_protocol", "Too many changed files; nothing was trusted.")
+        changes, held, total = {}, [], 0
+        for path, encoded in record["changed"].items():
+            names = PurePosixPath(path).parts if isinstance(path, str) else ()
+            if (
+                not names
+                or path.startswith("/")
+                or "\x00" in path
+                or PurePosixPath(path).as_posix() != path
+                or ".." in names
+                or set(names) & set(SKIPPED_DIRECTORIES)
+                or not isinstance(encoded, str)
+                or len(encoded) > 4 * ((MAX_FILE + 2) // 3)
+            ):
+                raise ArogoError("execution_protocol", "Invalid changed file; nothing was trusted.")
+            data = base64.b64decode(encoded, validate=True)
+            total += len(data)
+            if len(data) > MAX_FILE or total > MAX_CHANGED_BYTES:
+                raise ArogoError("execution_protocol", "Changed files exceed their limits.")
+            try:
+                parts(path)
+            except ArogoError as exc:
+                if exc.code != "path_denied":
+                    raise
+                held.append(f"{path[:150]}: protected or ambiguous name; not published")
+                continue
+            changes[path] = data
+        return changes, held
+
+    @staticmethod
+    def plan(root, changes, originals):
+        """Conflicts found before the first write: a file changed during the run, names
+        that are one file on Windows, or a file or link where a folder is needed. Only a
+        change made between this check and the writes can still stop them partway; the
+        receipt is then uncertain and nothing is replayed."""
+
+        def conflict(message):
+            reject("file_conflict", message + " Nothing was published.")
+
+        pending = {}
+        for path, data in changes.items():
+            digest = hashlib.sha256(data).hexdigest()
+            if originals.get(path) == digest:
+                continue
+            # Each existing parent component must be a real folder: a file in the way is
+            # found by its type (Windows can open a file as a folder), and a link by
+            # opening the components without following links. A folder still missing is
+            # created one checked component at a time when publishing.
+            names = PurePosixPath(path).parts
+            for depth in range(1, len(names)):
+                try:
+                    info = root.root.joinpath(*names[:depth]).lstat()
+                except FileNotFoundError:
+                    break
+                except OSError:  # Unreadable or changing: refuse before any write.
+                    conflict(f"{'/'.join(names[:depth])} could not be checked in the workspace.")
+                if not stat.S_ISDIR(info.st_mode):
+                    conflict(f"{'/'.join(names[:depth])} is not a folder in the workspace.")
+            if len(names) > 1:
+                try:
+                    with root.parent(path):
+                        pass
+                except FileNotFoundError:
+                    pass
+                except ArogoError as exc:
+                    if exc.code != "path_denied":
+                        # A changed workspace or policy refusal keeps its own reason;
+                        # nothing has been written yet.
+                        exc.no_effect = True
+                        raise
+                    conflict(f"{'/'.join(names[:-1])} is not a folder in the workspace.")
+                except Exception:  # noqa: BLE001 - a link (not followed) or anything else.
+                    conflict(f"{'/'.join(names[:-1])} is not a folder in the workspace.")
+            try:
+                current = hashlib.sha256(root.read(path)).hexdigest()
+            except ArogoError as exc:
+                if exc.code != "file_missing":
+                    conflict(f"{path} cannot be written in the workspace.")
+                current = None
+            except Exception:  # noqa: BLE001
+                conflict(f"{path} cannot be written in the workspace.")
+            if current != originals.get(path):
+                conflict("A workspace file changed during execution.")
+            pending[path] = (data, digest)
+        folded = [path.casefold() for path in pending]
+        if len(set(folded)) != len(folded):
+            conflict("Some changed names differ only by letter case (one file on Windows).")
+        return pending
+
+    @staticmethod
+    def publish(root, pending, originals):
+        """Write a checked plan; each write is still digest-guarded itself."""
+        published, created = [], False
+        for path, (data, digest) in pending.items():
+            try:
+                created = root.makedirs(path) or created
+                root.write(path, data, originals.get(path))
+            except BaseException as exc:
+                if published or created:  # Something exists now: uncertain, not "none".
+                    exc.no_effect = False
+                    exc.recoverable = False
+                raise
+            published.append({"path": path, "sha256": digest})
+        return published
+
     async def run(self, args, context):
         execution_id = uuid4().hex
         state = {"launched": False}
@@ -384,8 +499,6 @@ class ExecutionBackend:
     async def _run(self, args, context, execution_id, state):
         if self.reason:
             reject("execution_unavailable", self.reason)
-        for artifact in args.artifacts:
-            parts(artifact)
         unit = "arogo-exec-" + execution_id
         output = ""
         exported = bytearray()
@@ -408,13 +521,6 @@ class ExecutionBackend:
             with tempfile.TemporaryDirectory(prefix="arogo-execution-") as directory:
                 staged = Path(directory)
                 originals = self.stage(root, staged)
-                for artifact in args.artifacts:
-                    if not await asyncio.to_thread((staged / artifact).parent.is_dir):
-                        reject(
-                            "execution_artifact",
-                            "Artifact parent directories must already exist "
-                            "in the approved workspace.",
-                        )
                 mapped = await self.linux_path(staged)
                 self.active[execution_id] = unit
                 try:
@@ -422,9 +528,7 @@ class ExecutionBackend:
                     state["launched"] = True
                     launching = asyncio.create_task(
                         self.launch(
-                            self.command(
-                                unit, mapped, args.kind, args.program, args.seconds, args.artifacts
-                            )
+                            self.command(unit, mapped, args.kind, args.program, args.seconds)
                         )
                     )
                     try:
@@ -452,8 +556,7 @@ class ExecutionBackend:
                                 "return_code": process.returncode,
                                 ("output"): (
                                     "Isolated execution stopped, exceeded a limit or "
-                                    "failed to export. No artifacts "
-                                    "published."
+                                    "failed to export. No files were published."
                                 ),
                                 "next_offset": None,
                             }
@@ -464,8 +567,10 @@ class ExecutionBackend:
                         or type(record.get("return_code")) is not int
                         or not isinstance(record.get("output"), str)
                         or len(record["output"].encode()) > OUTPUT_LIMIT
-                        or not isinstance(record.get("artifacts"), dict)
-                        or set(record["artifacts"]) - set(args.artifacts)
+                        or not isinstance(record.get("changed"), dict)
+                        or not isinstance(record.get("skipped"), list)
+                        or not all(isinstance(item, str) for item in record["skipped"])
+                        or not isinstance(record.get("problem"), str | None)
                     ):
                         raise ArogoError(
                             "execution_protocol",
@@ -484,38 +589,108 @@ class ExecutionBackend:
                                 "next_offset": 1500 if len(output) > 1500 else None,
                             }
                         )
-                    context.check()
-                    for artifact in args.artifacts:
-                        encoded = record["artifacts"].get(artifact)
-                        if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_FILE + 2) // 3):
-                            raise ArogoError(
-                                "execution_protocol", "Missing or oversized planned artifact."
-                            )
-                        data = base64.b64decode(encoded, validate=True)
-                        if len(data) > MAX_FILE:
-                            raise ArogoError("execution_protocol", "Artifact exceeds 256 KiB.")
-                        root.write(artifact, data, originals.get(artifact))
-                        published.append(
-                            {"path": artifact, "sha256": hashlib.sha256(data).hexdigest()}
+                    changes, held = self.changes(record)
+                    if record["problem"]:
+                        status = "failed"
+                        return Result(
+                            data={
+                                "execution_id": execution_id,
+                                "status": status,
+                                "return_code": 0,
+                                "output": (
+                                    "The program succeeded, but nothing was published: "
+                                    + record["problem"][:300]
+                                    + "."
+                                ),
+                                "next_offset": None,
+                            }
                         )
+                    context.check()
+                    skipped = held + [item[:200] for item in record["skipped"]]
+                    check = context.call_id.startswith(VERIFY)
+                    if check:
+                        # The operator's check is evidence, not work: it never writes.
+                        written = len(changes) + len(held)
+                        skipped = [f"{written} files written by the check; not published"] * (
+                            written > 0
+                        )
+                        changes = {}
+                    pending = self.plan(root, changes, originals)
+                    data = {
+                        "execution_id": execution_id,
+                        "status": "succeeded",
+                        "return_code": 0,
+                        "output": output[:1500],
+                        "changed_files": [
+                            {"path": p, "sha256": d} for p, (_, d) in pending.items()
+                        ],
+                        "not_published": skipped[:20],
+                        "next_offset": 1500 if len(output) > 1500 else None,
+                    }
+                    limit = context.output_limit
+
+                    def oversized():
+                        return limit is not None and (
+                            len(Result(data=data).model_dump_json().encode()) > limit
+                        )
+
+                    if check:
+                        # A check publishes nothing: shorten its output to fit the limit the
+                        # gateway enforces, rather than failing a passing check.
+                        note, full, offset = (
+                            data["not_published"],
+                            data["output"],
+                            data["next_offset"],
+                        )
+
+                        def fit(kept):
+                            data["not_published"], data["output"] = kept, full
+                            data["next_offset"] = offset
+                            while oversized() and data["output"]:
+                                data["output"] = data["output"][: len(data["output"]) // 2]
+                                data["next_offset"] = len(data["output"])
+
+                        fit(note)
+                        if note and (oversized() or (full and not data["output"])):
+                            fit([])  # Keep the note unless it would cost all the output.
+                        if oversized():
+                            # Nothing was published, so refusing has no host effect.
+                            reject(
+                                "tool_output_limit",
+                                "This agent's tool output limit is too small for any "
+                                "execution result.",
+                            )
+                    if not check and oversized():
+                        # Decided before writing: the gateway would reject this result after
+                        # the files were already published.
+                        status = "failed"
+                        return Result(
+                            data={
+                                "execution_id": execution_id,
+                                "status": status,
+                                "return_code": 0,
+                                "changed_files": [],
+                                "output": (
+                                    f"The program succeeded and changed {len(pending)} files, "
+                                    "but listing them exceeds this agent's tool output limit; "
+                                    "nothing was published. Change fewer files per run."
+                                ),
+                                "next_offset": None,
+                            }
+                        )
+                    # Synchronous: no cancellation point between the first and last write.
+                    published = self.publish(root, pending, originals)
+                    data["changed_files"] = published
                     status = "succeeded"
-                    return Result(
-                        data={
-                            "execution_id": execution_id,
-                            "status": status,
-                            "return_code": 0,
-                            "output": output[:1500],
-                            "artifacts": published,
-                            "next_offset": 1500 if len(output) > 1500 else None,
-                        }
-                    )
+                    return Result(data=data)
                 except asyncio.CancelledError as exc:
                     cancellation = exc
                     status = "cancelled"
                     raise
                 except BaseException as exc:
                     failure = exc
-                    status = "uncertain"
+                    # A refusal before any write (a conflict, a limit) changed nothing.
+                    status = "failed" if getattr(exc, "no_effect", False) else "uncertain"
                     raise
                 finally:
                     stopped = await asyncio.shield(self.stop_unit(unit))
@@ -586,9 +761,9 @@ class ExecutionBackend:
             Tool(
                 "execution_run",
                 (
-                    "Run Python or a terminal command in verified offline OS "
-                    "isolation. Publish only named "
-                    "artifacts."
+                    "Run Python or a shell command in the workspace, isolated and offline. "
+                    "Files the program creates or changes are saved to the workspace when it "
+                    "succeeds."
                 ),
                 "execution:run",
                 RunProgram,
@@ -601,6 +776,10 @@ class ExecutionBackend:
                 resource_field="workspace",
                 contextual=True,
                 availability=self.unavailable,
+                guidance=(
+                    "python3, pytest and node (node --test) are available; there is no "
+                    "network and no package installation. Deleted files are not removed."
+                ),
                 cancellation="stop the entire systemd cgroup; no automatic replay",
             ),
             Tool(

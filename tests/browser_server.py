@@ -30,6 +30,29 @@ class BrowserSpeech(OfflineSpeech):
         return "One two three. A local message."
 
 
+# A generated page that reports, from inside the preview frame, what it can reach.
+BUILD = {
+    "index.html": (
+        '<!doctype html><html><head><link rel="stylesheet" href="styles/site.css"></head>'
+        '<body><h1>Habit tracker</h1><ul id="habits"></ul><p id="checks">checking</p>'
+        '<script src="app.js"></script></body></html>'
+    ),
+    "app.js": (
+        "document.getElementById('habits').innerHTML = ['Read', 'Walk']"
+        ".map(h => `<li>${h}</li>`).join('');\n"
+        "const checks = [];\n"
+        "try { parent.document.title; checks.push('parent readable'); }"
+        " catch { checks.push('parent blocked'); }\n"
+        "try { localStorage.length; checks.push('storage available'); }"
+        " catch { checks.push('storage blocked'); }\n"
+        "fetch('/agents')"
+        ".then(() => checks.push('api reachable'), () => checks.push('api blocked'))"
+        ".finally(() => { document.getElementById('checks').textContent = checks.join(', '); });\n"
+    ),
+    "styles/site.css": "h1 { color: rgb(63, 94, 68); }\n",
+}
+
+
 class BrowserProvider(DeterministicProvider):
     def __init__(self, unavailable: Path):
         self.unavailable = unavailable
@@ -47,7 +70,20 @@ class BrowserProvider(DeterministicProvider):
         last = request.messages[-1]
         calls = ()
         result = json.loads(last.content) if last.role == "tool" else {}
-        if last.role == "user" and last.content == "/grant-memory":
+        asked = next((m.content for m in reversed(request.messages) if m.role == "user"), "")
+        if asked == "/build" and last.role == "tool":
+            text = "I built a small habit page in work."
+        elif asked == "/build":
+            calls = tuple(
+                ToolCall(
+                    id=str(uuid4()),
+                    name="file_create",
+                    arguments={"workspace": "work", "path": path, "content": content},
+                )
+                for path, content in BUILD.items()
+            )
+            text = ""
+        elif last.role == "user" and last.content == "/grant-memory":
             calls = (ToolCall(id=str(uuid4()), name="read_catalog", arguments={"query": "memory"}),)
             text = ""
         elif "tools" in result.get("data", {}):
@@ -267,7 +303,15 @@ def main():
             run = store.start("arogo", "Fix the bug")
             for call_id, tool, effects, code in calls:
                 result = (
-                    json.dumps({"data": {"return_code": code, "output": "Ran 3 tests\n\nOK"}})
+                    json.dumps(
+                        {
+                            "data": {
+                                "status": "succeeded",
+                                "return_code": code,
+                                "output": "Ran 3 tests\n\nOK",
+                            }
+                        }
+                    )
                     if code is not None
                     else "{}"
                 )

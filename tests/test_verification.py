@@ -126,6 +126,7 @@ def test_no_change_means_no_verification(engine, store):
         "changed_files": False,
         "executed_after_change": False,
         "verification": None,
+        "files": [],
     }
 
 
@@ -182,6 +183,7 @@ def test_unverified_changes_are_reported_from_receipts(engine, store):
         "changed_files": True,
         "executed_after_change": False,
         "verification": None,
+        "files": [],
     }
     row = store.history("pip")[-1]
     assert row["run_evidence"] == result["run"]["evidence"]
@@ -274,3 +276,63 @@ def test_settings_save_with_verification_before_isolation_is_verified(tmp_path):
         body["verification"] = {"workspace": "other", "command": "true"}
         outside = client.post("/agents/pip/profile", json=body)
         assert outside.status_code == 403 and outside.json()["error"]["code"] == "resource_denied"
+
+
+def receipt(call_id, effects, data, status="succeeded"):
+    return {
+        "tool": "execution_run",
+        "call_id": call_id,
+        "status": status,
+        "effects": effects,
+        "result": json.dumps({"data": data}),
+        "arguments": json.dumps({"program": "python3 -m pytest"}),
+    }
+
+
+def test_files_published_by_an_execution_count_as_unchecked_changes():
+    from arogo.runs import evidence
+
+    wrote = receipt("c1", "execute", {"return_code": 0, "changed_files": [{"path": "a.py"}]})
+    tested = receipt("c2", "execute", {"return_code": 0, "changed_files": []})
+    assert evidence([wrote]) | {"verification": None} == {
+        "changed_files": True,
+        "executed_after_change": False,
+        "verification": None,
+        "files": [{"workspace": None, "path": "a.py"}],
+    }
+    assert evidence([wrote, tested])["executed_after_change"]
+    # The operator's own check never invalidates itself, even if it wrote files.
+    check = receipt(
+        "verify-1",
+        "execute",
+        {"status": "succeeded", "return_code": 0, "changed_files": [{"path": "x"}]},
+    )
+    found = evidence([wrote, check])
+    assert found["verification"]["passed"] and found["verification"]["current"]
+
+
+def test_evidence_lists_each_changed_file_once_with_its_workspace():
+    from arogo.runs import evidence
+
+    created = receipt("c1", "local_write", {"verified": True}) | {
+        "tool": "file_create",
+        "arguments": json.dumps({"workspace": "work", "path": "src/app.js", "content": "x"}),
+    }
+    ran = receipt("c2", "execute", {"return_code": 0, "changed_files": [{"path": "out.txt"}]})
+    ran["arguments"] = json.dumps({"workspace": "work", "program": "make"})
+    edited = created | {"call_id": "c3", "tool": "file_edit"}
+    assert evidence([created, ran, edited])["files"] == [
+        {"workspace": "work", "path": "src/app.js"},
+        {"workspace": "work", "path": "out.txt"},
+    ]
+
+
+def test_a_check_that_published_nothing_is_not_a_pass_even_with_exit_code_zero():
+    from arogo.runs import evidence
+
+    refused = receipt(
+        "verify-1",
+        "execute",
+        {"status": "failed", "return_code": 0, "output": "nothing was published"},
+    )
+    assert evidence([refused])["verification"]["passed"] is False
