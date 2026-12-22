@@ -415,6 +415,8 @@ class ExecutionBackend:
                     info = root.root.joinpath(*names[:depth]).lstat()
                 except FileNotFoundError:
                     break
+                except OSError:  # Unreadable or changing: refuse before any write.
+                    conflict(f"{'/'.join(names[:depth])} could not be checked in the workspace.")
                 if not stat.S_ISDIR(info.st_mode):
                     conflict(f"{'/'.join(names[:depth])} is not a folder in the workspace.")
             if len(names) > 1:
@@ -423,7 +425,14 @@ class ExecutionBackend:
                         pass
                 except FileNotFoundError:
                     pass
-                except Exception:  # noqa: BLE001 - a link or anything else in the way.
+                except ArogoError as exc:
+                    if exc.code != "path_denied":
+                        # A changed workspace or policy refusal keeps its own reason;
+                        # nothing has been written yet.
+                        exc.no_effect = True
+                        raise
+                    conflict(f"{'/'.join(names[:-1])} is not a folder in the workspace.")
+                except OSError:  # A link (not followed) or anything else in the way.
                     conflict(f"{'/'.join(names[:-1])} is not a folder in the workspace.")
             try:
                 current = hashlib.sha256(root.read(path)).hexdigest()
@@ -631,6 +640,8 @@ class ExecutionBackend:
                         while oversized() and data["output"]:
                             data["output"] = data["output"][: len(data["output"]) // 2]
                             data["next_offset"] = len(data["output"])
+                        if oversized():
+                            data["not_published"] = []
                     if not check and oversized():
                         # Decided before writing: the gateway would reject this result after
                         # the files were already published.

@@ -1004,3 +1004,58 @@ def test_a_link_where_a_folder_is_needed_publishes_nothing(
         run_program(execution, context)
     assert caught.value.code == "file_conflict" and caught.value.no_effect
     assert not directory.joinpath("a.txt").exists() and not list(elsewhere.iterdir())
+
+
+def test_a_passing_check_fits_even_a_tiny_output_limit(engine, execution, tmp_path, monkeypatch):
+    from arogo.execution import Result
+
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip",
+        context.run_id,
+        "verify-1",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=190,  # Below the size with the not-published line (208).
+    )
+    fake_backend(execution, monkeypatch, export({"x.txt": encoded("1")}, output="3 passed\n" * 50))
+    data = run_program(execution, check)
+    assert len(Result(data=data).model_dump_json().encode()) <= 190
+    assert data["status"] == "succeeded" and data["return_code"] == 0
+
+
+@pytest.mark.parametrize(
+    "error, code",
+    [
+        (
+            ArogoError("resource_changed", "Workspace identity changed; review it again."),
+            "resource_changed",
+        ),
+        (PermissionError("denied"), "file_conflict"),
+    ],
+)
+def test_a_parent_check_failure_publishes_nothing_and_keeps_its_reason(
+    engine, execution, tmp_path, monkeypatch, error, code
+):
+    import contextlib
+
+    from arogo.filesystem import Workspace
+
+    directory, _, context = staged_context(engine, tmp_path)
+    (directory / "out").mkdir()
+    fake_backend(execution, monkeypatch, export({"a.txt": encoded("1"), "out/b.txt": encoded("2")}))
+    original = Workspace.parent
+
+    @contextlib.contextmanager
+    def failing(self, path):
+        if path == "out/b.txt":
+            raise error
+        with original(self, path) as opened:
+            yield opened
+
+    monkeypatch.setattr(Workspace, "parent", failing)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.code == code and caught.value.no_effect
+    assert sorted(p.name for p in directory.iterdir()) == ["out"]
