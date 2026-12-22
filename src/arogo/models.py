@@ -56,6 +56,13 @@ class ToolGrant(Model):
     justification: Annotated[str, Field(min_length=1, max_length=500, pattern=r"\S")]
 
 
+class Verification(Model):
+    """Operator-defined check the engine runs in isolation after a reply changed files."""
+
+    workspace: Identifier
+    command: Annotated[str, Field(min_length=1, max_length=1_000, pattern=r"\S")]
+
+
 class AgentConfig(Model):
     version: Literal[1] = 1
     id: Identifier
@@ -72,12 +79,16 @@ class AgentConfig(Model):
     allowed_models: Annotated[tuple[ModelName, ...], Field(max_length=16)] = ()
     min_difficulty: Literal["simple", "moderate", "complex"] = "simple"
     tool_grants: Annotated[tuple[ToolGrant, ...], Field(max_length=32)] = ()
+    verification: Verification | None = None
 
     @model_serializer(mode="wrap")
     def _serialized(self, handler):
         data = handler(self)
+        # Omitted defaults keep existing profiles and their digests unchanged.
         if not self.tool_grants:
             data.pop("tool_grants", None)
+        if self.verification is None:
+            data.pop("verification", None)
         return data
 
     @model_validator(mode="after")
@@ -85,6 +96,8 @@ class AgentConfig(Model):
         names = [grant.tool for grant in self.tool_grants]
         if len(names) != len(set(names)) or any(name not in self.allowed_tools for name in names):
             raise ValueError("Tool grants must be unique and belong to allowed_tools")
+        if self.verification and "execution_run" not in self.allowed_tools:
+            raise ValueError("Verification runs through the agent's own execution_run grant")
         return self
 
 
@@ -172,13 +185,14 @@ class SkillChoice(Model):
 
 
 class ProfileUpdate(Model):
-    """Operator edit of an agent's instructions and run budget. Identity, model, tools,
-    skills and spending change only through their own reviewed flows."""
+    """Operator edit of an agent's instructions, run budget and verification check.
+    Identity, model, tools, skills and spending change only through their own flows."""
 
     purpose: Text
     personality: Text
     instructions: Text
     limits: Limits
+    verification: Verification | None = None
 
 
 class ModelPreference(Model):

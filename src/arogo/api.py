@@ -11,6 +11,7 @@ import httpx2 as httpx
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -529,16 +530,32 @@ def create_app(
                 "spending_disabled", "Change spending only through cloud authorization.", 403
             )
         limits = update.limits.model_copy(update={"max_cost_usd": cost})
-        revised = AgentConfig.model_validate_json(
-            current.model_copy(
-                update={
-                    "purpose": update.purpose,
-                    "personality": update.personality,
-                    "instructions": update.instructions,
-                    "limits": limits,
-                }
-            ).model_dump_json()
-        )
+        try:
+            revised = AgentConfig.model_validate_json(
+                current.model_copy(
+                    update={
+                        "purpose": update.purpose,
+                        "personality": update.personality,
+                        "instructions": update.instructions,
+                        "limits": limits,
+                        "verification": update.verification,
+                    }
+                ).model_dump_json()
+            )
+        except ValidationError as exc:
+            raise ArogoError(
+                "invalid_profile",
+                "Verification needs the agent's own execution_run capability.",
+                422,
+            ) from exc
+        if revised.verification:
+            # The check uses only the agent's existing, approved execution scope.
+            grant = request.app.state.engine.tools.authorized(revised, "execution_run")
+            scopes = next(g for g in revised.tool_grants if g.tool == grant.name).resources
+            if revised.verification.workspace not in scopes:
+                raise ArogoError(
+                    "resource_denied", "Verify only in a workspace this agent may execute in.", 403
+                )
         store.upgrade_agent(current, revised, idle=True)
         return revised
 

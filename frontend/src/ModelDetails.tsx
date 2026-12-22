@@ -6,6 +6,21 @@ const label = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const count = (value: number | null | undefined) => value == null ? 'not reported' : value.toLocaleString();
 const gigabytes = (bytes: number | null) => bytes == null ? 'unknown' : `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 
+// What the run actually did, from receipts; shown beside the answer so claims can be checked.
+export function EvidenceNote({ evidence }: { evidence: HistoryRow['run_evidence'] }) {
+  const check = evidence.verification;
+  if (check) {
+    const exit = check.return_code == null ? 'could not run' : `exit ${check.return_code}`;
+    const text = !check.current ? `Files changed after the last check (${check.command}, ${exit}); not verified.` :
+      check.passed ? `Checked with ${check.command}: passed.` : `Check ${check.command} failed (${exit}). Claims in this reply are not verified.`;
+    return <details className={`evidence-note${check.passed && check.current ? ' passed' : ''}`}><summary>{text}</summary>
+      <pre>{check.output}</pre></details>;
+  }
+  if (evidence.changed_files && !evidence.executed_after_change)
+    return <p className="evidence-note">Changed files were not run or tested in this reply.</p>;
+  return null;
+}
+
 // Measured values come from the provider or a clock; the preflight figure is a conservative estimate.
 export function RunDetails({ row }: { row: HistoryRow }) {
   const [receipts, setReceipts] = useState<ToolReceipt[] | null>(null);

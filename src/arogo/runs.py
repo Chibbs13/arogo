@@ -1,8 +1,45 @@
 """Application-owned active runs; HTTP is a client of the shared engine."""
 
 import asyncio
+import json
 
 from .errors import ArogoError
+
+VERIFY = "verify-"  # Call ID prefix of engine-run verification, never a model's call.
+
+
+def evidence(receipts) -> dict:
+    """What a run actually did, from its receipts in order; never from the model's text."""
+    changed = executed = False
+    verification = None
+    for receipt in receipts:
+        if receipt["status"] != "succeeded" and not receipt["call_id"].startswith(VERIFY):
+            continue
+        if receipt["effects"] in {"local_write", "external_write"}:
+            changed, executed = True, False
+            if verification:
+                verification["current"] = False  # Files changed after the last check.
+        elif receipt["effects"] == "execute" and receipt["status"] == "succeeded":
+            executed = True
+        if receipt["call_id"].startswith(VERIFY):
+            try:
+                data = json.loads(receipt["result"])["data"]
+                code = data["return_code"]
+            except (TypeError, ValueError, KeyError):
+                data, code = {}, None
+            arguments = json.loads(receipt["arguments"] or "{}")
+            verification = {
+                "command": arguments.get("program"),
+                "passed": receipt["status"] == "succeeded" and code == 0,
+                "current": True,
+                "return_code": code,
+                "output": str(data.get("output", receipt["result"] or ""))[:1_500],
+            }
+    return {
+        "changed_files": changed,
+        "executed_after_change": executed,
+        "verification": verification,
+    }
 
 
 class RunManager:

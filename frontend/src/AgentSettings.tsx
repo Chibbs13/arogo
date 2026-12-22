@@ -16,9 +16,12 @@ const fields: { key: keyof Limits; label: string; min: number; max: number }[] =
 ];
 
 export default function AgentSettings({ agent, onSaved }: { agent: Agent; onSaved: () => Promise<unknown> }) {
+  // Verification reuses the agent's own execution grant, so only its approved workspaces qualify.
+  const scopes = Object.keys(agent.tool_grants?.find(g => g.tool === 'execution_run')?.resources ?? {});
   const initial = () => ({
     purpose: agent.purpose, personality: agent.personality, instructions: agent.instructions,
     limits: Object.fromEntries(fields.map(f => [f.key, String(agent.limits[f.key])])) as Record<keyof Limits, string>,
+    workspace: agent.verification?.workspace ?? '', command: agent.verification?.command ?? '',
   });
   const [draft, setDraft] = useState(initial);
   const [state, setState] = useState<{ pending: boolean; error?: string; notice?: string }>({ pending: false });
@@ -31,8 +34,9 @@ export default function AgentSettings({ agent, onSaved }: { agent: Agent; onSave
     lock.current = true; setState({ pending: true });
     try {
       const limits = Object.fromEntries(fields.map(f => [f.key, Number(draft.limits[f.key])]));
+      const verification = draft.workspace && draft.command.trim() ? { workspace: draft.workspace, command: draft.command.trim() } : null;
       await request(`/agents/${encodeURIComponent(agent.id)}/profile`, {
-        purpose: draft.purpose, personality: draft.personality, instructions: draft.instructions, limits });
+        purpose: draft.purpose, personality: draft.personality, instructions: draft.instructions, limits, verification });
       await onSaved();
       setState({ pending: false, notice: 'Settings saved. They apply from the next reply.' });
     } catch (error) { setState({ pending: false, error: errorText(error) }); }
@@ -42,6 +46,13 @@ export default function AgentSettings({ agent, onSaved }: { agent: Agent; onSave
     {text('purpose', 'Purpose')}{text('personality', 'Personality')}{text('instructions', 'Instructions')}
     {fields.map(f => <label key={f.key}>{f.label}<input type="number" min={f.min} max={f.max} step={1}
       value={draft.limits[f.key]} onChange={event => setDraft(old => ({ ...old, limits: { ...old.limits, [f.key]: event.target.value } }))} /></label>)}
+    {scopes.length > 0 && <fieldset><legend>Verification</legend>
+      <p>After a reply changes files, Arogo runs this command in isolation. Failures go back to {agent.name}; the result is shown with the reply.</p>
+      <label>Workspace<select value={draft.workspace} onChange={event => setDraft(old => ({ ...old, workspace: event.target.value }))}>
+        <option value="">No verification</option>{scopes.map(id => <option key={id} value={id}>{id}</option>)}</select></label>
+      <label>Command<input value={draft.command} maxLength={1000} placeholder="python3 -m unittest -v"
+        onChange={event => setDraft(old => ({ ...old, command: event.target.value }))} /></label>
+    </fieldset>}
     <p>Spending stays at ${String(agent.limits.max_cost_usd)} per reply; paid models need separate cloud authorization.</p>
     <button className="primary" disabled={state.pending} onClick={() => { void save(); }}>
       {state.pending ? 'Saving…' : 'Save settings'}</button>

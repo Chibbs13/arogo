@@ -83,6 +83,8 @@ h1, h2, h3, p { margin: 0; }
 .capabilities label, .agent-settings label { display: block; margin: 12px 0; }
 .capabilities input:not([type="checkbox"]), .capabilities select, .capabilities textarea, .agent-settings input, .agent-settings textarea { display: block; width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--ink); font: inherit; }
 .capabilities textarea, .agent-settings textarea { min-height: 85px; resize: vertical; }
+.agent-settings select { display: block; width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--ink); font: inherit; }
+.agent-settings fieldset { margin: 14px 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; }
 .capabilities pre, .capability-list pre, .tool-receipts pre { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 240px; overflow: auto; font-size: 11px; }
 .capability-list, .tool-receipts { padding-left: 18px; }
 .capability-list li { margin-bottom: 12px; overflow-wrap: anywhere; }
@@ -237,6 +239,10 @@ h1, h2, h3, p { margin: 0; }
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 .skill-note { display: block; padding-top: 7px; color: var(--muted); font-size: 11px; }
+.evidence-note { margin: 8px 0 0; padding: 6px 9px; border-radius: 6px; background: var(--error-surface); color: var(--error); font-size: 12px; }
+.evidence-note.passed { background: var(--user); color: var(--accent); }
+.evidence-note summary { cursor: pointer; }
+.evidence-note pre { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 200px; overflow: auto; font-size: 11px; color: var(--ink); }
 .skill-list { list-style: none; margin: 0; padding: 0; }
 .skill-list li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin: 2px 0; }
 .skill-picker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }

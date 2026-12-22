@@ -15,6 +15,7 @@ from .models import (
     VoicePreference,
 )
 from .money import usd
+from .runs import evidence
 from .skills import encode, split_ref
 
 
@@ -205,6 +206,16 @@ class Store:
                 f"WHERE {where} ORDER BY m.id {direction} LIMIT ?",
                 (*args, limit),
             ).fetchall()
+            run_ids = sorted({row["run_id"] for row in rows})
+            receipts = db.execute(
+                f"SELECT * FROM tool_receipts WHERE run_id IN ({','.join('?' * len(run_ids))}) "
+                "ORDER BY id",
+                run_ids,
+            ).fetchall()
+        by_run = {run_id: [] for run_id in run_ids}
+        for receipt in receipts:
+            by_run[receipt["run_id"]].append(receipt)
+        evidences = {run_id: evidence(items) for run_id, items in by_run.items()}
         if descending:
             rows.reverse()
         result = []
@@ -219,6 +230,7 @@ class Store:
                     "run_skills": json.loads(row["run_skills"] or "[]"),
                     "run_selection": json.loads(row["run_selection"] or "null"),
                     "run_usage": usage,
+                    "run_evidence": evidences[row["run_id"]],
                 }
             )
         return result
@@ -430,6 +442,7 @@ class Store:
             "selection": json.loads(row["selection"] or "null"),
             "provider_calls": [{**dict(r), "cost_usd": usd(r["cost_nanos"])} for r in usage],
             "tool_receipts": [dict(r) for r in tools],
+            "evidence": evidence(tools),
             "cloud_attempts": self.attempts(run_id),
         }
 

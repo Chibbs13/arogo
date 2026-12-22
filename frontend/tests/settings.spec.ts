@@ -45,3 +45,17 @@ for (const [id, name] of [['pip', 'Pip'], ['arogo', 'Arogo']]) {
     } finally { await server.close(); }
   });
 }
+
+test('answers show what actually ran, not what the model claimed', async ({ page }) => {
+  const server = await startServer(undefined, false, false, false, false, true);
+  try {
+    await page.goto(server.url);
+    await page.getByLabel('Operator code').fill(token);
+    await page.getByRole('button', { name: 'Unlock Arogo' }).click();
+    const unverified = page.locator('.message-agent').filter({ hasText: 'All tests pass.' });
+    await expect(unverified.locator('.evidence-note')).toHaveText('Changed files were not run or tested in this reply.');
+    const verified = page.locator('.message-agent').filter({ hasText: 'Fixed the area function.' });
+    await expect(verified.locator('.evidence-note.passed summary')).toHaveText('Checked with python3 -m unittest: passed.');
+    await expect(page.locator('.message-agent')).toHaveCount(2);  // Tool-call steps are not answers.
+  } finally { await server.close(); }
+});

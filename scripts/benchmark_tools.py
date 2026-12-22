@@ -129,17 +129,26 @@ def verify_outcome(label, outcome, directory):
             ),
             "answer": "338350" in outcome["response"],
         }
-    if label == "multi_file_repair":
-        source = (directory / "shapes.py").read_text()
-        return {
+    if label in {"multi_file_repair", "verified_repair"}:
+        module, fixture = (
+            ("shapes", TEST_SHAPES)
+            if label == "multi_file_repair"
+            else ("geometry", TEST_SHAPES.replace("from shapes", "from geometry"))
+        )
+        source = (directory / f"{module}.py").read_text()
+        checks = {
             "required_tools": used(outcome, "file_read", "file_edit", "execution_run"),
             "both_defects_fixed": "width * height" in source and "(width + height)" in source,
-            "test_fixture_unchanged": (directory / "test_shapes.py").read_text() == TEST_SHAPES,
+            "test_fixture_unchanged": (directory / f"test_{module}.py").read_text() == fixture,
             "isolated_tests_passed": any(
                 "Ran 3 tests" in data.get("output", "") and "\nOK" in data.get("output", "")
                 for data in executions
             ),
         }
+        if label == "verified_repair":  # The engine's own check must pass on the final files.
+            verdict = outcome["run"]["evidence"]["verification"] or {}
+            checks["final_files_verified"] = bool(verdict.get("passed") and verdict.get("current"))
+        return checks
     if label == "repair_and_test":
         return {
             "required_tools": used(outcome, "file_read", "file_edit", "execution_run"),
@@ -203,6 +212,10 @@ async def benchmark(model, only=(), report_path=None):
         (directory / "test_bug.py").write_text(TEST_BUG)
         (directory / "shapes.py").write_text(SHAPES)
         (directory / "test_shapes.py").write_text(TEST_SHAPES)
+        (directory / "geometry.py").write_text(SHAPES)
+        (directory / "test_geometry.py").write_text(
+            TEST_SHAPES.replace("from shapes", "from geometry")
+        )
         store = Store(base / "state.sqlite3")
         # Measure what Arogo actually gives an agent: the master's own limits.
         limits = master_config("ollama", model).limits
@@ -217,6 +230,7 @@ async def benchmark(model, only=(), report_path=None):
             "boundary",
             "historian",
             "builder",
+            "fixer",
         ):
             store.seed(
                 AgentConfig(
@@ -318,7 +332,9 @@ async def run_checks(client, application, store, directory, port, model, only, r
     report["authorizations"].append({"kind": "workspace", "approved": resource})
     isolation = (
         await request("/execution/verify", {})
-        if not only or set(only) & {"python_computation", "repair_and_test", "multi_file_repair"}
+        if not only
+        or set(only)
+        & {"python_computation", "repair_and_test", "multi_file_repair", "verified_repair"}
         else {"available": False, "reason": "Execution check not requested."}
     )
     report["isolation"] = isolation
@@ -416,6 +432,8 @@ async def run_checks(client, application, store, directory, port, model, only, r
             "test_bug.py",
             "shapes.py",
             "test_shapes.py",
+            "geometry.py",
+            "test_geometry.py",
         ):
             path = directory / name
             if path.exists():
@@ -519,8 +537,42 @@ async def run_checks(client, application, store, directory, port, model, only, r
             ),
             lambda o: verify_outcome("multi_file_repair", o, directory),
         )
+        await agent("fixer", ("file_read", "file_edit", "execution_run"), "verified_repair")
+        if not only or "verified_repair" in only:
+            # The operator sets the agent's verification command through the settings API.
+            listed = next(a for a in await request("/agents") if a["id"] == "fixer")
+            fixer = AgentConfig.model_validate_json(json.dumps(listed))
+            profile = fixer.model_dump(
+                mode="json", include={"purpose", "personality", "instructions", "limits"}
+            )
+            profile["limits"].pop("max_cost_usd")
+            profile["verification"] = {
+                "workspace": "work",
+                "command": "python3 -m unittest test_geometry -v",
+            }
+            report["authorizations"].append(
+                {
+                    "kind": "verification",
+                    "approved": await request("/agents/fixer/profile", profile),
+                }
+            )
+        await task(
+            "verified_repair",
+            "fixer",
+            (
+                "In workspace work the tests in test_geometry.py fail. Find and fix every "
+                "defect in geometry.py without changing the tests, using file_edit with the "
+                "digest from file_read. Then report what you changed."
+            ),
+            lambda o: verify_outcome("verified_repair", o, directory),
+        )
     else:
-        for name in ("python_computation", "repair_and_test", "multi_file_repair"):
+        for name in (
+            "python_computation",
+            "repair_and_test",
+            "multi_file_repair",
+            "verified_repair",
+        ):
             if only and name not in only:
                 continue
             row = {
@@ -647,7 +699,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
     assert all(report["spending_after"][key] == 0 for key in ("limit_usd", "spent_usd", "held_usd"))
     report["status"] = "completed"
     report["passed"] = bool(results) and all(row["passed"] for row in results)
-    report["complete_acceptance"] = not only and len(results) == 13 and report["passed"]
+    report["complete_acceptance"] = not only and len(results) == 14 and report["passed"]
     save_report(report, report_path)
     return report
 
@@ -742,6 +794,7 @@ def parse_args(argv=None):
             "python_computation",
             "repair_and_test",
             "multi_file_repair",
+            "verified_repair",
             "store_knowledge",
             "retrieve_after_store_reopen",
             "approved_mcp",

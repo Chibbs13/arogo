@@ -6,9 +6,10 @@ from dataclasses import replace
 
 from .billing import Billing
 from .errors import ArogoError
-from .models import AgentConfig, Message, ProviderResponse, SendMessage, Skill
+from .models import AgentConfig, Message, ProviderResponse, SendMessage, Skill, ToolCall
 from .providers import Provider, Request
 from .routing import assess, escalate, select
+from .runs import VERIFY, evidence
 from .skills import active, split_ref
 from .store import Store
 from .tools import ToolRegistry
@@ -254,6 +255,7 @@ class Engine:
 
         used_tokens = 0
         tool_calls = 0
+        verifications = 0
         seen_call_ids: set[str] = set()
         for step in range(limits.max_steps):
             request, ids = context(
@@ -335,6 +337,10 @@ class Engine:
                             "duplicate_tool_call",
                             "Repeated tool call ID; inspect before retrying.",
                         )
+                    if call.id.startswith(VERIFY):  # Model output cannot pose as evidence.
+                        raise ArogoError(
+                            "provider_protocol", "Tool call ID uses a reserved prefix.", 502
+                        )
                     seen_call_ids.add(call.id)
                     try:
                         self.tools.validate(agent, call)
@@ -355,6 +361,54 @@ class Engine:
                     continue
                 raise
             if response.finish_reason == "stop":
+                check = agent.verification
+                if (
+                    check
+                    and verifications < 3
+                    and evidence(self.store.run(run_id)["tool_receipts"])["changed_files"]
+                ):
+                    # Deterministic verification: the operator's command, run through the
+                    # gateway with the agent's own execution grant. A pass ends the reply;
+                    # a failure goes back to the model. Never counted as a model tool call.
+                    verifications += 1
+                    call = ToolCall(
+                        id=f"{VERIFY}{verifications}",
+                        name="execution_run",
+                        arguments={
+                            "workspace": check.workspace,
+                            "kind": "terminal",
+                            "program": check.command,
+                            "seconds": 30,
+                        },
+                    )
+                    self.store.append(
+                        agent.id,
+                        run_id,
+                        Message(
+                            role="assistant",
+                            content=response.content,
+                            tool_calls=(call,),
+                            thinking=response.thinking,
+                            provider_state=response.provider_state,
+                        ),
+                    )
+                    try:
+                        result = await self.tools.invoke(
+                            agent, run_id, call, limits.max_tool_output_bytes
+                        )
+                    except ArogoError as exc:
+                        if not exc.no_effect:
+                            raise
+                        result = json.dumps({"error": {"code": exc.code, "message": exc.message}})
+                    self.store.append(
+                        agent.id,
+                        run_id,
+                        Message(role="tool", content=result, tool_call_id=call.id),
+                    )
+                    verdict = evidence(self.store.run(run_id)["tool_receipts"])["verification"]
+                    if verdict["passed"] or verdict["return_code"] is None:
+                        return response.content  # Passed, or could not run: evidence shows it.
+                    continue
                 self.store.append(
                     agent.id,
                     run_id,

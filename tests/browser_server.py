@@ -174,6 +174,7 @@ def main():
     parser.add_argument("--speech-test", action="store_true")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--cloud-test", action="store_true")
+    parser.add_argument("--evidence", action="store_true")
     args = parser.parse_args()
     providers = {"deterministic": BrowserProvider(args.unavailable)}
     if args.cloud_test:
@@ -238,6 +239,54 @@ def main():
         master=master_config("deterministic", "deterministic-v1"),
         speech=BrowserSpeech(None) if args.speech_test else None,
     )
+    if args.evidence and not args.db.exists():
+        import json
+
+        from arogo.models import ToolCall
+        from arogo.store import Store
+
+        store = Store(args.db)
+        store.seed(master_config("deterministic", "deterministic-v1"))
+        verify = {"workspace": "work", "kind": "terminal", "program": "python3 -m unittest"}
+        for claim, calls in (
+            ("All tests pass.", (("edit-1", "file_edit", "local_write", None),)),
+            (
+                "Fixed the area function.",
+                (
+                    ("edit-2", "file_edit", "local_write", None),
+                    ("verify-1", "execution_run", "execute", 0),
+                ),
+            ),
+        ):
+            run = store.start("arogo", "Fix the bug")
+            for call_id, tool, effects, code in calls:
+                result = (
+                    json.dumps({"data": {"return_code": code, "output": "Ran 3 tests\n\nOK"}})
+                    if code is not None
+                    else "{}"
+                )
+                store.append(
+                    "arogo",
+                    run,
+                    Message(
+                        role="assistant",
+                        content=claim if call_id.startswith("verify-") else "",
+                        tool_calls=(ToolCall(id=call_id, name=tool, arguments=verify),),
+                    ),
+                )
+                store.append(
+                    "arogo", run, Message(role="tool", content=result, tool_call_id=call_id)
+                )
+                with store.connect() as db:
+                    db.execute(
+                        "INSERT INTO tool_receipts"
+                        "(run_id,call_id,tool,status,result,effects,arguments)"
+                        " VALUES (?,?,?,?,?,?,?)",
+                        (run, call_id, tool, "succeeded", result, effects, json.dumps(verify)),
+                    )
+            if not calls[-1][0].startswith("verify-"):
+                store.append("arogo", run, Message(role="assistant", content=claim))
+            store.finish(run, "succeeded")
     if args.history and not args.db.exists():
         from arogo.store import Store
 

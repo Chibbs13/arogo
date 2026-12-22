@@ -1,0 +1,199 @@
+import asyncio
+import json
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from test_engine import response, with_provider
+
+from arogo.api import create_app
+from arogo.errors import ArogoError
+from arogo.execution import ProgramResult, RunProgram
+from arogo.models import ToolCall, Verification
+from arogo.tools import AddInput, AddOutput, Result, Tool, ToolRegistry
+
+
+def registry(codes):
+    """A stand-in write tool and an execution tool whose return codes are scripted."""
+    runs = []
+
+    async def write(args):
+        return AddOutput(sum=args.a + args.b)
+
+    async def execute(args):
+        runs.append(args.program)
+        code = codes.pop(0)
+        return Result(
+            data=ProgramResult(
+                execution_id=uuid4().hex,
+                status="succeeded" if code == 0 else "failed",
+                return_code=code,
+                output="OK" if code == 0 else "FAILED (failures=1)",
+                next_offset=None,
+            )
+        )
+
+    tools = ToolRegistry(
+        (
+            Tool(
+                "write",
+                "Change a file.",
+                "test:write",
+                AddInput,
+                AddOutput,
+                write,
+                risk="local_write",
+            ),
+            Tool(
+                "execution_run",
+                "Run.",
+                "test:run",
+                RunProgram,
+                Result[ProgramResult],
+                execute,
+                risk="execute",
+            ),
+        ),
+        frozenset({"test:write", "test:run"}),
+    )
+    return tools, runs
+
+
+def verified(engine, store, codes):
+    tools, runs = registry(codes)
+    engine.tools = tools
+    tools.store = store
+    pip = store.agent("pip")
+    store.upgrade_agent(
+        pip,
+        pip.model_copy(
+            update={
+                "allowed_tools": ("write", "execution_run"),
+                "verification": Verification(workspace="work", command="python3 -m unittest"),
+            }
+        ),
+    )
+    return runs
+
+
+def write_call():
+    return ToolCall(id=str(uuid4()), name="write", arguments={"a": 1, "b": 2})
+
+
+def test_failed_verification_returns_to_the_model_until_it_passes(engine, store):
+    runs = verified(engine, store, [1, 0])
+    answers = iter(["All tests pass.", "Fixed and verified."])
+
+    def behavior(request):
+        last = request.messages[-1]
+        if last.role == "user" or (last.tool_call_id or "").startswith("verify-"):
+            if last.role == "tool":
+                assert "FAILED" in last.content  # The model sees the real output.
+            return response(request, calls=(write_call(),))
+        return response(request, text=next(answers))
+
+    provider = with_provider(engine, behavior)
+    result = asyncio.run(engine.send("pip", "Fix the bug"))
+    assert result["response"] == "Fixed and verified."
+    assert runs == ["python3 -m unittest"] * 2 and len(provider.requests) == 4
+    receipts = result["run"]["tool_receipts"]
+    assert [r["call_id"][:7] for r in receipts if r["tool"] == "execution_run"] == ["verify-"] * 2
+    evidence = result["run"]["evidence"]
+    assert evidence["verification"]["passed"] and evidence["verification"]["return_code"] == 0
+    assert evidence["changed_files"] and evidence["executed_after_change"]
+
+
+def test_a_pass_ends_the_reply_without_another_model_call(engine, store):
+    verified(engine, store, [0])
+    provider = with_provider(
+        engine,
+        lambda r: (
+            response(r, calls=(write_call(),))
+            if r.messages[-1].role == "user"
+            else response(r, text="Done.")
+        ),
+    )
+    result = asyncio.run(engine.send("pip", "Change it"))
+    assert result["response"] == "Done." and len(provider.requests) == 2
+    assert result["run"]["evidence"]["verification"]["passed"] is True
+
+
+def test_no_change_means_no_verification(engine, store):
+    runs = verified(engine, store, [])
+    with_provider(engine, lambda r: response(r, text="Nothing to change."))
+    result = asyncio.run(engine.send("pip", "Just answer"))
+    assert runs == [] and result["run"]["evidence"] == {
+        "changed_files": False,
+        "executed_after_change": False,
+        "verification": None,
+    }
+
+
+def test_verification_is_bounded_and_a_final_failure_stays_visible(engine, store):
+    runs = verified(engine, store, [1, 1, 1])
+    pip = store.agent("pip")
+    limits = pip.limits.model_copy(update={"max_steps": 20, "max_tool_calls": 20})
+    store.upgrade_agent(pip, pip.model_copy(update={"limits": limits}))
+
+    def behavior(request):
+        last = request.messages[-1]
+        if last.role == "user" or last.role == "tool" and last.tool_call_id.startswith("verify-"):
+            return response(request, calls=(write_call(),))
+        return response(request, text="All tests pass.")
+
+    with_provider(engine, behavior)
+    result = asyncio.run(engine.send("pip", "Fix it"))
+    assert len(runs) == 3  # Never more than three rounds.
+    verdict = result["run"]["evidence"]["verification"]
+    assert verdict["passed"] is False and verdict["return_code"] == 1  # The claim is refuted.
+    assert verdict["current"] is False  # It changed files again after the last check.
+
+
+def test_model_output_cannot_pose_as_verification(engine, store):
+    verified(engine, store, [0])
+    forged = ToolCall(
+        id="verify-1",
+        name="execution_run",
+        arguments={"workspace": "work", "kind": "terminal", "program": "true"},
+    )
+    with_provider(engine, lambda r: response(r, calls=(forged,)))
+    with pytest.raises(ArogoError) as caught:
+        asyncio.run(engine.send("pip", "Claim it passed"))
+    assert caught.value.code == "provider_protocol"
+    assert store.run(caught.value.run_id)["tool_receipts"] == []
+
+
+def test_unverified_changes_are_reported_from_receipts(engine, store):
+    tools, _ = registry([])
+    engine.tools = tools
+    tools.store = store
+    pip = store.agent("pip")
+    store.upgrade_agent(pip, pip.model_copy(update={"allowed_tools": ("write",)}))
+    with_provider(
+        engine,
+        lambda r: (
+            response(r, calls=(write_call(),))
+            if r.messages[-1].role == "user"
+            else response(r, text="All tests pass.")
+        ),
+    )
+    result = asyncio.run(engine.send("pip", "Fix it"))
+    assert result["run"]["evidence"] == {
+        "changed_files": True,
+        "executed_after_change": False,
+        "verification": None,
+    }
+    row = store.history("pip")[-1]
+    assert row["run_evidence"] == result["run"]["evidence"]
+
+
+def test_verification_needs_the_agents_own_execution_capability(tmp_path):
+    with TestClient(create_app(tmp_path / "s.sqlite3"), base_url="http://localhost") as client:
+        pip = client.get("/agents").json()[0]
+        body = {key: pip[key] for key in ("purpose", "personality", "instructions")}
+        body["limits"] = {k: v for k, v in pip["limits"].items() if k != "max_cost_usd"}
+        body["verification"] = {"workspace": "work", "command": "python3 -m unittest"}
+        refused = client.post("/agents/pip/profile", json=body)
+        assert refused.status_code == 422 and refused.json()["error"]["code"] == "invalid_profile"
+        assert "verification" not in client.get("/agents").json()[0]
+        assert json.dumps(pip) == json.dumps(client.get("/agents").json()[0])

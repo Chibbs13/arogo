@@ -7,7 +7,7 @@ import Capabilities, { ToolApproval } from './Capabilities';
 import CloudControls from './CloudControls';
 import ProposalCard from './ProposalCard';
 import { SkillAssignmentCard, SkillPicker, SkillRevisionCard } from './SkillCard';
-import { LocalModels, ModelControl, RunDetails } from './ModelDetails';
+import { EvidenceNote, LocalModels, ModelControl, RunDetails } from './ModelDetails';
 import Robot from './Robot';
 import type { RobotState } from './Robot';
 import Dictation from './Dictation';
@@ -377,13 +377,15 @@ export default function App() {
             {showBoundary && index === boundaryIndex && <ContextBoundary name={agent?.name ?? 'this agent'} />}
             {row.payload.role === 'user' ? <div className="message message-user" data-message-id={row.id}>
               <span className="sr-only">You: </span><p>{row.payload.content}</p></div> :
-              row.payload.role === 'assistant' && row.run_status === 'succeeded' &&
-              !row.payload.tool_calls.length && row.payload.content ?
+              row.payload.role === 'assistant' && row.run_status === 'succeeded' && row.payload.content &&
+              (!row.payload.tool_calls.length || (row.payload.tool_calls.every(c => c.id.startsWith('verify-')) &&
+                thread.rows.slice(index + 1).every(r => r.run_id !== row.run_id || r.payload.role === 'tool'))) ?
                 <article className="message message-agent" data-message-id={row.id}>
                   <Robot id={activeId} size={36} /><div className="agent-prose"><span className="message-author">{agent?.name}</span>
                     {proposalRuns.has(row.run_id) ? <details className="model-note">
                       <summary>Arogo’s original note</summary><MessageText content={row.payload.content} />
                     </details> : <MessageText content={row.payload.content} />}
+                    {row.run_evidence && <EvidenceNote evidence={row.run_evidence} />}
                     <RunDetails row={row} />
                     {row.run_skills.length > 0 && <span className="skill-note">Used skill: {row.run_skills.map(ref =>
                       ref.replace(/@(\d+)$/, ' (revision $1)')).join(', ')}</span>}

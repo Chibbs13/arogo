@@ -10,6 +10,7 @@ export interface Agent {
   model: string;
   allowed_tools: string[];
   tool_grants?: ToolGrant[];
+  verification?: { workspace: string; command: string } | null;
   skills: string[];
   allowed_models: string[];
   min_difficulty: 'simple' | 'moderate' | 'complex';
@@ -47,6 +48,12 @@ export interface HistoryRow {
     role: 'user' | 'assistant' | 'tool'; content: string;
     tool_calls: { id: string; name: string; arguments: Record<string, unknown> }[];
   };
+  run_evidence: RunEvidence;
+}
+// Derived by the backend from tool receipts only, never from the model's text.
+export interface RunEvidence {
+  changed_files: boolean; executed_after_change: boolean;
+  verification: { command: string | null; passed: boolean; current: boolean; return_code: number | null; output: string } | null;
 }
 export interface Proposal {
   id: string; agent_id: string; created_by: string; config: Agent;
