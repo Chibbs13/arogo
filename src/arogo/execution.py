@@ -432,7 +432,7 @@ class ExecutionBackend:
                         exc.no_effect = True
                         raise
                     conflict(f"{'/'.join(names[:-1])} is not a folder in the workspace.")
-                except OSError:  # A link (not followed) or anything else in the way.
+                except Exception:  # noqa: BLE001 - a link (not followed) or anything else.
                     conflict(f"{'/'.join(names[:-1])} is not a folder in the workspace.")
             try:
                 current = hashlib.sha256(root.read(path)).hexdigest()
@@ -637,11 +637,18 @@ class ExecutionBackend:
                     if check:
                         # A check publishes nothing: shorten its output to fit the limit the
                         # gateway enforces, rather than failing a passing check.
+                        if oversized():
+                            data["not_published"] = []  # Least useful first.
                         while oversized() and data["output"]:
                             data["output"] = data["output"][: len(data["output"]) // 2]
                             data["next_offset"] = len(data["output"])
                         if oversized():
-                            data["not_published"] = []
+                            # Nothing was published, so refusing has no host effect.
+                            reject(
+                                "tool_output_limit",
+                                "This agent's tool output limit is too small for any "
+                                "execution result.",
+                            )
                     if not check and oversized():
                         # Decided before writing: the gateway would reject this result after
                         # the files were already published.

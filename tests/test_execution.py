@@ -960,7 +960,7 @@ def test_a_passing_check_with_many_written_files_stays_a_pass(
     assert len(Result(data=data).model_dump_json().encode()) <= 1_000
     assert data["output"].startswith("3 passed") and data["next_offset"]
     assert data["status"] == "succeeded" and data["return_code"] == 0
-    assert data["not_published"] == ["60 files written by the check; not published"]
+    assert data["not_published"] == []  # Dropped before any output, to make room.
     assert not list(directory.iterdir())
 
 
@@ -1023,6 +1023,27 @@ def test_a_passing_check_fits_even_a_tiny_output_limit(engine, execution, tmp_pa
     data = run_program(execution, check)
     assert len(Result(data=data).model_dump_json().encode()) <= 190
     assert data["status"] == "succeeded" and data["return_code"] == 0
+    assert data["output"].startswith("3 passed")  # Output is kept before the note.
+    assert data["not_published"] == []
+
+
+def test_a_limit_too_small_for_any_check_result_is_refused_without_effect(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip",
+        context.run_id,
+        "verify-1",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=100,
+    )
+    fake_backend(execution, monkeypatch, export({}, output="ok"))
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, check)
+    assert caught.value.code == "tool_output_limit" and caught.value.no_effect
 
 
 @pytest.mark.parametrize(
@@ -1033,6 +1054,7 @@ def test_a_passing_check_fits_even_a_tiny_output_limit(engine, execution, tmp_pa
             "resource_changed",
         ),
         (PermissionError("denied"), "file_conflict"),
+        (RuntimeError("symlink loop"), "file_conflict"),
     ],
 )
 def test_a_parent_check_failure_publishes_nothing_and_keeps_its_reason(
