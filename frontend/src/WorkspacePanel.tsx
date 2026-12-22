@@ -69,8 +69,9 @@ function Terminal({ agentId, version }: { agentId: string; version: number }) {
   if (!rows.length) return <p className="panel-empty">No programs have run in isolation yet.</p>;
   return <ol className="terminal" aria-label="Isolated executions">{[...rows].reverse().map(row => <li key={`${row.run_id}:${row.call_id}`}>
     <div className="command"><span aria-hidden="true">$</span> <code>{row.program}</code></div>
-    <div className={`exit status-${row.status}`}>{row.status === 'running' ? 'Running…' :
-      `${row.status}${row.return_code == null ? '' : ` · exit ${row.return_code}`}${seconds(row.dispatched_at, row.finished_at) && ` · ${seconds(row.dispatched_at, row.finished_at)}`}`}</div>
+    {/* The receipt says the call completed; the execution's own outcome says whether the program did. */}
+    <div className={`exit status-${row.status === 'succeeded' && row.outcome !== 'succeeded' ? 'failed' : row.status}`}>{row.status === 'running' ? 'Running…' :
+      `${row.status === 'succeeded' ? (row.outcome === 'succeeded' ? 'Passed' : 'Failed') : row.status}${row.return_code == null ? '' : ` · exit ${row.return_code}`}${seconds(row.dispatched_at, row.finished_at) && ` · ${seconds(row.dispatched_at, row.finished_at)}`}`}</div>
     {row.output && <pre>{row.output}</pre>}
     {row.changed_files.length > 0 && <p className="saved">Saved: {row.changed_files.map(f => f.path).join(', ')}</p>}
   </li>)}</ol>;

@@ -35,7 +35,7 @@ export interface WorkspaceEntry { name: string; directory: boolean; size: number
 export interface WorkspaceFile { path: string; size: number; sha256: string; text: string | null }
 export interface ExecutionRecord {
   run_id: string; call_id: string; status: string; workspace: string | null; kind: string | null; program: string | null;
-  execution_id: string | null; return_code: number | null; output: string; changed_files: { path: string }[];
+  execution_id: string | null; outcome: string | null; return_code: number | null; output: string; changed_files: { path: string }[];
   dispatched_at: string | null; finished_at: string | null;
 }
 export interface HistoryRow {

@@ -123,6 +123,7 @@ def executions(store, agent_id, limit=20):
                 "kind": arguments.get("kind"),
                 "program": arguments.get("program"),
                 "execution_id": data.get("execution_id"),
+                "outcome": data.get("status"),
                 "return_code": data.get("return_code"),
                 "output": data.get("output") or (row["result"] if not data else ""),
                 "changed_files": data.get("changed_files", []),

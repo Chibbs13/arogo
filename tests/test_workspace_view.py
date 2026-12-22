@@ -140,7 +140,14 @@ def test_execution_history_lists_only_this_agents_runs(setup, config):
             id="c1", name="execution_run", arguments={"workspace": "work", "program": program}
         )
         store.append(agent, run, Message(role="assistant", content="", tool_calls=(call,)))
-        result = {"data": {"execution_id": "a" * 32, "return_code": 0, "output": "1 passed"}}
+        result = {
+            "data": {
+                "execution_id": "a" * 32,
+                "status": "failed",
+                "return_code": 1,
+                "output": "1 failed",
+            }
+        }
         with store.connect() as db:
             db.execute(
                 "INSERT INTO tool_receipts(run_id,call_id,tool,status,result,effects,arguments,"
@@ -160,5 +167,7 @@ def test_execution_history_lists_only_this_agents_runs(setup, config):
         store.finish(run, "succeeded")
     rows = api.get("/agents/pip/executions").json()
     assert [r["program"] for r in rows] == ["python3 -m pytest -q"]
-    assert rows[0]["output"] == "1 passed" and rows[0]["return_code"] == 0
-    assert rows[0]["workspace"] == "work" and rows[0]["status"] == "succeeded"
+    assert rows[0]["output"] == "1 failed" and rows[0]["return_code"] == 1
+    # The call completed (receipt), but the program failed (its own outcome).
+    assert rows[0]["status"] == "succeeded" and rows[0]["outcome"] == "failed"
+    assert rows[0]["workspace"] == "work"
