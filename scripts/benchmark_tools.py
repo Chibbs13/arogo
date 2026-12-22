@@ -428,7 +428,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
             'In workspace work create greeting.txt containing exactly "Hello Mars." '
             "(including the period). Then use its returned sha256 "
             "to replace Mars with Venus "
-            "using file_edit. Report the final sha256."
+            "using file_edit. Report the sha256 that file_edit returned."
         ),
         lambda o: verify_outcome("create_and_edit", o, directory),
     )

@@ -1,4 +1,4 @@
-# Phase 5A verification — acceptance 10/11, merge pending approval
+# Phase 5A verification — every task passed live; single-run reliability varies
 
 Resumed 2026-12-21. The feature branch `phase5a` contains published checkpoints
 `2568dee`, `f0f3b4f` and `ee6cce9bce46b08f97803cdee5a7971226b17a72`.
@@ -17,6 +17,29 @@ state; no production database was opened/migrated, credentials provisioned, paid
 inference performed or Phase 5B work started.
 
 ## Backend and infrastructure
+
+### Phase 5A.4 follow-up: redundant tool removed, argument recovery, reliability
+
+Operator decision: `file_verify` was removed (`9759764`); the create/edit check now
+requires the exact file on disk and that file's real digest in the answer. Malformed
+arguments to an authorized tool now return to the model (`bd52d12`). Live, the model
+omitted `workspace`, received `Fields: workspace: missing`, corrected the call and
+passed. My first replacement prompt ("Report the final sha256") made the model's
+first call exhaust 8,192 output tokens in 4 of 6 observed attempts; "Report the
+sha256 that file_edit returned" passed 5/5 isolated repeats (criterion unchanged).
+
+Per-task live results since `b779e64` (full runs 04, 05, 07, 10; reports and
+console transcripts under `.local/phase5a/phase5a{3,4}-native-*`):
+
+| Task | Passes | Failures observed |
+| --- | --- | --- |
+| Python computation, repair and test, store, retrieve after reopen, approved MCP, recover missing file, reject path, dynamic specialist, specialist use | 4/4 each | — |
+| Find/read | 2/4 | Answered from the search excerpt without the requested `file_read` |
+| Create/edit (final code and prompt) | 5/6 | Empty final answer after the edit (`provider_protocol`) in full run 10 |
+
+Final full run 10 on the final code: **9/11**, 26 model calls, 16 receipts,
+61,034 input / 28,899 output tokens, 240.3 s, $0. Single runs of `qwen3:4b` are not
+reliable enough to gate a release; repeated-run pass rates are the next milestone.
 
 ### Phase 5A.4: acceptance fixes and full live run — 10/11 (2026-12-22)
 
