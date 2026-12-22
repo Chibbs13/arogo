@@ -459,9 +459,9 @@ class ExecutionBackend:
                 root.makedirs(path)
                 root.write(path, data, originals.get(path))
             except BaseException as exc:
-                if published:  # Some files were written: the outcome is uncertain, not "none".
-                    exc.no_effect = False
-                    exc.recoverable = False
+                # Folders or files may already exist: the outcome is uncertain, not "none".
+                exc.no_effect = False
+                exc.recoverable = False
                 raise
             published.append({"path": path, "sha256": digest})
         return published
@@ -637,16 +637,21 @@ class ExecutionBackend:
                     if check:
                         # A check publishes nothing: shorten its output to fit the limit the
                         # gateway enforces, rather than failing a passing check.
-                        note, full = data["not_published"], data["output"]
+                        note, full, offset = (
+                            data["not_published"],
+                            data["output"],
+                            data["next_offset"],
+                        )
 
                         def fit(kept):
                             data["not_published"], data["output"] = kept, full
+                            data["next_offset"] = offset
                             while oversized() and data["output"]:
                                 data["output"] = data["output"][: len(data["output"]) // 2]
                                 data["next_offset"] = len(data["output"])
 
                         fit(note)
-                        if note and full and not data["output"]:
+                        if note and (oversized() or (full and not data["output"])):
                             fit([])  # Keep the note unless it would cost all the output.
                         if oversized():
                             # Nothing was published, so refusing has no host effect.

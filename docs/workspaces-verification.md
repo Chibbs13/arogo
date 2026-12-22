@@ -6,7 +6,8 @@ files are under `.local/` (ignored).
 ## Summary after the token-estimate correction
 
 The live acceptance passed in all three predetermined attempts (steps 1–9, including a
-restart and a resumed conversation). The benchmark branch result is 31/42 against
+restart and a resumed conversation); three later full runs failed on model behavior,
+including one on the same code (see "Later live runs"). The benchmark branch result is 31/42 against
 33/42 on `main` back to back; the gap is one model error landing in a different task
 (below). The worktree-only test failure is an environment artifact.
 
@@ -136,6 +137,45 @@ estimate still stops before any tool runs.
   receipt and returns the error to the model, which usually retries correctly; in
   `verified_repair` the retry was incomplete and verification rejected the result.
   Unauthorized calls still end the run. No default workspace or schema change was made.
+
+### Review rounds before merge
+
+Seven medium code-review rounds found 23 issues; 22 were fixed, each with a
+failing-first regression, and one (over-long paths) was already handled and is now
+tested (`49463b2` to the merge head): the verification check published
+files; protected names failed the whole run; folder, case and link conflicts were found
+only mid-write; a result over the output limit was refused after publishing; a passing
+check could fail or be marked uncertain on output size; an exit code 0 without trusted
+output counted as passed; the cancellation guard lost the published list; refusals before any
+write were recorded as uncertain, and a failure after folders were created was not. Publication now checks every conflict it
+can before writing: changed files, case duplicates, files of any size or links where a
+folder is needed, unreadable components. Only a change made between that check and the
+writes can still stop them partway; the receipt is then uncertain and never replayed.
+
+Checks at the merge head: native 514 passed, 15 skipped; WSL clone with real isolation 528
+passed, 1 skipped; browser 31/31 (at `59c3d3b`, no frontend change since); Ruff,
+TypeScript, ESLint and the build clean.
+
+### Later live runs: the flow is not reliable with `qwen3:4b`
+
+Three further full runs after the three passes, none counted as acceptance attempts,
+all failed:
+
+| Run | Code | Failed at | Cause |
+|---|---|---|---|
+| post-review | `23f592e` | Resume | Build and preview passed; an assertion on the resumed reply got no value (the run was not captured) |
+| diagnosis-1 | `23f592e` | Build | `file_create` sent with path `.` 9 times, then `token_limit` |
+| control | `3687be5` (the code of the three passes) | Build | The same `path: "."` loop until the 25-minute step timeout |
+
+The control run reproduces the failure on the code that passed 3/3 with the same model
+digest, fully on the GPU, so it is not caused by the review fixes. Ollama at
+temperature 0 is not deterministic across sessions here, and the three passes followed
+one trajectory. Over all six full runs the flow passed 3. The model misreads
+`file_create` by naming the workspace folder (`.`) as the file; the gateway refuses
+it ("File exists; read it and use a digest-guarded edit."), which does not tell the
+model that `.` is a folder. Not remediated. Evidence: `.local/workspaces/live/`
+(`post-review`, `diagnosis-1`, `control-3687be5`; two runs interrupted by my own
+concurrent edits or by host memory are kept as `void-*` and not counted).
 
 ## Earlier record (before the correction)
 

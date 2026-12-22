@@ -1088,3 +1088,46 @@ def test_a_parent_check_failure_publishes_nothing_and_keeps_its_reason(
         run_program(execution, context)
     assert caught.value.code == code and caught.value.no_effect
     assert sorted(p.name for p in directory.iterdir()) == ["out"]
+
+
+@pytest.mark.parametrize("output", ["", "ok"])
+def test_a_check_drops_its_note_to_fit_and_keeps_an_exact_offset(
+    engine, execution, tmp_path, monkeypatch, output
+):
+    from arogo.execution import Result
+
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip",
+        context.run_id,
+        "verify-1",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=170,  # Fits the result without the note (163 + output), not with it.
+    )
+    files = {f"cache/p{i:02}.json": encoded("{}") for i in range(60)}
+    fake_backend(execution, monkeypatch, export(files, output=output))
+    data = run_program(execution, check)
+    assert len(Result(data=data).model_dump_json().encode()) <= 170
+    assert data["status"] == "succeeded" and data["not_published"] == []
+    assert data["output"] == output and data["next_offset"] is None
+
+
+def test_a_conflict_after_folders_were_created_is_uncertain(
+    engine, execution, tmp_path, monkeypatch
+):
+    from arogo.filesystem import Workspace
+
+    directory, _, context = staged_context(engine, tmp_path)
+    fake_backend(execution, monkeypatch, export({"new/dir/a.txt": encoded("1")}))
+
+    def conflicting(self, path, data, expected=None):
+        raise ArogoError("file_conflict", "changed", no_effect=True)
+
+    monkeypatch.setattr(Workspace, "write", conflicting)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert directory.joinpath("new", "dir").is_dir()  # The folders were made.
+    assert not caught.value.no_effect
+    assert recorded_statuses(engine) == ["uncertain"]
