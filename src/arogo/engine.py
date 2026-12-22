@@ -362,11 +362,13 @@ class Engine:
                 raise
             if response.finish_reason == "stop":
                 check = agent.verification
+                found = evidence(self.store.run(run_id)["tool_receipts"]) if check else None
                 if (
-                    check
+                    found
                     and verifications < 3
-                    and evidence(self.store.run(run_id)["tool_receipts"])["changed_files"]
-                ):
+                    and found["changed_files"]
+                    and not (found["verification"] and found["verification"]["current"])
+                ):  # Files changed since the last check (or none ran yet).
                     # Deterministic verification: the operator's command, run through the
                     # gateway with the agent's own execution grant. A pass ends the reply;
                     # a failure goes back to the model. Never counted as a model tool call.
@@ -397,8 +399,8 @@ class Engine:
                             agent, run_id, call, limits.max_tool_output_bytes
                         )
                     except ArogoError as exc:
-                        if not exc.no_effect:
-                            raise
+                        # The check runs on a staged copy and never writes the workspace, so
+                        # a check that cannot run ends the reply; the evidence says so.
                         result = json.dumps({"error": {"code": exc.code, "message": exc.message}})
                     self.store.append(
                         agent.id,

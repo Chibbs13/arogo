@@ -549,10 +549,10 @@ def create_app(
                 422,
             ) from exc
         if revised.verification:
-            # The check uses only the agent's existing, approved execution scope.
-            grant = request.app.state.engine.tools.authorized(revised, "execution_run")
-            scopes = next(g for g in revised.tool_grants if g.tool == grant.name).resources
-            if revised.verification.workspace not in scopes:
+            # The check uses only the agent's existing, approved execution scope. Runtime
+            # availability (isolation verified this session) is checked when it runs.
+            grant = next((g for g in revised.tool_grants if g.tool == "execution_run"), None)
+            if grant is None or revised.verification.workspace not in grant.resources:
                 raise ArogoError(
                     "resource_denied", "Verify only in a workspace this agent may execute in.", 403
                 )

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -197,3 +198,80 @@ def test_verification_needs_the_agents_own_execution_capability(tmp_path):
         assert refused.status_code == 422 and refused.json()["error"]["code"] == "invalid_profile"
         assert "verification" not in client.get("/agents").json()[0]
         assert json.dumps(pip) == json.dumps(client.get("/agents").json()[0])
+
+
+def test_a_failed_check_is_not_rerun_without_a_new_change(engine, store):
+    runs = verified(engine, store, [1])
+    answers = iter(["All tests pass.", "The tests still fail; I could not fix them."])
+
+    def behavior(request):
+        if request.messages[-1].role == "user":
+            return response(request, calls=(write_call(),))
+        return response(request, text=next(answers))  # No new edit after the failure.
+
+    with_provider(engine, behavior)
+    result = asyncio.run(engine.send("pip", "Fix it"))
+    assert runs == ["python3 -m unittest"]  # One check: nothing changed afterwards.
+    assert result["response"] == "The tests still fail; I could not fix them."
+    verdict = result["run"]["evidence"]["verification"]
+    assert verdict["passed"] is False and verdict["current"] is True
+
+
+def test_a_check_that_cannot_run_ends_the_reply_with_that_evidence(engine, store):
+    verified(engine, store, [])
+    original = engine.tools.tools["execution_run"]
+
+    async def broken(args):
+        raise ArogoError("tool_timeout", "Tool timed out; inspect the run before retrying.", 504)
+
+    engine.tools.tools["execution_run"] = replace(original, handler=broken)
+    with_provider(
+        engine,
+        lambda r: (
+            response(r, calls=(write_call(),))
+            if r.messages[-1].role == "user"
+            else response(r, text="Done.")
+        ),
+    )
+    result = asyncio.run(engine.send("pip", "Change it"))
+    assert result["response"] == "Done." and result["run"]["status"] == "succeeded"
+    verdict = result["run"]["evidence"]["verification"]
+    assert verdict["passed"] is False and verdict["return_code"] is None
+
+
+def test_settings_save_with_verification_before_isolation_is_verified(tmp_path):
+    with TestClient(create_app(tmp_path / "s.sqlite3"), base_url="http://localhost") as client:
+        work = tmp_path / "work"
+        work.mkdir()
+        execution = client.app.state.execution
+        unverified = execution.reason
+        execution.reason = None  # Granting execution needs a verified session.
+        resource = client.post(
+            "/tool-resources/workspace",
+            json={"id": "work", "path": str(work), "read_only": True, "approve": True},
+        ).json()
+        tool = next(t for t in client.get("/tools").json()["tools"] if t["name"] == "execution_run")
+        grant = {
+            "tool": "execution_run",
+            "digest": tool["digest"],
+            "resources": {"work": resource["digest"]},
+            "justification": "Run the operator's tests.",
+        }
+        proposal = client.post("/tool-proposals", json={"agent_id": "pip", "tools": [grant]}).json()
+        client.post(
+            f"/tool-proposals/{proposal['id']}/decision",
+            json={"approve": True, "digest": proposal["digest"]},
+        )
+        pip = next(a for a in client.get("/agents").json() if a["id"] == "pip")
+        assert "execution_run" in pip["allowed_tools"]
+        execution.reason = unverified  # A later session, before isolation is verified.
+        body = {key: pip[key] for key in ("purpose", "personality", "instructions")}
+        body["limits"] = {k: v for k, v in pip["limits"].items() if k != "max_cost_usd"}
+        body["verification"] = {"workspace": "work", "command": "python3 -m unittest"}
+        saved = client.post("/agents/pip/profile", json=body)
+        assert saved.status_code == 200, saved.text  # Isolation is checked when it runs.
+        body["instructions"] = "Explain every change."
+        assert client.post("/agents/pip/profile", json=body).status_code == 200
+        body["verification"] = {"workspace": "other", "command": "true"}
+        outside = client.post("/agents/pip/profile", json=body)
+        assert outside.status_code == 403 and outside.json()["error"]["code"] == "resource_denied"
