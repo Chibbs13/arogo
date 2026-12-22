@@ -2,6 +2,8 @@ import asyncio
 import base64
 import json
 import os
+import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +13,34 @@ from arogo.errors import ArogoError
 from arogo.execution import ExecutionBackend, RunProgram
 from arogo.resources import WorkspaceApproval, approve_workspace
 from arogo.tools import ToolContext
+
+
+async def wait_for_isolated_child(execution, unit):
+    """Observe a real descendant, rather than merely a pending launch request."""
+    probe = (
+        "from pathlib import Path; import sys\n"
+        "group=Path('/sys/fs/cgroup')/sys.argv[1].lstrip('/')\n"
+        "for pid in group.joinpath('cgroup.procs').read_text().split()[:16]:\n"
+        " try:\n"
+        "  args=Path('/proc',pid,'cmdline').read_bytes().split(b'\\0')\n"
+        "  if args[:2]==[b'/usr/bin/sleep',b'60']: print('ready'); break\n"
+        " except OSError: pass\n"
+    )
+    deadline = time.monotonic() + 4
+    observed = ""
+    while time.monotonic() < deadline:
+        code, output = await execution.utility(
+            ["/usr/bin/systemctl", "--user", "show", unit, "--property=ControlGroup", "--value"]
+        )
+        if code == 0 and output.strip().startswith("/"):
+            code, output = await execution.utility(
+                ["/usr/bin/python3", "-I", "-S", "-c", probe, output.strip()]
+            )
+            if code == 0 and output.strip() == "ready":
+                return
+        observed = output[-1000:]
+        await asyncio.sleep(0.05)
+    pytest.fail("The isolated child was not observed before the readiness deadline: " + observed)
 
 
 @pytest.fixture
@@ -36,8 +66,12 @@ def test_missing_isolation_leaves_backend_disabled(execution, monkeypatch):
         raise OSError("not installed")
 
     monkeypatch.setattr(execution, "utility", fail)
-    assert not asyncio.run(execution.verify())["available"]
+    result = asyncio.run(execution.verify())
+    assert not result["available"]
     assert execution.unavailable()
+    assert "bubblewrap" in result["reason"] and "systemd" in result["reason"]
+    if os.name == "nt":
+        assert "WSL" in result["reason"]
 
 
 def test_isolation_command_has_kernel_limits_and_no_writable_host_bind():
@@ -298,9 +332,12 @@ def test_real_os_isolation_limits_artifacts_and_cleanup(engine, execution, tmp_p
             await asyncio.sleep(0.02)
         assert execution.active
         unit = next(iter(execution.active.values()))
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        try:
+            await wait_for_isolated_child(execution, unit)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
         assert not execution.active
         code, output = await execution.utility(
             ["/usr/bin/systemctl", "--user", "show", unit, "--property=ActiveState", "--value"]
@@ -308,6 +345,204 @@ def test_real_os_isolation_limits_artifacts_and_cleanup(engine, execution, tmp_p
         assert output.strip() in {"inactive", "failed", ""} and code in {0, 1, 4}
         # Host changes are published only from declared artifacts after successful execution.
         assert list(directory.iterdir()) == [directory / "result.txt"]
+
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(
+    os.environ.get("AROGO_TEST_ISOLATION") != "1",
+    reason="Requires explicitly opted-in OS isolation",
+)
+def test_real_gateway_denial_and_filesystem_network_credential_isolation(
+    engine, execution, tmp_path, monkeypatch
+):
+    from arogo.models import ToolCall
+
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-isolation-canary")
+
+    async def check():
+        assert (await execution.verify())["available"], execution.reason
+        directory, resource, context = staged_context(engine, tmp_path)
+        directory.joinpath("lesson.txt").write_text("approved input", encoding="utf-8")
+        directory.joinpath(".env").write_text("synthetic credential", encoding="utf-8")
+        outside = tmp_path / "private.txt"
+        outside.write_text("outside scope", encoding="utf-8")
+        mapped = await execution.linux_path(outside)
+        program = (
+            "import os,socket; "
+            "assert open('/input/lesson.txt').read() == 'approved input'; "
+            "assert not os.path.exists('/input/.env'); "
+            f"assert not os.path.exists({mapped!r}); "
+            "assert not os.path.exists('/mnt'); assert not os.path.exists('/home'); "
+            "assert not os.environ.get('OPENAI_API_KEY'); "
+            "assert not os.environ.get('AROGO_OPERATOR_TOKEN')\n"
+            "try: open('/input/lesson.txt','w'); raise AssertionError('input writable')\n"
+            "except OSError: pass\n"
+            "s=socket.socket(); s.settimeout(0.1)\n"
+            "try: s.connect(('1.1.1.1',443)); raise AssertionError('network escaped')\n"
+            "except OSError: pass\nprint('isolated')"
+        )
+        call = ToolCall(
+            id="denied",
+            name="execution_run",
+            arguments={"workspace": "work", "kind": "python", "program": program},
+        )
+        with pytest.raises(ArogoError) as caught:
+            await engine.tools.invoke(engine.store.agent("pip"), context.run_id, call, 4096)
+        assert caught.value.code == "tool_denied"
+        with engine.store.connect() as db:
+            assert db.execute("SELECT count(*) FROM executions").fetchone()[0] == 0
+        agent = grant(engine, "execution_run", resource)
+        result = json.loads(
+            await engine.tools.invoke(
+                agent, context.run_id, call.model_copy(update={"id": "approved"}), 4096
+            )
+        )
+        assert result["data"]["status"] == "succeeded"
+        assert result["data"]["output"].strip() == "isolated"
+        assert directory.joinpath("lesson.txt").read_text() == "approved input"
+        assert outside.read_text() == "outside scope"
+        assert [r["status"] for r in engine.store.run(context.run_id)["tool_receipts"]] == [
+            "denied",
+            "succeeded",
+        ]
+
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(
+    os.environ.get("AROGO_TEST_ISOLATION") != "1",
+    reason="Requires explicitly opted-in OS isolation and a real process restart",
+)
+def test_real_process_interruption_and_restart_preserve_uncertain_effects(
+    engine, execution, tmp_path
+):
+    from arogo.store import Store
+
+    driver = """
+import asyncio,sys
+from pathlib import Path
+from arogo.engine import Engine
+from arogo.execution import ExecutionBackend
+from arogo.models import ToolCall
+from arogo.providers import DeterministicProvider
+from arogo.store import Store
+from arogo.tools import default_registry
+
+async def run():
+    store = Store(Path(sys.argv[1]))
+    backend = ExecutionBackend(store)
+    assert (await backend.verify())['available'], backend.reason
+    registry = default_registry()
+    registry.tools.update({tool.name: tool for tool in backend.tools()})
+    registry.operator_grants |= {'execution:run', 'execution:inspect'}
+    engine = Engine(store, {'deterministic': DeterministicProvider()}, registry)
+    run_id = store.start('pip', 'Interrupted isolated workload')
+    await registry.invoke(store.agent('pip'), run_id, ToolCall(
+        id='interrupted', name='execution_run', arguments={
+            'workspace': 'work', 'kind': 'python', 'seconds': 6,
+            'program': (
+                "import subprocess,time; subprocess.Popen(['/usr/bin/sleep','60']); "
+                "time.sleep(60)"
+            )
+        }), 4096)
+
+if sys.argv[2:] == ['--recover']:
+    Store(Path(sys.argv[1])).recover()
+else:
+    asyncio.run(run())
+"""
+
+    async def check():
+        assert (await execution.verify())["available"], execution.reason
+        _, resource, context = staged_context(engine, tmp_path)
+        engine.store.finish(context.run_id, "succeeded")
+        grant(engine, "execution_run", resource)
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("AROGO_", "OPENAI_", "ANTHROPIC_"))
+        }
+        driver_temp = tmp_path / "driver-temp"
+        driver_temp.mkdir()
+        env.update({name: str(driver_temp) for name in ("TMPDIR", "TEMP", "TMP")})
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            driver,
+            str(engine.store.path),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=env,
+        )
+        unit = None
+        try:
+            deadline = time.monotonic() + 10
+            row = None
+            while time.monotonic() < deadline and process.returncode is None:
+                with engine.store.connect() as db:
+                    row = db.execute("SELECT * FROM executions WHERE status='running'").fetchone()
+                if row:
+                    break
+                await asyncio.sleep(0.05)
+            assert row is not None, "The isolated driver did not dispatch an execution"
+            unit = "arogo-exec-" + row["id"]
+            await wait_for_isolated_child(execution, unit)
+            process.kill()  # Simulate an ungraceful application stop, not normal cancellation.
+            await asyncio.wait_for(process.wait(), 3)
+            recovery = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                driver,
+                str(engine.store.path),
+                "--recover",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                env=env,
+            )
+            try:
+                recovered, _ = await asyncio.wait_for(recovery.communicate(), 5)
+                assert recovery.returncode == 0, recovered.decode(errors="replace")
+            finally:
+                if recovery.returncode is None:
+                    recovery.kill()
+                    await recovery.communicate()
+            restarted = Store(engine.store.path)
+            run = restarted.run(row["run_id"])
+            assert run["status"] == "failed" and run["error_code"] == "interrupted"
+            assert run["tool_receipts"][0]["status"] == "uncertain"
+            with restarted.connect() as db:
+                assert db.execute("SELECT status FROM executions").fetchone()[0] == "uncertain"
+                count = db.execute("SELECT count(*) FROM runs").fetchone()[0]
+            # No cleanup command is issued here: the kernel deadline must survive the driver.
+            deadline = time.monotonic() + 9
+            while time.monotonic() < deadline:
+                code, output = await execution.utility(
+                    [
+                        "/usr/bin/systemctl",
+                        "--user",
+                        "show",
+                        unit,
+                        "--property=ActiveState",
+                        "--value",
+                    ]
+                )
+                if code in {0, 1, 4} and output.strip() in {"inactive", "failed", ""}:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                pytest.fail("The kernel execution deadline did not clean up after interruption")
+            restarted.recover()
+            with restarted.connect() as db:
+                assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == count
+                assert db.execute("SELECT count(*) FROM executions").fetchone()[0] == 1
+                assert db.execute("SELECT status FROM tool_receipts").fetchone()[0] == "uncertain"
+        finally:
+            if process.returncode is None:
+                process.kill()
+            await asyncio.wait_for(process.communicate(), 3)
+            if unit:
+                await execution.stop_unit(unit)
 
     asyncio.run(check())
 

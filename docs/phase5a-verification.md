@@ -1,17 +1,132 @@
 # Phase 5A verification — in progress
 
-Resumed 2026-12-21. The last confirmed published checkpoint is
-`ef1c229acc11b2e9a5e3d53dea8f800d907fc850` (Phase 4C). Its
+Resumed 2026-12-21. The feature branch `phase5a` contains published checkpoints
+`2568dee` and `f0f3b4fa9ca953816bf9228d389d4d6e9a7393ab`; GitHub's public branch
+API independently matched the local head before this milestone changed source.
+Its [CI run](https://github.com/Chibbs13/arogo/actions/runs/50915620342) succeeded,
+including Windows Python 3.12/3.14, Linux Python 3.12/3.14 and the frontend job.
+These results apply to that checkpoint, not the new pending changes below.
+
+`main` remains `ef1c229acc11b2e9a5e3d53dea8f800d907fc850` (Phase 4C). Its
 [CI run](https://github.com/Chibbs13/arogo/actions/runs/50740923295) was verified
 successful through GitHub's public API. The native baseline ran **254 tests
 successfully**, plus lint/format/API restart smoke. Interrupted Phase 5A work was
 preserved and extended without reset or duplicate implementation.
 
-Phase 5A is **not yet declared complete or published**. Verification uses disposable
+Phase 5A is **not complete or merged into main**. Verification uses disposable
 state; no production database was opened/migrated, credentials provisioned, paid
 inference performed or Phase 5B work started.
 
 ## Backend and infrastructure
+
+### Phase 5A.2: Windows compatibility/execution — verified/closed
+
+Scope is Windows compatibility and existing execution verification only. The
+filesystem implementation, permission policy, engine, registry and provider paths
+are unchanged. No installation, new tool, paid inference or user database access
+was performed. The working tree was clean on `phase5a` at entry.
+
+**Ancestor-handle diagnosis:** the baseline targeted native run reproduced the
+same three failures, with **61 passed, 3 failed, 8 skipped in 3.10 s**. A direct
+call to the existing `win_open(directory=True)` opened `C:\Users` and the repository
+but returned **WinError 5 for `C:\Users\Cman6`**. The failing create/edit, hardlink
+and search/pagination paths all acquire that ancestor before file access. Both
+Windows GitHub CI jobs passed this baseline outside the local sandbox. The later
+normal-PowerShell run below passed all three filesystem cases with unchanged
+guards, resolving these observed failures as local sandbox access restrictions.
+No filesystem implementation defect was reproduced outside the sandbox, and no
+check was bypassed.
+
+**Bridge diagnosis:** native `ExecutionBackend.utility(['/usr/bin/true'])` returned
+exit code **4294967295** and `Access is denied. Error code: Wsl/E_ACCESSDENIED`.
+The actual native verification probe returned `available: false` and retained a
+disabled backend. Direct WSL commands through the separately approved launcher
+work. Direct WSL results must not be presented as Windows-to-WSL acceptance.
+The later normal native run passed all nine opted-in real isolation cases, so
+Windows-to-WSL verification is now supported by direct native evidence as well.
+
+**Confirmed diagnostics fix:** a regression first failed because unavailable
+execution provided no dependency guidance. The message now identifies bubblewrap,
+the systemd user manager/cgroup limits and, on Windows, the default WSL distribution.
+It retains disabled execution, the existing error contract and bounded/sanitized
+responses. Focused mocked execution checks passed on both platforms; no fallback
+or additional execution path was added.
+
+**Stronger real checks:** cancellation now observes an actual `/usr/bin/sleep`
+descendant in the owned cgroup before Stop. An initial observation attempt used
+verbose systemctl status, which exceeded the existing bounded diagnostic output;
+the final test reads only the owned cgroup's bounded PID list and reports readiness,
+without increasing output limits or dumping command lines. New opt-in tests also:
+
+- Reject execution through the gateway without a grant, before creating an execution.
+- Run an approved workload through that same gateway; verify read-only approved
+  input, filtered synthetic credentials, inaccessible outside files and blocked network.
+- Kill a real driver while its isolated child is running, run `Store.recover()` in
+  a fresh process, retain uncertain receipts/executions and interrupted run status,
+  observe kernel deadline cleanup without issuing Stop first, and verify no replay.
+
+The restart test exercises real process interruption and the existing startup
+recovery component; it does not claim a normal Windows HTTP application restart.
+Test-owned staging is contained in the disposable fixture. Production crash recovery
+still relies on the kernel deadline rather than immediate startup process cleanup;
+abandoned staging directories after a hard crash may require OS/operator cleanup.
+
+Final targeted checks against the current milestone source:
+
+| Check | Observed result |
+| --- | --- |
+| Normal Windows PowerShell, native Python 3.12, all targeted modules with real isolation | **73 passed, 1 skipped in 25.05 s**; operator run, local log inspected |
+| Direct WSL Python 3.14, four targeted modules, real isolation opt-in | **74 passed in 15.61 s** |
+| Sandboxed native Windows Python 3.12, same modules, ordinary opt-outs | **61 passed, 3 failed, 10 skipped in 3.28 s**; environment-restricted diagnostic run |
+| Sandboxed native focused execution/run-manager/workspace-policy checks | **40 passed, 9 skipped in 1.31 s** |
+| Fresh-process interruption plus observed-child cancellation, direct WSL | **2 passed in 7.82 s** |
+| Ruff lint/format and `git diff --check` | Passed; 83 Python files formatted |
+| Normal Windows-to-WSL real acceptance | **Passed**: workloads/artifacts, live-child cancellation, time/resource limits, filesystem/network/credential isolation, authorization denial and process interruption/recovery |
+
+The sandbox native skips are nine explicitly opted-out real isolation cases and
+one unavailable file symlink case. They are not passes. Its three failures are the
+original ancestor-handle errors; none reproduce in the normal native run.
+Targeted modules are `test_native_tools.py`,
+`test_workspace_policy.py`, `test_execution.py` and `test_run_manager.py`. Ignored
+fresh logs: `.local/phase5a/windows-milestone-{native,wsl}-sandbox.txt`. No full
+regression, browser or live inference run is claimed for this milestone.
+
+**Normal-host skip and provenance:** the inspected
+`.local/phase5a/windows-milestone-native.txt` contains 74 progress markers: 73 pass
+markers and one skip at position 16. Matching them to `pytest --collect-only -q`
+for the same four modules identifies exactly
+`tests/test_native_tools.py::test_symlinks_cannot_escape_workspace`. Its only skip
+path handles failed/unimplemented file-symlink creation. The compact log does not
+include the exact OS exception; it must not be invented. Native file-symlink escape
+coverage remains unavailable on this host, while the same test passed in WSL and
+native junction-policy/hardlink cases passed. No elevation or permission change
+was needed to close the milestone. All nine real isolation cases executed and
+passed, rather than being skipped. The log postdates the execution test source and
+has SHA-256 `43bbf0ff20346e21b85ec7f0307940d098bc9711205fdbbf9484034224a730a6`.
+
+Normal PowerShell verification procedure (the native run above is completed;
+the direct WSL evidence is the agent-run log already identified above):
+
+```powershell
+Set-Location C:\Users\Cman6\Arogo
+$previousIsolation = $env:AROGO_TEST_ISOLATION
+try {
+    $env:AROGO_TEST_ISOLATION = '1'
+    & .\.local\windows-check\Scripts\python.exe -m pytest -q tests/test_native_tools.py tests/test_workspace_policy.py tests/test_execution.py tests/test_run_manager.py --tb=short | Tee-Object .local/phase5a/windows-milestone-native.txt
+    wsl -e sh -c 'cd /mnt/c/Users/Cman6/Arogo && AROGO_TEST_ISOLATION=1 .venv/bin/python -m pytest -q tests/test_native_tools.py tests/test_workspace_policy.py tests/test_execution.py tests/test_run_manager.py --tb=short' | Tee-Object .local/phase5a/windows-milestone-wsl.txt
+} finally {
+    $env:AROGO_TEST_ISOLATION = $previousIsolation
+}
+```
+
+Each pytest process exit/result is checked independently; the block does not merge
+or publish. **Phase 5A.2 functional acceptance is closed** with the file-symlink
+limitation stated above. Publication of the four-file checkpoint to `phase5a` is
+still pending; no new commit or CI result is claimed until verified. The last
+staging attempt failed creating `.git/index.lock` with Permission denied. Ignored
+test logs and source-patch backups are preserved under `.local/phase5a/`. No sandbox
+protection was bypassed. This closes only Phase 5A.2, not all of Phase 5A. Do not
+merge main, begin Phase 5B or expand this milestone's scope.
 
 ### Permission-policy milestone: 2026-12-21
 

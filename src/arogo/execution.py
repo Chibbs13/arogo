@@ -255,7 +255,12 @@ class ExecutionBackend:
             raise ArogoError(
                 "execution_busy", "Stop active executions before verifying the backend again.", 409
             )
-        self.reason = "OS isolation verification failed; arbitrary execution stays disabled."
+        self.reason = (
+            "OS isolation verification failed; arbitrary execution stays disabled. "
+            "Check bubblewrap, the systemd user manager and cgroup limits"
+            + (" in your default WSL distribution" if os.name == "nt" else "")
+            + ", then retry verification."
+        )
         unit = "arogo-probe-" + uuid4().hex
         try:
             with tempfile.TemporaryDirectory(prefix="arogo-probe-") as directory:
