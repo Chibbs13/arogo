@@ -30,7 +30,18 @@ Open:
 - Push `phase5a`, confirm CI, merge (approved by the operator on green CI).
 - WSL Chromium needs `libnspr4` (system package) before WSL browser tests can run.
 
-## Done on branch `compaction` (not merged)
+## Agent settings (branch `settings`, PR pending)
+
+Every agent's About panel, master included, now edits purpose, personality,
+instructions and run limits, and adds approved skills, alongside the existing model,
+tool and cloud controls. Live check (`frontend/tests/settings.live.spec.ts`, real
+`qwen3:4b`, disposable data, $0): master and a newly created specialist edited in the
+UI; the next reply used the new instructions, limits and model.
+
+Next: reject unverified completion claims with execution evidence, then a narrow
+correction of the Ollama token overestimate.
+
+## Merged in PR #1 (`3990159`)
 
 - Context compaction: full histories leave out their oldest runs instead of failing.
   `long_conversation` 0/3 → 3/3.

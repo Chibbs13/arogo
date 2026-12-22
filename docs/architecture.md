@@ -829,3 +829,21 @@ Measured honestly: on the benchmark the old caps were never the failing constrai
 `multi_file_repair` task failed 0/3 before and after: the model fixed both defects but
 claimed the tests passed without running them. The reform matters for real work and
 the next milestone, not for these tasks.
+
+## Agent settings: expose what exists
+
+Every agent's About panel, master included, already offered model and provider choice
+(`/agents/{id}/model`, with paid models only after cloud authorization), tool grants
+and revocation, and skill removal. Two operator endpoints fill the gaps:
+
+- `POST /agents/{id}/profile` edits purpose, personality, instructions and run limits
+  with the existing compare-and-swap profile write, refused while a reply is running.
+  The run spending limit stays as stored: only cloud authorization sets it, and any
+  edit changes the profile digest, so paid use needs fresh authorization. Identity,
+  model, tools and skills cannot change here; each keeps its own reviewed flow.
+- `POST /agents/{id}/skills` assigns an approved skill revision, replacing any other
+  revision of that skill. Like removal it is the operator's own act, so it writes the
+  profile directly; the proposal ledger's `created_by` references agents.
+
+Startup never overwrites operator edits to the master; it only adds missing
+host-defined management tools to legacy profiles.
