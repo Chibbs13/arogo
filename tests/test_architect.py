@@ -141,7 +141,10 @@ def test_invalid_profile_through_tool_leaves_no_partial_state(tmp_path, speciali
         base_url="http://localhost",
     ) as client:
         result = client.post("/agents/arogo/messages", json={"content": "Create Euclid"})
-        assert result.json()["error"]["code"] == "tool_arguments"
+        run = client.get(f"/runs/{result.json()['error']['run_id']}").json()
+        creations = [r for r in run["tool_receipts"] if r["tool"] == "create_agent"]
+        assert creations and {r["status"] for r in creations} == {"denied"}
+        assert "max_cost_usd" in creations[0]["result"]
         assert client.get("/agent-proposals").json() == []
         assert "euclid" not in [a["id"] for a in client.get("/agents").json()]
 

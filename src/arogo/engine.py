@@ -319,13 +319,19 @@ class Engine:
                         )
                     seen_call_ids.add(call.id)
                     try:
-                        tool, args = self.tools.validate(agent, call)
+                        self.tools.validate(agent, call)
+                        validated.append((call, None))
                     except ArogoError as exc:
                         self.store.receipt(
                             run_id, call.id, call.name, "denied", exc.message, call.arguments
                         )
-                        raise
-                    validated.append((call, tool, args))
+                        # Malformed arguments for an authorized tool ran nothing: the model
+                        # sees the error and may correct the call. Unauthorized calls end the run.
+                        if exc.code != "tool_arguments":
+                            raise
+                        validated.append((call, exc))
+                if any(invalid for _, invalid in validated) and escalated("tool_arguments"):
+                    continue  # A larger model retries the step; nothing executed.
             except ArogoError as exc:
                 if escalated(exc.code):
                     continue
@@ -353,14 +359,16 @@ class Engine:
                     provider_state=response.provider_state,
                 ),
             )
-            for call, _tool, _args in validated:
+            for call, invalid in validated:
                 tool_calls += 1
                 try:
+                    if invalid:
+                        raise invalid
                     result = await self.tools.invoke(
                         agent, run_id, call, limits.max_tool_output_bytes
                     )
                 except ArogoError as exc:
-                    if not (exc.recoverable and exc.no_effect):
+                    if not (invalid or (exc.recoverable and exc.no_effect)):
                         raise
                     result = json.dumps(
                         {"error": {"code": exc.code, "message": exc.message}, "untrusted": True}

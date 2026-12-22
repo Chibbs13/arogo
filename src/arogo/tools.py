@@ -177,8 +177,19 @@ class ToolRegistry:
                         "Arguments do not match the approved integration schema"
                     ) from exc
         except (ValidationError, ValueError, TypeError) as exc:
+            # Field paths and error kinds only; never echo argument values.
+            fields = (
+                "; ".join(
+                    ".".join(map(str, e["loc"]))[:64] + ": " + e["type"]
+                    for e in exc.errors(include_url=False)[:5]
+                )
+                if isinstance(exc, ValidationError)
+                else ""
+            )
             raise ArogoError(
-                "tool_arguments", "Invalid tool arguments; check the tool schema."
+                "tool_arguments",
+                "Invalid tool arguments; check the tool schema."
+                + (f" Fields: {fields}." if fields else ""),
             ) from exc
         return tool, args
 
