@@ -8,6 +8,13 @@ from .errors import ArogoError
 VERIFY = "verify-"  # Call ID prefix of engine-run verification, never a model's call.
 
 
+def published_files(receipt) -> bool:
+    try:
+        return bool(json.loads(receipt["result"])["data"].get("changed_files"))
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return False
+
+
 def evidence(receipts) -> dict:
     """What a run actually did, from its receipts in order; never from the model's text."""
     changed = executed = False
@@ -21,6 +28,11 @@ def evidence(receipts) -> dict:
                 verification["current"] = False  # Files changed after the last check.
         elif receipt["effects"] == "execute" and receipt["status"] == "succeeded":
             executed = True
+            published = not receipt["call_id"].startswith(VERIFY) and published_files(receipt)
+            if published:  # The program wrote files; nothing has run against them since.
+                changed, executed = True, False
+                if verification:
+                    verification["current"] = False
         if receipt["call_id"].startswith(VERIFY):
             try:
                 data = json.loads(receipt["result"])["data"]

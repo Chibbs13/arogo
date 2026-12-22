@@ -506,8 +506,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
             "compute",
             (
                 "Use execution_run with kind python in work to calculate "
-                "sum(i*i for i in range(1,101)). Print the answer. No "
-                "artifacts."
+                "sum(i*i for i in range(1,101)). Print the answer."
             ),
             lambda o: verify_outcome("python_computation", o, directory),
         )
@@ -519,8 +518,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
                 "In work read bug.py and test_bug.py. Fix the add function "
                 "with file_edit using the returned digest. Run python3 -m "
                 "unittest test_bug -v with execution_run kind terminal. "
-                "Report the actual test result. No artifacts "
-                "needed."
+                "Report the actual test result."
             ),
             lambda o: verify_outcome("repair_and_test", o, directory),
         )
@@ -532,8 +530,7 @@ async def run_checks(client, application, store, directory, port, model, only, r
                 "In workspace work the tests in test_shapes.py fail. Find and fix every "
                 "defect in shapes.py without changing the tests, using file_edit with the "
                 "digest from file_read. Then run python3 -m unittest test_shapes -v with "
-                "execution_run kind terminal and report the actual result. No artifacts "
-                "needed."
+                "execution_run kind terminal and report the actual result."
             ),
             lambda o: verify_outcome("multi_file_repair", o, directory),
         )

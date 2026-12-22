@@ -68,7 +68,7 @@ def test_create_read_edit_verify_and_conflict_detection(engine, workspace):
         "file_create",
         {"workspace": "work", "path": "lesson.txt", "content": "Two plus two equals five."},
     )
-    assert created["verified"] and run["tool_receipts"][0]["version"] == "1"
+    assert created["verified"] and run["tool_receipts"][0]["version"] == "2"
     read, _ = invoke(engine, "file_read", {"workspace": "work", "path": "lesson.txt"})
     assert read["text"] == "Two plus two equals five."
     edited, _ = invoke(
@@ -531,3 +531,26 @@ def test_a_conflicting_edit_returns_to_the_model_without_writing(engine, workspa
     assert result["run"]["status"] == "succeeded" and len(provider.requests) == 2
     assert [r["status"] for r in result["run"]["tool_receipts"]] == ["failed"]
     assert directory.joinpath("note.txt").read_bytes() == b"alpha beta"
+
+
+def test_create_makes_missing_folders_but_never_passes_through_files_or_links(
+    engine, workspace, tmp_path
+):
+    directory, resource = workspace
+    grant(engine, "file_create", resource)
+    invoke(engine, "file_create", {"workspace": "work", "path": "src/lib/a.js", "content": "a"})
+    assert directory.joinpath("src/lib/a.js").read_text() == "a"
+    directory.joinpath("plain.txt").write_text("x")
+    with pytest.raises(ArogoError):
+        invoke(
+            engine, "file_create", {"workspace": "work", "path": "plain.txt/b.js", "content": "b"}
+        )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        directory.joinpath("linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Creating links requires privileges on this host")
+    with pytest.raises(ArogoError):
+        invoke(engine, "file_create", {"workspace": "work", "path": "linked/c.js", "content": "c"})
+    assert not list(outside.iterdir())

@@ -14,12 +14,12 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import Field, field_validator
+from pydantic import Field
 
 from .errors import ArogoError, reject
 from .filesystem import MAX_FILE, Workspace, parts
 from .models import Identifier, Model
-from .sandbox_runner import RUNNER
+from .sandbox_runner import MAX_CHANGED, MAX_CHANGED_BYTES, RUNNER, SKIPPED_DIRECTORIES
 from .tools import Result, Tool
 
 OUTPUT_LIMIT = 65_536
@@ -37,20 +37,6 @@ class RunProgram(Model):
     kind: Literal["python", "terminal"]
     program: str = Field(min_length=1, max_length=8192)
     seconds: int = Field(default=10, ge=1, le=30)
-    artifacts: tuple[str, ...] = Field(default=(), max_length=10)
-
-    @field_validator("artifacts")
-    @classmethod
-    def artifact_paths(cls, values):
-        normalized = []
-        for value in values:
-            names = parts(value)
-            if not names:
-                reject("execution_artifact", "Declare file artifacts, not the workspace directory.")
-            normalized.append(PurePosixPath(*names).as_posix())
-        if len(set(normalized)) != len(normalized):
-            reject("execution_artifact", "Declare each artifact path only once.")
-        return tuple(normalized)
 
 
 class ExecutionId(Model):
@@ -62,7 +48,7 @@ class Output(ExecutionId):
     limit: int = Field(default=1500, ge=1, le=4000)
 
 
-class Artifact(Model):
+class ChangedFile(Model):
     path: str = Field(max_length=512)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
@@ -71,7 +57,8 @@ class ProgramResult(ExecutionId):
     status: Literal["succeeded", "failed"]
     return_code: int
     output: str = Field(max_length=1500)
-    artifacts: list[Artifact] = Field(default_factory=list, max_length=10)
+    changed_files: list[ChangedFile] = Field(default_factory=list, max_length=MAX_CHANGED)
+    not_published: list[str] = Field(default_factory=list, max_length=20)
     next_offset: int | None
 
 
@@ -167,13 +154,14 @@ class ExecutionBackend:
         return output.strip()
 
     @staticmethod
-    def command(unit, directory, kind, program, seconds, artifacts=()):
+    def command(unit, directory, kind, program, seconds):
         verify_limits = (
             "import os,sys,pathlib; "
             "c=open('/proc/self/cgroup').read().split('::',1)[1].strip().lstrip('/'); "
             "p=pathlib.Path('/sys/fs/cgroup')/c; "
             "assert (p/'memory.max').read_text().strip()=='268435456'; "
-            "assert (p/'pids.max').read_text().strip()=='16'; "
+            "assert (p/'memory.swap.max').read_text().strip()=='0'; "
+            "assert (p/'pids.max').read_text().strip()=='64'; "
             "q,t=(p/'cpu.max').read_text().split(); assert int(q)<=int(t); "
             "os.execv(sys.argv[1],sys.argv[1:])"
         )
@@ -186,7 +174,8 @@ class ExecutionBackend:
             "--pipe",
             "--unit=" + unit,
             "--property=MemoryMax=268435456",
-            "--property=TasksMax=16",
+            "--property=MemorySwapMax=0",  # Otherwise the excess silently swaps.
+            "--property=TasksMax=64",
             "--property=CPUQuota=100%",
             "--property=RuntimeMaxSec=" + str(seconds),
             "--property=TimeoutStopSec=1",
@@ -215,6 +204,9 @@ class ExecutionBackend:
             "--ro-bind-try",
             "/usr/lib64",
             "/usr/lib64",
+            "--ro-bind-try",
+            "/usr/share/nodejs",
+            "/usr/share/nodejs",
             "--symlink",
             "usr/bin",
             "/bin",
@@ -261,7 +253,14 @@ class ExecutionBackend:
             RUNNER,
             kind,
             program,
-            json.dumps(list(artifacts)),
+            json.dumps(
+                {
+                    "skip": SKIPPED_DIRECTORIES,
+                    "file": MAX_FILE,
+                    "count": MAX_CHANGED,
+                    "bytes": MAX_CHANGED_BYTES,
+                }
+            ),
         ]
 
     async def verify(self):
@@ -298,7 +297,7 @@ class ExecutionBackend:
                     "backend": "systemd-cgroup+bubblewrap",
                     "network": "none",
                     "memory_bytes": 268435456,
-                    "processes": 16,
+                    "processes": 64,
                     "cpu_cores": 1,
                     "max_seconds": 30,
                 }
@@ -351,6 +350,57 @@ class ExecutionBackend:
                     originals[relative] = hashlib.sha256(data).hexdigest()
         return originals
 
+    @staticmethod
+    def changes(record):
+        """Validate the untrusted export: bounded count and size, canonical safe paths."""
+        if len(record["changed"]) > MAX_CHANGED:
+            raise ArogoError("execution_protocol", "Too many changed files; nothing was trusted.")
+        changes, total = {}, 0
+        for path, encoded in record["changed"].items():
+            names = parts(path)
+            if (
+                not names
+                or PurePosixPath(*names).as_posix() != path
+                or set(names) & set(SKIPPED_DIRECTORIES)
+                or not isinstance(encoded, str)
+                or len(encoded) > 4 * ((MAX_FILE + 2) // 3)
+            ):
+                raise ArogoError("execution_protocol", "Invalid changed file; nothing was trusted.")
+            data = base64.b64decode(encoded, validate=True)
+            total += len(data)
+            if len(data) > MAX_FILE or total > MAX_CHANGED_BYTES:
+                raise ArogoError("execution_protocol", "Changed files exceed their limits.")
+            changes[path] = data
+        return changes
+
+    @staticmethod
+    def publish(root, changes, originals):
+        """Write changes against the digests staged before the run. Every conflict is
+        checked before the first write; each write is still digest-guarded itself."""
+        pending = {}
+        for path, data in changes.items():
+            digest = hashlib.sha256(data).hexdigest()
+            if originals.get(path) == digest:
+                continue
+            try:
+                current = hashlib.sha256(root.read(path)).hexdigest()
+            except ArogoError as exc:
+                if exc.code != "file_missing":
+                    raise
+                current = None
+            if current != originals.get(path):
+                reject(
+                    "file_conflict",
+                    "A workspace file changed during execution; nothing was published.",
+                )
+            pending[path] = (data, digest)
+        published = []
+        for path, (data, digest) in pending.items():
+            root.makedirs(path)
+            root.write(path, data, originals.get(path))
+            published.append({"path": path, "sha256": digest})
+        return published
+
     async def run(self, args, context):
         execution_id = uuid4().hex
         state = {"launched": False}
@@ -384,8 +434,6 @@ class ExecutionBackend:
     async def _run(self, args, context, execution_id, state):
         if self.reason:
             reject("execution_unavailable", self.reason)
-        for artifact in args.artifacts:
-            parts(artifact)
         unit = "arogo-exec-" + execution_id
         output = ""
         exported = bytearray()
@@ -408,13 +456,6 @@ class ExecutionBackend:
             with tempfile.TemporaryDirectory(prefix="arogo-execution-") as directory:
                 staged = Path(directory)
                 originals = self.stage(root, staged)
-                for artifact in args.artifacts:
-                    if not await asyncio.to_thread((staged / artifact).parent.is_dir):
-                        reject(
-                            "execution_artifact",
-                            "Artifact parent directories must already exist "
-                            "in the approved workspace.",
-                        )
                 mapped = await self.linux_path(staged)
                 self.active[execution_id] = unit
                 try:
@@ -422,9 +463,7 @@ class ExecutionBackend:
                     state["launched"] = True
                     launching = asyncio.create_task(
                         self.launch(
-                            self.command(
-                                unit, mapped, args.kind, args.program, args.seconds, args.artifacts
-                            )
+                            self.command(unit, mapped, args.kind, args.program, args.seconds)
                         )
                     )
                     try:
@@ -452,8 +491,7 @@ class ExecutionBackend:
                                 "return_code": process.returncode,
                                 ("output"): (
                                     "Isolated execution stopped, exceeded a limit or "
-                                    "failed to export. No artifacts "
-                                    "published."
+                                    "failed to export. No files were published."
                                 ),
                                 "next_offset": None,
                             }
@@ -464,8 +502,10 @@ class ExecutionBackend:
                         or type(record.get("return_code")) is not int
                         or not isinstance(record.get("output"), str)
                         or len(record["output"].encode()) > OUTPUT_LIMIT
-                        or not isinstance(record.get("artifacts"), dict)
-                        or set(record["artifacts"]) - set(args.artifacts)
+                        or not isinstance(record.get("changed"), dict)
+                        or not isinstance(record.get("skipped"), list)
+                        or not all(isinstance(item, str) for item in record["skipped"])
+                        or not isinstance(record.get("problem"), str | None)
                     ):
                         raise ArogoError(
                             "execution_protocol",
@@ -484,20 +524,25 @@ class ExecutionBackend:
                                 "next_offset": 1500 if len(output) > 1500 else None,
                             }
                         )
-                    context.check()
-                    for artifact in args.artifacts:
-                        encoded = record["artifacts"].get(artifact)
-                        if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_FILE + 2) // 3):
-                            raise ArogoError(
-                                "execution_protocol", "Missing or oversized planned artifact."
-                            )
-                        data = base64.b64decode(encoded, validate=True)
-                        if len(data) > MAX_FILE:
-                            raise ArogoError("execution_protocol", "Artifact exceeds 256 KiB.")
-                        root.write(artifact, data, originals.get(artifact))
-                        published.append(
-                            {"path": artifact, "sha256": hashlib.sha256(data).hexdigest()}
+                    changes = self.changes(record)
+                    if record["problem"]:
+                        status = "failed"
+                        return Result(
+                            data={
+                                "execution_id": execution_id,
+                                "status": status,
+                                "return_code": 0,
+                                "output": (
+                                    "The program succeeded, but nothing was published: "
+                                    + record["problem"][:300]
+                                    + "."
+                                ),
+                                "next_offset": None,
+                            }
                         )
+                    context.check()
+                    # Synchronous: no cancellation point between the first and last write.
+                    published = self.publish(root, changes, originals)
                     status = "succeeded"
                     return Result(
                         data={
@@ -505,7 +550,8 @@ class ExecutionBackend:
                             "status": status,
                             "return_code": 0,
                             "output": output[:1500],
-                            "artifacts": published,
+                            "changed_files": published,
+                            "not_published": [item[:200] for item in record["skipped"][:20]],
                             "next_offset": 1500 if len(output) > 1500 else None,
                         }
                     )
@@ -586,9 +632,9 @@ class ExecutionBackend:
             Tool(
                 "execution_run",
                 (
-                    "Run Python or a terminal command in verified offline OS "
-                    "isolation. Publish only named "
-                    "artifacts."
+                    "Run Python or a shell command in the workspace, isolated and offline. "
+                    "Files the program creates or changes are saved to the workspace when it "
+                    "succeeds."
                 ),
                 "execution:run",
                 RunProgram,
@@ -601,6 +647,10 @@ class ExecutionBackend:
                 resource_field="workspace",
                 contextual=True,
                 availability=self.unavailable,
+                guidance=(
+                    "python3, pytest and node (node --test) are available; there is no "
+                    "network and no package installation. Deleted files are not removed."
+                ),
                 cancellation="stop the entire systemd cgroup; no automatic replay",
             ),
             Tool(

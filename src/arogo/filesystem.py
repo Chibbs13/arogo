@@ -243,6 +243,20 @@ class Workspace:
             finally:
                 close(handle)
 
+    def makedirs(self, path):
+        """Create the missing parent directories of path, one checked component at a time;
+        an existing link or file in the way fails when the next component is opened."""
+        names = parts(path)
+        for depth in range(1, len(names)):
+            with self.parent("/".join(names[:depth])) as (parent, absolute, name):
+                try:
+                    if parent is None:
+                        os.mkdir(absolute)
+                    else:
+                        os.mkdir(name, 0o700, dir_fd=parent)
+                except FileExistsError:
+                    pass
+
     def write(self, path, data, expected=None):
         if len(data) > MAX_FILE:
             reject("file_limit", "File exceeds 256 KiB.")
@@ -422,6 +436,7 @@ async def read_file(args, context):
 async def create_file(args, context):
     try:
         root = workspace(args, context)
+        root.makedirs(args.path)
         root.write(args.path, args.content.encode())
         return Result(
             data={
@@ -541,7 +556,7 @@ def file_tools():
         ),
         (
             "file_create",
-            "Create a new UTF-8 file, refusing overwrite, and verify it.",
+            "Create a new UTF-8 file and any missing folders, refusing overwrite, and verify it.",
             CreateFile,
             create_file,
             "local_write",
@@ -565,6 +580,8 @@ def file_tools():
             handler,
             risk=risk,
             idempotent=risk == "read",
+            # Version 2 of file_create also creates missing parent directories.
+            version="2" if name == "file_create" else "1",
             resource_kind="workspace",
             resource_field="workspace",
             contextual=True,
