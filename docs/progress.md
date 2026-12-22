@@ -1,6 +1,6 @@
 # Development progress
 
-`main` is `5375c88`. Development resumed 2026-12-22.
+`main` includes PR #5. Development resumed 2026-12-22.
 
 ## Direction (accepted 2026-12-21)
 
@@ -29,32 +29,25 @@ working software artifact on its own.
   closed, grouped Read/Write/Execute workspace access). See
   [permissions-verification.md](permissions-verification.md).
 
-## Current milestone: branch `workspaces` (persistent sandbox workspaces and panel)
+- PR #5: persistent sandbox workspaces and the workspace panel (publication of
+  changed files, offline toolchains, read-only views, sandboxed preview, live
+  progress, the approved token-estimate correction). Live acceptance 3/3
+  predetermined attempts, but three later runs failed on model behavior, one on the
+  same code; benchmark 31/42 against 33/42 on `main`. See
+  [workspaces-verification.md](workspaces-verification.md).
 
-Contract and decisions (operator-approved): see "Persistent sandbox workspaces" in
-[architecture.md](architecture.md). Acceptance: a live local agent is created,
-budgeted, granted grouped access, builds and tests a project, its files are reviewed
-and previewed in the panel, and a later conversation after a restart resumes in the
-same workspace; unauthorized access is refused; benchmark compared with the baseline.
+## Current milestone: bounded delegation between existing agents
 
-Done: publication of changed files, offline toolchains (64 processes, no swap),
-read-only workspace views and sandboxed preview, changed files in evidence, the
-workspace panel with live run progress (commits through `ee868ac`). Native suite
-487 passed; real isolation and browser suites pass (31/31).
-
-Baseline benchmark on `main` (x3, `qwen3:4b`): 34/42, 1,204 s, 308k/139k tokens, $0
-(`.local/benchmark/workspace-baseline-x3.json`).
-
-Verification: [workspaces-verification.md](workspaces-verification.md). The token-estimate
-correction (approved) is in; the live acceptance passed 3 of 3 predetermined attempts;
-benchmark 31/42 against 33/42 on `main` back to back, investigated (one model slip in a
-different task); the worktree failure is an environment artifact (WSL clone passes).
+Approved next (2026-12-22); not started. Design reference: the task-management
+mockup. Reuse the engine, agent identities, workspaces, permissions, verification and
+receipts; no second orchestration engine, no scheduling or skill generation.
 
 ## Exact next actions, in order
 
-1. Operator review of PR #5 and the remaining limitations in the verification record;
-   merge on approval (still draft).
-2. Then the next roadmap item (delegation and scheduling not started).
+1. Inspect the existing delegation path, then define the contract (authority,
+   budgets, observable progress) and acceptance; ask approval for any major
+   architectural decision.
+2. Implement on a new focused branch.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
