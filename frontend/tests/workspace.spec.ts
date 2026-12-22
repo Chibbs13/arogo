@@ -67,7 +67,24 @@ test('an agent builds files that the workspace panel shows and previews in isola
     await writeFile(pause, '');
     const message = page.getByRole('textbox', { name: 'Message Pip', exact: true });
     await message.fill('/build'); await message.press('Enter');
-    await expect(page.getByRole('status', { name: 'Pip progress' })).toContainText('Pip is working with deterministic-v1');
+    const progress = page.getByRole('status', { name: 'Pip progress' });
+    await expect(progress).toContainText('Pip is working with deterministic-v1');
+    // Execution steps are labelled by the program's own outcome, not by the receipt
+    // status (which only says the call completed). Receipts in the server's shape are
+    // added to the real run's response while it is held.
+    const receipt = (id: number, callId: string, status: string, returnCode: number) => ({
+      id, call_id: callId, tool: 'execution_run', status: 'succeeded', version: '1', effects: 'execute',
+      arguments: JSON.stringify({ workspace: 'work', kind: 'terminal', program: 'python3 -m pytest -q' }), resources: null,
+      result: JSON.stringify({ data: { status, return_code: returnCode, output: '' } }),
+      dispatched_at: '2026-12-22T10:00:00.000Z', finished_at: '2026-12-22T10:00:01.000Z' });
+    await page.route('**/runs/*', async route => {
+      const response = await route.fetch();
+      const body = await response.json() as { tool_receipts: unknown[] };
+      body.tool_receipts.push(receipt(9001, 'model-call', 'succeeded', 0), receipt(9002, 'verify-1', 'failed', 1));
+      await route.fulfill({ response, json: body });
+    });
+    await expect(progress.locator('li.step')).toHaveText([/^Passed\s*execution_run/, /^Failed\s*Operator check/]);
+    await page.unroute('**/runs/*');
     await rm(pause);
     await expect(page.getByText('I built a small habit page in work.', { exact: true })).toBeVisible();
 

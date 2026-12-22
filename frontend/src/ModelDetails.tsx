@@ -29,6 +29,16 @@ function target(receipt: ToolReceipt) {
   } catch { return ''; }
 }
 
+// A receipt's "succeeded" means the call completed; an execution reports its own outcome.
+function stepState(step: ToolReceipt) {
+  if (step.status === 'running') return 'Running';
+  if (step.tool !== 'execution_run' || step.status !== 'succeeded') return step.status;
+  try {
+    const data = (JSON.parse(step.result ?? '') as { data?: { status?: string } }).data;
+    return data?.status === 'succeeded' ? 'Passed' : 'Failed';
+  } catch { return 'Failed'; }
+}
+
 // Live steps of a running reply, straight from its tool receipts; nothing is inferred.
 export function RunProgress({ runId, name }: { runId: string; name: string }) {
   const [run, setRun] = useState<{ selection: HistoryRow['run_selection']; tool_receipts: ToolReceipt[] } | null>(null);
@@ -48,8 +58,9 @@ export function RunProgress({ runId, name }: { runId: string; name: string }) {
       const end = step.finished_at ? Date.parse(step.finished_at) : now;
       const time = step.dispatched_at ? `${Math.max(0, (end - Date.parse(step.dispatched_at)) / 1000).toFixed(1)} s` : '';
       const label = step.call_id.startsWith('verify-') ? 'Operator check' : step.tool;
-      return <li key={step.id} className={`step status-${step.status}`}>
-        <span className="step-state">{step.status === 'running' ? 'Running' : label === 'Operator check' && step.status === 'succeeded' ? 'Passed' : step.status}</span>
+      const state = stepState(step);
+      return <li key={step.id} className={`step status-${state === 'Failed' ? 'failed' : step.status}`}>
+        <span className="step-state">{state}</span>
         <span className="step-name">{label}</span><code>{target(step)}</code><span className="step-time">{time}</span></li>;
     })}</ol>}
   </div>;

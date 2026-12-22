@@ -127,7 +127,6 @@ def export(changed=None, **extra):
     [
         export({"../escape.txt": "c2VjcmV0"}),
         export({"./result.txt": "c2VjcmV0"}),
-        export({".ssh/id_rsa": "c2VjcmV0"}),
         export({"__pycache__/x.pyc": "c2VjcmV0"}),
         export({"result.txt": "!invalid!"}),
         export({"result.txt": base64.b64encode(b"x" * 262_145).decode()}),
@@ -812,3 +811,77 @@ def test_real_workspace_persists_across_separate_runs(engine, execution, tmp_pat
         assert not directory.joinpath(".pytest_cache").exists()
 
     asyncio.run(check())
+
+
+def test_protected_and_windows_ambiguous_names_are_reported_never_written(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    names = [".ssh/id_rsa", "data/results.csv", "app.db", ".env", "notes:v1.txt", "nul.txt"]
+    record = export({"app.py": encoded("print(1)")} | {n: encoded("x") for n in names})
+    fake_backend(execution, monkeypatch, record)
+    data = run_program(execution, context)
+    # The run's ordinary files are kept; protected or ambiguous names are never written.
+    assert data["status"] == "succeeded"
+    assert [f["path"] for f in data["changed_files"]] == ["app.py"]
+    assert sorted(p.name for p in directory.iterdir()) == ["app.py"]
+    assert sorted(item.split(": ")[0] for item in data["not_published"]) == sorted(names)
+    assert all("protected or ambiguous name" in item for item in data["not_published"])
+
+
+def test_the_operators_verification_check_never_publishes(engine, execution, tmp_path, monkeypatch):
+    directory, resource, context = staged_context(engine, tmp_path)
+    check = ToolContext(
+        "pip", context.run_id, "verify-1", engine.store, {"work": resource}, lambda: None
+    )
+    fake_backend(execution, monkeypatch, export({"report.xml": encoded("<testsuite/>")}))
+    data = run_program(execution, check)
+    assert data["status"] == "succeeded" and data["changed_files"] == []
+    assert data["not_published"] == ["report.xml: written by the verification check"]
+    assert not list(directory.iterdir())
+
+
+def test_names_that_differ_only_by_case_publish_nothing(engine, execution, tmp_path, monkeypatch):
+    directory, _, context = staged_context(engine, tmp_path)
+    record = export({"a.txt": encoded("1"), "README.md": encoded("2"), "readme.md": encoded("3")})
+    fake_backend(execution, monkeypatch, record)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    # Checked before the first write: one name on Windows, so nothing is half-published.
+    assert caught.value.code == "file_conflict" and caught.value.no_effect
+    assert not list(directory.iterdir())
+
+
+def test_a_file_where_a_published_folder_is_needed_publishes_nothing(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    directory.joinpath("out").write_text("a file")
+    record = export({"a.txt": encoded("1"), "out/b.txt": encoded("2")})
+    fake_backend(execution, monkeypatch, record)
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.code == "file_conflict" and caught.value.no_effect
+    assert sorted(p.name for p in directory.iterdir()) == ["out"]
+
+
+def test_a_result_too_large_for_the_output_limit_publishes_nothing(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, resource, context = staged_context(engine, tmp_path)
+    limited = ToolContext(
+        "pip",
+        context.run_id,
+        "exec",
+        engine.store,
+        {"work": resource},
+        lambda: None,
+        output_limit=2_000,
+    )
+    record = export({f"src/components/part{i:02}/view.js": encoded("x") for i in range(40)})
+    fake_backend(execution, monkeypatch, record)
+    data = run_program(execution, limited)
+    # Decided before any write: an oversized result would fail after publishing.
+    assert data["status"] == "failed" and data["changed_files"] == []
+    assert "nothing was published" in data["output"]
+    assert not list(directory.iterdir())
