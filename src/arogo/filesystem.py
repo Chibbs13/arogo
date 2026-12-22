@@ -265,7 +265,11 @@ class Workspace:
                     )
                 else:
                     if hashlib.sha256(self.read(path)).hexdigest() != expected:
-                        reject("file_conflict", "File changed; read it again before editing.")
+                        reject(
+                            "file_conflict",
+                            "File changed; read it again before editing.",
+                            recoverable=True,
+                        )
                     os.replace(
                         temporary if parent is None else temp,
                         absolute if parent is None else name,
@@ -436,18 +440,36 @@ async def create_file(args, context):
             }
         )
     except FileExistsError:
-        reject("file_conflict", "File exists; read it and use a digest-guarded edit.")
+        reject(
+            "file_conflict",
+            "File exists; read it and use a digest-guarded edit.",
+            recoverable=True,
+        )
 
 
 async def edit_file(args, context):
     root = workspace(args, context)
     original = root.read(args.path)
     if hashlib.sha256(original).hexdigest() != args.sha256:
-        reject("file_conflict", "File changed; read it again before editing.")
+        reject("file_conflict", "File changed; read it again before editing.", recoverable=True)
     value = text(original)
+    # Models rarely reproduce \r. In a file using CRLF throughout, LF-only old/new text
+    # matches its LF form and the result keeps CRLF. Mixed files require an exact match.
+    crlf = (
+        "\r\n" in value
+        and value.count("\r\n") == value.count("\n")
+        and "\r" not in args.old + args.new
+    )
+    if crlf:
+        value = value.replace("\r\n", "\n")
     if value.count(args.old) != 1:
-        reject("file_conflict", "The old text must match exactly once.")
-    updated = value.replace(args.old, args.new, 1).encode()
+        reject(
+            "file_conflict",
+            "The old text must match exactly once; read the file again.",
+            recoverable=True,
+        )
+    value = value.replace(args.old, args.new, 1)
+    updated = (value.replace("\n", "\r\n") if crlf else value).encode()
     root.write(args.path, updated, args.sha256)
     return Result(
         data={"path": args.path, "sha256": hashlib.sha256(updated).hexdigest(), "verified": True}

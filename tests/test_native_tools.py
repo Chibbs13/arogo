@@ -452,29 +452,87 @@ def test_uncertain_write_never_enters_the_recovery_loop(engine, workspace):
     assert engine.store.run(caught.value.run_id)["tool_receipts"][0]["status"] == "uncertain"
 
 
-def test_matching_digest_does_not_authorize_a_different_line_ending_match(
-    engine, workspace, monkeypatch
-):
-    """Reproduce the live CRLF/LF rejection without requiring host handle privileges."""
-    original = b"first\r\nsecond\r\n"
+def edit_in_memory(engine, workspace, monkeypatch, original, old, new):
+    """Run file_edit over fixed bytes without requiring host handle privileges."""
     writes = []
     root = SimpleNamespace(read=lambda _: original, write=lambda *args: writes.append(args))
     monkeypatch.setattr("arogo.filesystem.Workspace", lambda _: root)
     _, resource = workspace
     grant(engine, "file_edit", resource)
+    arguments = {
+        "workspace": "work",
+        "path": "example.txt",
+        "sha256": hashlib.sha256(original).hexdigest(),
+        "old": old,
+        "new": new,
+    }
+    return writes, lambda: invoke(engine, "file_edit", arguments)
+
+
+def test_lf_edit_of_a_crlf_file_keeps_its_line_endings(engine, workspace, monkeypatch):
+    """The live Windows repair failure: the model echoed LF text for a CRLF file."""
+    original = b"def add(a, b):\r\n    return a - b\r\n"
+    writes, edit = edit_in_memory(
+        engine,
+        workspace,
+        monkeypatch,
+        original,
+        "def add(a, b):\n    return a - b",
+        "def add(a, b):\n    return a + b",
+    )
+    edit()
+    assert writes == [("example.txt", b"def add(a, b):\r\n    return a + b\r\n", writes[0][2])]
+    assert writes[0][2] == hashlib.sha256(original).hexdigest()
+
+
+def test_mixed_line_endings_still_require_an_exact_match(engine, workspace, monkeypatch):
+    writes, edit = edit_in_memory(
+        engine, workspace, monkeypatch, b"first\r\nsecond\n", "first\nsecond", "changed"
+    )
     with pytest.raises(ArogoError) as caught:
-        invoke(
-            engine,
-            "file_edit",
-            {
-                "workspace": "work",
-                "path": "example.txt",
-                "sha256": hashlib.sha256(original).hexdigest(),
-                "old": "first\nsecond",
-                "new": "changed\nsecond",
-            },
-        )
+        edit()
     assert caught.value.code == "file_conflict" and caught.value.no_effect
-    assert writes == []
+    assert caught.value.recoverable and writes == []
     with engine.store.connect() as db:
         assert db.execute("SELECT status FROM tool_receipts").fetchone()[0] == "failed"
+
+
+def test_a_conflicting_edit_returns_to_the_model_without_writing(engine, workspace):
+    from test_engine import response, with_provider
+
+    directory, resource = workspace
+    for name in ("file_read", "file_edit"):
+        grant(engine, name, resource)
+    engine.store.upgrade_agent(
+        engine.store.agent("pip"),
+        engine.store.agent("pip").model_copy(
+            update={"limits": engine.store.agent("pip").limits.model_copy(update={"max_steps": 6})}
+        ),
+    )
+    directory.joinpath("note.txt").write_bytes(b"alpha beta")
+    digest = hashlib.sha256(b"alpha beta").hexdigest()
+
+    def behavior(request):
+        last = request.messages[-1]
+        if last.role == "user":
+            arguments = {"workspace": "work", "path": "note.txt", "sha256": digest}
+            return response(
+                request,
+                calls=(
+                    ToolCall(
+                        id="edit",
+                        name="file_edit",
+                        arguments=arguments | {"old": "gamma", "new": "x"},
+                    ),
+                ),
+            )
+        if last.tool_call_id == "edit":
+            assert json.loads(last.content)["error"]["code"] == "file_conflict"
+            return response(request, text="The text was not found; nothing changed.")
+        raise AssertionError(last)
+
+    provider = with_provider(engine, behavior)
+    result = asyncio.run(engine.send("pip", "Edit the note"))
+    assert result["run"]["status"] == "succeeded" and len(provider.requests) == 2
+    assert [r["status"] for r in result["run"]["tool_receipts"]] == ["failed"]
+    assert directory.joinpath("note.txt").read_bytes() == b"alpha beta"
