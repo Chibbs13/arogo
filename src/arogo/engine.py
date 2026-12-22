@@ -118,6 +118,12 @@ class Engine:
         prompt size plus the conservative byte bound of the messages added since stays an
         upper bound; dropping earlier runs' thinking only shrinks the real prompt. Otherwise
         the conservative formula is used unchanged. No inference or tokenizer is involved.
+
+        The base call's own response, when it is the first added message, is bounded by
+        that call's measured output instead of its bytes: the model produced exactly those
+        tokens. Re-rendering by the chat template can differ, so 25% plus fixed headroom
+        is added, and anything the host attached (verification calls, provider state) is
+        still counted in bytes. The byte bound remains the ceiling.
         """
         conservative = self._conservative(provider, request)
         revision = provider.model_capabilities(request.model).prompt_revision
@@ -141,11 +147,32 @@ class Engine:
         ):
             return conservative, prompt
         added = [m for i, m in zip(ids, request.messages, strict=True) if i > base["last"]]
-        calibrated = (
-            base["input_tokens"]
-            + len(Request(request.model, "", tuple(added), (), 0).context_bytes())
-            + 128 * len(added)
-        )
+
+        def size(messages):
+            if not messages:
+                return 0
+            return len(Request(request.model, "", tuple(messages), (), 0).context_bytes()) + (
+                128 * len(messages)
+            )
+
+        response = added[0] if base["latest"] and added[0].role == "assistant" else None
+        rest = added[1:] if response else added
+        calibrated = base["input_tokens"] + size(rest)
+        if response:
+            own = [c for c in response.tool_calls if not c.id.startswith(VERIFY)]
+            host = [c for c in response.tool_calls if c.id.startswith(VERIFY)]
+            measured = (
+                base["output_tokens"] * 5 // 4
+                + 128
+                + 64 * len(own)
+                + sum(len(c.model_dump_json().encode()) for c in host)
+                + (
+                    len(json.dumps(response.provider_state).encode())
+                    if response.provider_state
+                    else 0
+                )
+            )
+            calibrated += min(size([response]), measured)
         if calibrated >= conservative:
             return conservative, prompt
         return calibrated, prompt | {"basis": "calibrated"}

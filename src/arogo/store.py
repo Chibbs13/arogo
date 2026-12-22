@@ -307,11 +307,15 @@ class Store:
 
     def calibration_base(self, agent_id: str, run_id: str, prompt_key: str) -> dict | None:
         """Latest measured call with this exact prompt shape, from this run or an earlier
-        succeeded run, whose whole context lies after the current conversation start."""
+        succeeded run, whose whole context lies after the current conversation start.
+        `latest` says no later model call followed it in its run, so the next assistant
+        message of that run is its own response."""
         with self.connect() as db:
             row = db.execute(
-                """SELECT p.input_tokens, p.context_first_id AS first,
-                   p.context_last_id AS last, p.context_count AS count
+                """SELECT p.input_tokens, p.output_tokens, p.context_first_id AS first,
+                   p.context_last_id AS last, p.context_count AS count,
+                   NOT EXISTS (SELECT 1 FROM provider_calls q
+                               WHERE q.run_id=p.run_id AND q.id>p.id) AS latest
                    FROM provider_calls p JOIN runs r ON r.id=p.run_id
                    WHERE r.agent_id=? AND p.prompt_key=? AND (r.status='succeeded' OR r.id=?)
                    AND p.context_first_id > COALESCE(
