@@ -220,6 +220,8 @@ def test_summary_counts_pass_rates_costs_and_failure_categories(benchmark):
     assert summary["tasks"]["read"]["failures"] == {"check:document_actually_read": 1}
     assert summary["tasks"]["edit"]["failures"] == {"error:output_limit": 1}
     assert summary["tasks"]["edit"]["mean"]["input_tokens"] == 100
+    # A refused proposal is an approval failure even with an empty assertion message.
+    assert benchmark.failure_category(row("spec", False, approval_error="")) == "approval"
     assert summary["totals"]["duration_seconds"] == 6.0 and summary["paid_calls"] == 0
 
 

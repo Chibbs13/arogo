@@ -620,7 +620,7 @@ def failure_category(row):
         return "unavailable"
     if row.get("error"):
         return "error:" + row["error"]["code"]
-    if row.get("approval_error"):
+    if "approval_error" in row:
         return "approval"
     failed = sorted(name for name, ok in row.get("checks", {}).items() if not ok)
     return "check:" + "+".join(failed) if failed else "check:none"

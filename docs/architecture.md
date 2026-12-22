@@ -529,6 +529,9 @@ spending policy.
 
 ### Full conversations have their own message
 
+Superseded by context compaction (below): full histories now leave out their oldest
+runs instead of failing.
+
 `context_limit` is persistent rather than temporary: once an agent's history exceeds its
 byte limit, every later message fails the same way. The UI no longer groups it with
 execution limits ("try a shorter or simpler request"). It says the conversation is full
@@ -780,3 +783,29 @@ Stateful MCP connections, if justified later, belong in its adapter, not another
 
 See [tool setup and limits](phase5a-tools.md) and
 [actual verification](phase5a-verification.md).
+
+## Context compaction: leave out the oldest runs
+
+A persistent agent's history eventually outgrows its context. Previously every later
+message then failed with `context_limit` until the operator started a new conversation.
+
+`Store.context_rows` now takes a `fits` predicate. While it rejects the messages, whole
+earlier runs are left out, oldest first, so tool calls stay paired with their results.
+The current run is always included; if it alone is too large, the engine still stops
+with `context_limit` ("this reply's own messages and tool results exceed the limit").
+The engine supplies the predicate per step for the model in use: the byte limit, and
+the provider's conservative input bound plus the output budget (at most half the
+window) within the model window and the run's remaining token budget. Reserving the
+full output budget matters for thinking models, which spend thousands of tokens
+before answering.
+
+Nothing is deleted or summarized; history stays visible, and the operator's New
+conversation boundary still applies first. Which messages were sent is already
+recorded per provider call (`context_first_id`, `context_count`).
+
+Deliberately not done: model-written summaries. They cost inference, can lose or
+invent facts, and the memory tools already keep durable facts. Reconsider only if the
+benchmark shows a need. Known cost: the conservative Ollama bound (bytes + overheads)
+overestimated a long history 6.7× (24,464 vs 3,677 actual tokens), so only 13 of 82
+messages were sent. A tighter but still safe bound would let agents keep far more
+history; it belongs to the frozen calibration area and needs a separate decision.

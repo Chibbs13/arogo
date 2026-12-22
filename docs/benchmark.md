@@ -39,6 +39,18 @@ RTX 4070 SUPER, Ollama `qwen3:4b` fully on GPU, 10 runs, $0. Report:
 Overall: **89/109 task attempts (81.7%)**, 0/10 runs with every task passing;
 258 model calls, 161 tool calls, 609,517 input / 294,608 output tokens, 42.4 min.
 
+## Context compaction (`82b03f4`)
+
+New task `long_conversation`: 40 earlier exchanges (~160 KB, more than the agent's
+context) with a code word in the newest; the agent must answer it. Same session:
+
+| | long_conversation | Full runs (3×), other tasks |
+| --- | --- | --- |
+| Before | 0/3 (`context_limit`, no model call) | — |
+| After | 3/3, 3,677 input tokens, ~5 s | Unchanged pattern: find/read 0/3, create/edit 0/3 (`output_limit`), 9 others pass; one specialist proposal omitted a tool and was correctly refused |
+
+Tasks without earlier history send identical requests, so compaction cannot affect them.
+
 ## Reading these numbers
 
 - Sampling is temperature 0, as in production. Within one Ollama runner state a
