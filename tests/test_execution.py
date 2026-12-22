@@ -47,7 +47,6 @@ async def wait_for_isolated_child(execution, unit):
 def execution(engine):
     backend = ExecutionBackend(engine.store)
     engine.tools.tools.update({t.name: t for t in backend.tools()})
-    engine.tools.operator_grants |= {"execution:run", "execution:inspect"}
     return backend
 
 
@@ -435,7 +434,6 @@ async def run():
     assert (await backend.verify())['available'], backend.reason
     registry = default_registry()
     registry.tools.update({tool.name: tool for tool in backend.tools()})
-    registry.operator_grants |= {'execution:run', 'execution:inspect'}
     engine = Engine(store, {'deterministic': DeterministicProvider()}, registry)
     run_id = store.start('pip', 'Interrupted isolated workload')
     await registry.invoke(store.agent('pip'), run_id, ToolCall(

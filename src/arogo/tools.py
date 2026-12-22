@@ -91,20 +91,17 @@ class ToolContext:
 
 
 class ToolRegistry:
-    def __init__(self, tools: tuple[Tool, ...], operator_grants: frozenset[str], store=None):
+    """Registration is the host's grant: only registered tools exist for any agent."""
+
+    def __init__(self, tools: tuple[Tool, ...], *, store=None):
         if len({t.name for t in tools}) != len(tools):
             raise ValueError("Duplicate tool registration")
         self.tools = {t.name: t for t in tools}
-        self.operator_grants = operator_grants
         self.store = store
 
     def authorized(self, agent: AgentConfig, name: str) -> Tool:
         tool = self.tools.get(name)
-        if (
-            tool is None
-            or name not in agent.allowed_tools
-            or tool.permission not in self.operator_grants
-        ):
+        if tool is None or name not in agent.allowed_tools:
             raise ArogoError(
                 "tool_denied",
                 "Tool is unknown or unauthorized; check agent and operator grants.",
@@ -323,14 +320,5 @@ def default_registry() -> ToolRegistry:
             Tool("add", "Add two bounded integers.", "arithmetic:add", AddInput, AddOutput, add),
             *file_tools(),
             *memory_tools(),
-        ),
-        frozenset(
-            {
-                "arithmetic:add",
-                "filesystem:read",
-                "filesystem:local_write",
-                "memory:read",
-                "memory:write",
-            }
-        ),
+        )
     )

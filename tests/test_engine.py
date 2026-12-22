@@ -172,8 +172,9 @@ def test_repeated_malformed_arguments_stop_at_the_tool_call_limit(engine, store)
     assert len(provider.requests) == store.agent("pip").limits.max_tool_calls + 1
 
 
-def test_operator_must_also_grant_tool(engine):
-    engine.tools = ToolRegistry(tuple(engine.tools.tools.values()), frozenset())
+def test_host_withdrawn_tool_is_denied_despite_agent_grant(engine):
+    tools = engine.tools.tools
+    engine.tools = ToolRegistry(tuple(t for name, t in tools.items() if name != "add"))
     with pytest.raises(ArogoError) as caught:
         send(engine, "/add 1 2")
     assert caught.value.code == "tool_denied"
@@ -320,9 +321,7 @@ def test_tool_timeout_and_failure_are_visible(engine):
     async def slow(args):
         await asyncio.sleep(5)
 
-    engine.tools = ToolRegistry(
-        (replace(original, handler=slow, timeout_seconds=0.01),), frozenset({"arithmetic:add"})
-    )
+    engine.tools = ToolRegistry((replace(original, handler=slow, timeout_seconds=0.01),))
     with pytest.raises(ArogoError) as caught:
         send(engine, "/add 1 2")
     assert caught.value.code == "tool_timeout"
@@ -330,7 +329,7 @@ def test_tool_timeout_and_failure_are_visible(engine):
     async def broken(args):
         raise RuntimeError("secret from tool")
 
-    engine.tools = ToolRegistry((replace(original, handler=broken),), frozenset({"arithmetic:add"}))
+    engine.tools = ToolRegistry((replace(original, handler=broken),))
     with pytest.raises(ArogoError) as caught:
         send(engine, "/add 1 2")
     assert caught.value.code == "tool_failed"

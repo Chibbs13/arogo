@@ -195,7 +195,12 @@ def test_proposal_conflict_and_existing_agent_never_overwrite(architect, special
 
 def test_permissions_revalidated_at_approval(architect, specialist):
     proposal = propose(architect, specialist)
-    architect.engine.tools = ToolRegistry(tuple(architect.engine.tools.tools.values()), frozenset())
+    # The host withdraws the specialist's tool after the proposal was made.
+    tools = architect.engine.tools.tools
+    architect.engine.tools = ToolRegistry(
+        tuple(t for name, t in tools.items() if name not in specialist.allowed_tools),
+        store=architect.engine.store,
+    )
     with pytest.raises(ArogoError):
         architect.decide(proposal.proposal_id, True)
     assert architect.engine.store.proposal(proposal.proposal_id)["status"] == "pending"

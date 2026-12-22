@@ -136,7 +136,6 @@ class Architect:
             for name, tool in registry.tools.items()
             if name not in MANAGEMENT_TOOLS
             and (tool.risk == "read" or tool.resource_kind != "none")
-            and tool.permission in registry.operator_grants
             and (tool.availability is None or tool.availability() is None)
         }
 
@@ -355,7 +354,6 @@ class Architect:
                     risk="local_write",
                 ),
             ),
-            base.operator_grants | {"agents:catalog", "agents:propose", "skills:propose"},
             store=base.store,
         )
 

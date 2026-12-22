@@ -175,13 +175,11 @@ def create_app(
             )
             execution = ExecutionBackend(store)
             engine.tools.tools.update({tool.name: tool for tool in execution.tools()})
-            engine.tools.operator_grants |= {"execution:run", "execution:inspect"}
             app.state.execution = execution
             web = WebRetrieval()
             engine.tools.tools.update({tool.name: tool for tool in web.tools()})
             integration = MCPIntegration(store)
             engine.tools.tools.update({tool.name: tool for tool in integration.tools()})
-            engine.tools.operator_grants |= {"http:request", "mcp:invoke"}
             app.state.mcp = integration
             architect = Architect(engine)
             engine.tools = architect.registry()

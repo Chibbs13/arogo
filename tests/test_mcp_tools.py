@@ -70,7 +70,6 @@ def integration(engine):
     )
     tool = manager.tools()[0]
     engine.tools.tools[tool.name] = tool
-    engine.tools.operator_grants |= {"mcp:invoke"}
     grant(engine, tool.name, resource)
     return service, manager, tool, resource
 
@@ -192,7 +191,6 @@ def test_real_official_time_server_via_the_shared_gateway(engine):
     )
     tool = manager.tools()[0]
     engine.tools.tools[tool.name] = tool
-    engine.tools.operator_grants |= {"mcp:invoke"}
     grant(engine, tool.name, resource)
     data, run = invoke(engine, tool.name, {"timezone": "UTC"})
     assert json.loads(data["text"])["timezone"] == "UTC"

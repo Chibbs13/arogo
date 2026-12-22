@@ -55,7 +55,6 @@ def registry(codes):
                 risk="execute",
             ),
         ),
-        frozenset({"test:write", "test:run"}),
     )
     return tools, runs
 

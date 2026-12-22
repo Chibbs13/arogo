@@ -182,7 +182,6 @@ def test_stop_during_a_tool_marks_the_receipt_and_never_replays(tmp_path, config
                 timeout_seconds=90,
             ),
         ),
-        frozenset({"arithmetic:add"}),
     )
     provider = Gate(block=(), tool="slow_add")
     client, store = app_with(tmp_path, config, provider, tools=tools)
