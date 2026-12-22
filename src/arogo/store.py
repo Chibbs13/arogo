@@ -701,6 +701,29 @@ class Store:
             )
             return self.assignment(assignment_id, db)
 
+    def add_skill(self, agent_id: str, skill_id: str, revision: int) -> AgentConfig:
+        """Operator assignment of an approved revision, replacing any other revision of
+        the same skill. Like removal it is the operator's own act, so no proposal row."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT config FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if row is None:
+                raise ArogoError("agent_not_found", "Agent does not exist; check GET /agents.", 404)
+            if self.skill_revision(skill_id, revision, db)["status"] != "approved":
+                raise ArogoError("skill_unavailable", "Assign only operator-approved skills.")
+            config = AgentConfig.model_validate_json(row["config"])
+            ref = f"{skill_id}@{revision}"
+            if ref in config.skills:
+                raise ArogoError("skill_assigned", "Agent already has this skill revision.", 409)
+            refs = tuple(s for s in config.skills if split_ref(s)[0] != skill_id)
+            config = AgentConfig.model_validate_json(
+                config.model_copy(update={"skills": (*refs, ref)}).model_dump_json()
+            )
+            db.execute(
+                "UPDATE agents SET config=? WHERE id=?", (config.model_dump_json(), agent_id)
+            )
+            return config
+
     def remove_skill(self, agent_id: str, skill_id: str) -> AgentConfig:
         """Operator removal only narrows a profile; the stored revision is retained."""
         with self.connect() as db:
@@ -718,8 +741,11 @@ class Store:
             )
             return config
 
-    def upgrade_agent(self, expected: AgentConfig, config: AgentConfig) -> None:
-        """Compare-and-swap for host-defined profile upgrades; never overwrites other edits."""
+    def upgrade_agent(
+        self, expected: AgentConfig, config: AgentConfig, *, idle: bool = False
+    ) -> None:
+        """Compare-and-swap for profile changes; never overwrites other edits. With `idle`,
+        refused while the agent has a run in progress, so a run never changes mid-way."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT config FROM agents WHERE id=?", (expected.id,)).fetchone()
@@ -727,6 +753,15 @@ class Store:
             if row is None or AgentConfig.model_validate_json(row["config"]) != expected:
                 raise ArogoError(
                     "profile_changed", "Agent profile changed; upgrade not applied.", 409
+                )
+            if (
+                idle
+                and db.execute(
+                    "SELECT 1 FROM runs WHERE agent_id=? AND status='running'", (expected.id,)
+                ).fetchone()
+            ):
+                raise ArogoError(
+                    "agent_busy", "Stop the active reply before changing settings.", 409
                 )
             db.execute(
                 "UPDATE agents SET config=? WHERE id=?", (config.model_dump_json(), expected.id)

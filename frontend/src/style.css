@@ -77,12 +77,12 @@ h1, h2, h3, p { margin: 0; }
 .profile > summary:hover { background: var(--hover); color: var(--ink); }
 .profile-panel { position: absolute; z-index: 5; right: 24px; top: 73px; width: min(330px, calc(100% - 32px)); padding: 22px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; max-height: calc(100dvh - 130px); overflow-y: auto; box-shadow: 0 12px 35px #0000000c; }
 .profile-panel h2 { font-size: 20px; margin: 6px 0 12px; }
-.capabilities { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; }
+.capabilities, .agent-settings { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; }
 .capabilities details { margin: 12px 0; }
-.capabilities summary { cursor: pointer; }
-.capabilities label { display: block; margin: 12px 0; }
-.capabilities input:not([type="checkbox"]), .capabilities select, .capabilities textarea { display: block; width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--ink); font: inherit; }
-.capabilities textarea { min-height: 85px; resize: vertical; }
+.capabilities summary, .agent-settings summary { cursor: pointer; }
+.capabilities label, .agent-settings label { display: block; margin: 12px 0; }
+.capabilities input:not([type="checkbox"]), .capabilities select, .capabilities textarea, .agent-settings input, .agent-settings textarea { display: block; width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--ink); font: inherit; }
+.capabilities textarea, .agent-settings textarea { min-height: 85px; resize: vertical; }
 .capabilities pre, .capability-list pre, .tool-receipts pre { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 240px; overflow: auto; font-size: 11px; }
 .capability-list, .tool-receipts { padding-left: 18px; }
 .capability-list li { margin-bottom: 12px; overflow-wrap: anywhere; }
@@ -239,6 +239,8 @@ h1, h2, h3, p { margin: 0; }
 .skill-note { display: block; padding-top: 7px; color: var(--muted); font-size: 11px; }
 .skill-list { list-style: none; margin: 0; padding: 0; }
 .skill-list li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin: 2px 0; }
+.skill-picker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.skill-picker select { flex: 1; min-width: 0; padding: 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--ink); font: inherit; }
 .run-details { padding-top: 7px; color: var(--muted); font-size: 11px; }
 .run-details summary { cursor: pointer; }
 .run-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0 0; }

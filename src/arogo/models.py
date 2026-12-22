@@ -166,6 +166,21 @@ class SendMessage(Model):
     content: Text
 
 
+class SkillChoice(Model):
+    skill_id: Identifier
+    revision: int = Field(ge=1, le=999_999)
+
+
+class ProfileUpdate(Model):
+    """Operator edit of an agent's instructions and run budget. Identity, model, tools,
+    skills and spending change only through their own reviewed flows."""
+
+    purpose: Text
+    personality: Text
+    instructions: Text
+    limits: Limits
+
+
 class ModelPreference(Model):
     """Operator choice: the profile model, automatic selection, or one explicit model."""
 

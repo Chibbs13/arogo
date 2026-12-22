@@ -2,10 +2,11 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } f
 import Markdown from 'react-markdown';
 import { agentPath, ApiError, errorText, request } from './api';
 import type { Agent, Health, HistoryRow, ModelCatalog, Proposal, SkillAssignment, SkillCatalog, SkillRevision, Spending, ToolCatalog, ToolProposal } from './api';
+import AgentSettings from './AgentSettings';
 import Capabilities, { ToolApproval } from './Capabilities';
 import CloudControls from './CloudControls';
 import ProposalCard from './ProposalCard';
-import { SkillAssignmentCard, SkillRevisionCard } from './SkillCard';
+import { SkillAssignmentCard, SkillPicker, SkillRevisionCard } from './SkillCard';
 import { LocalModels, ModelControl, RunDetails } from './ModelDetails';
 import Robot from './Robot';
 import type { RobotState } from './Robot';
@@ -343,8 +344,11 @@ export default function App() {
                   <button className="quiet" disabled={decisions[key]?.pending} aria-label={`Remove skill ${skillId}`}
                     onClick={() => { void decideSkill(key, `/agents/${encodeURIComponent(agent.id)}/skills/${encodeURIComponent(skillId)}`); }}>Remove</button>
                   {decisions[key]?.error && <span className="inline-error" role="alert">{decisions[key]?.error}</span>}</li>;
-              })}</ul> : 'None'}</dd></dl>
+              })}</ul> : 'None'}
+              <SkillPicker agent={agent} revisions={skills.revisions} state={decisions[`add:${agent.id}`]}
+                onAdd={(skill_id, revision) => { void decideSkill(`add:${agent.id}`, `/agents/${encodeURIComponent(agent.id)}/skills`, { skill_id, revision }); }} /></dd></dl>
             <LocalModels catalog={modelCatalog} />
+            <AgentSettings key={agent.id} agent={agent} onSaved={loadRegistry} />
             <Capabilities key={agent.id} agent={agent} catalog={toolCatalog} onSaved={loadRegistry} />
             <CloudControls key={agent.id} agent={agent} spending={spending} onSaved={loadRegistry} />
             <VoiceSettings voice={voice} name={agent.name} /></div>

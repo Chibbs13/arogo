@@ -1,4 +1,5 @@
-import type { SkillAssignment, SkillRevision } from './api';
+import { useState } from 'react';
+import type { Agent, SkillAssignment, SkillRevision } from './api';
 
 type Decide = (approve: boolean) => void;
 const label = (skill: string, revision: number) => `${skill} (revision ${revision})`;
@@ -51,4 +52,25 @@ export function SkillAssignmentCard({ assignment, agentName, skillApproved, pend
     <Actions status={assignment.status} pending={pending} blocked={!skillApproved}
       approveText="Approve assignment" onDecide={onDecide} />
   </section>;
+}
+
+// The operator assigns an approved revision directly; it replaces any other revision of that skill.
+export function SkillPicker({ agent, revisions, state, onAdd }: {
+  agent: Agent; revisions: SkillRevision[]; state?: { pending: boolean; error?: string };
+  onAdd: (skill: string, revision: number) => void;
+}) {
+  const [choice, setChoice] = useState('');
+  const available = revisions.filter(r => r.status === 'approved' && !agent.skills.includes(`${r.skill_id}@${r.revision}`));
+  if (!available.length) return null;
+  const selected = available.find(r => `${r.skill_id}@${r.revision}` === choice);
+  return <div className="skill-picker">
+    <select aria-label={`Approved skill for ${agent.name}`} value={choice} onChange={event => setChoice(event.target.value)}>
+      <option value="">Add an approved skill</option>
+      {available.map(r => <option key={`${r.skill_id}@${r.revision}`} value={`${r.skill_id}@${r.revision}`}>
+        {label(r.skill_id, r.revision)}: {r.draft.description}</option>)}
+    </select>
+    <button className="quiet" disabled={!selected || state?.pending}
+      onClick={() => { if (selected) onAdd(selected.skill_id, selected.revision); }}>{state?.pending ? 'Adding…' : 'Add skill'}</button>
+    {state?.error && <span className="inline-error" role="alert">{state.error}</span>}
+  </div>;
 }

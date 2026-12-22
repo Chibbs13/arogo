@@ -36,8 +36,10 @@ from .models import (
     BudgetApproval,
     CloudApproval,
     ModelPreference,
+    ProfileUpdate,
     SendMessage,
     Skill,
+    SkillChoice,
     VoicePreference,
 )
 from .ollama import LocalModels, local_url
@@ -515,6 +517,31 @@ def create_app(
     async def agents(request: Request):
         return request.app.state.engine.store.agents()
 
+    @app.post("/agents/{agent_id}/profile", response_model=AgentConfig)
+    async def update_profile(agent_id: str, update: ProfileUpdate, request: Request):
+        # Operator action only. The run spending limit belongs to cloud authorization;
+        # any edit here changes the profile digest, so paid use needs fresh authorization.
+        store = request.app.state.engine.store
+        current = store.agent(agent_id)
+        cost = current.limits.max_cost_usd
+        if "max_cost_usd" in update.limits.model_fields_set and update.limits.max_cost_usd != cost:
+            raise ArogoError(
+                "spending_disabled", "Change spending only through cloud authorization.", 403
+            )
+        limits = update.limits.model_copy(update={"max_cost_usd": cost})
+        revised = AgentConfig.model_validate_json(
+            current.model_copy(
+                update={
+                    "purpose": update.purpose,
+                    "personality": update.personality,
+                    "instructions": update.instructions,
+                    "limits": limits,
+                }
+            ).model_dump_json()
+        )
+        store.upgrade_agent(current, revised, idle=True)
+        return revised
+
     @app.get("/speech")
     async def speech_settings(request: Request):
         return {
@@ -621,6 +648,12 @@ def create_app(
     @app.post("/skill-assignments/{assignment_id}/decision")
     async def decide_assignment(assignment_id: str, approval: Approval, request: Request):
         return request.app.state.engine.store.decide_assignment(assignment_id, approval.approve)
+
+    @app.post("/agents/{agent_id}/skills", response_model=AgentConfig)
+    async def add_skill(agent_id: str, choice: SkillChoice, request: Request):
+        # Operator action only; skills are instructions and never grant tools.
+        store = request.app.state.engine.store
+        return store.add_skill(agent_id, choice.skill_id, choice.revision)
 
     @app.delete("/agents/{agent_id}/skills/{skill_id}", response_model=AgentConfig)
     async def remove_skill(agent_id: str, skill_id: str, request: Request):
