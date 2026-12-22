@@ -183,6 +183,7 @@ def create_app(
             app.state.mcp = integration
             architect = Architect(engine)
             engine.tools = architect.registry()
+            engine.tools.carry_forward_grants(store)
             if configured_master is not None:
                 if configured_master.id != "arogo":
                     raise ArogoError("master_identity", "Master must have the stable ID arogo.")

@@ -139,7 +139,9 @@ def test_scopes_revocation_schema_changes_and_read_only_resources(engine, worksp
         invoke(engine, "file_read", {"workspace": "other", "path": "a.txt"})
     assert caught.value.code == "resource_denied"
     old = engine.tools.tools["file_read"]
-    engine.tools.tools["file_read"] = replace(old, guidance="Changed schema guidance")
+    schema = old.input_model.model_json_schema()
+    schema["properties"]["path"]["maxLength"] = 1  # Prose alone no longer counts.
+    engine.tools.tools["file_read"] = replace(old, input_schema=schema)
     with pytest.raises(ArogoError) as caught:
         invoke(engine, "file_read", {"workspace": "work", "path": "a.txt"})
     assert caught.value.code == "tool_grant_required"

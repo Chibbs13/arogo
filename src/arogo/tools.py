@@ -29,6 +29,9 @@ async def add(arguments: AddInput) -> AddOutput:
     return AddOutput(sum=arguments.a + arguments.b)
 
 
+PROSE = ("purpose", "guidance")
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -77,6 +80,13 @@ class Tool:
         }
 
     def digest(self):
+        """What a grant approves: everything but purpose and guidance, which are prose for
+        the model and confer no authority. Schemas, effects, scope and limits all count."""
+        authority = {k: v for k, v in self.manifest().items() if k not in PROSE}
+        return hashlib.sha256(json.dumps(authority, sort_keys=True).encode()).hexdigest()
+
+    def full_digest(self):
+        """The earlier grant digest, prose included; only for carrying grants forward."""
         return hashlib.sha256(json.dumps(self.manifest(), sort_keys=True).encode()).hexdigest()
 
 
@@ -98,6 +108,20 @@ class ToolRegistry:
             raise ValueError("Duplicate tool registration")
         self.tools = {t.name: t for t in tools}
         self.store = store
+
+    def carry_forward_grants(self, store) -> None:
+        """A grant approved against the full digest of the definition registered now
+        approved exactly this authority; keep it under the prose-free digest. Any other
+        digest stays stale and needs fresh approval."""
+        for agent in store.agents():
+            grants = tuple(
+                grant.model_copy(update={"digest": tool.digest()})
+                if (tool := self.tools.get(grant.tool)) and grant.digest == tool.full_digest()
+                else grant
+                for grant in agent.tool_grants
+            )
+            if grants != agent.tool_grants:
+                store.upgrade_agent(agent, agent.model_copy(update={"tool_grants": grants}))
 
     def authorized(self, agent: AgentConfig, name: str) -> Tool:
         tool = self.tools.get(name)

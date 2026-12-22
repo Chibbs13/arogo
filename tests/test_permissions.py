@@ -4,7 +4,9 @@ The expected outcomes are written out, not derived from the implementation, so t
 same table must hold before and after any simplification of the permission layers.
 """
 
+import hashlib
 import json
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -118,3 +120,72 @@ def test_verified_isolation_makes_execution_assignable_and_grantable(app, config
     )
     approved = profile(config, "execution_run", grant(registry, "execution_run"))
     assert decision(registry, approved, "execution_run") == "allowed"
+
+
+def full_manifest_digest(tool):
+    """The digest grants were approved against before prose stopped counting."""
+    return hashlib.sha256(json.dumps(tool.manifest(), sort_keys=True).encode()).hexdigest()
+
+
+def test_reworded_description_keeps_an_approved_grant(app, config):
+    registry = app.state.engine.tools
+    approved = profile(config, "memory_put", grant(registry, "memory_put"))
+    tool = registry.tools["memory_put"]
+    registry.tools["memory_put"] = replace(
+        tool, description="Remember a fact, reworded.", guidance="New usage advice."
+    )
+    assert decision(registry, approved, "memory_put") == "allowed"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"version": "2"},
+        {"risk": "external_write"},
+        {"idempotent": "flip"},
+        {"timeout_seconds": 99.0},
+        {"max_output_bytes": 1},
+        {"permission": "memory:other"},
+        {"input_schema": {"type": "object", "properties": {}}},
+        {"resource_kind": "workspace", "resource_field": "workspace"},
+    ],
+)
+def test_changed_authority_needs_fresh_approval(app, config, change):
+    registry = app.state.engine.tools
+    approved = profile(config, "memory_put", grant(registry, "memory_put"))
+    tool = registry.tools["memory_put"]
+    if change.get("idempotent") == "flip":
+        change = {"idempotent": not tool.idempotent}
+    registry.tools["memory_put"] = replace(tool, **change)
+    assert decision(registry, approved, "memory_put") == "tool_grant_required"
+
+
+def test_startup_keeps_only_grants_for_the_identical_definition(tmp_path, config):
+    from arogo.memory import memory_tools
+    from arogo.store import Store
+
+    tools = {t.name: t for t in memory_tools()}
+    current = full_manifest_digest(tools["memory_put"])
+    older = full_manifest_digest(replace(tools["memory_get"], version="0"))
+    store = Store(tmp_path / "legacy.db")
+    data = config.model_dump(mode="json") | {
+        "allowed_tools": ["memory_put", "memory_get"],
+        "tool_grants": [
+            {"tool": "memory_put", "digest": current, "justification": "Approved earlier."},
+            {"tool": "memory_get", "digest": older, "justification": "Older definition."},
+        ],
+    }
+    store.seed(AgentConfig.model_validate_json(json.dumps(data)))
+    path = tmp_path / "legacy.db"
+    for _ in range(2):  # A second start changes nothing more.
+        app = create_app(path, providers={"deterministic": DeterministicProvider()})
+        with TestClient(app, base_url="http://127.0.0.1"):
+            registry = app.state.engine.tools
+            agent = app.state.engine.store.agent("pip")
+            digests = {g.tool: g.digest for g in agent.tool_grants}
+            assert digests == {
+                "memory_put": registry.tools["memory_put"].digest(),
+                "memory_get": older,
+            }
+            assert decision(registry, agent, "memory_put") == "allowed"
+            assert decision(registry, agent, "memory_get") == "tool_grant_required"
