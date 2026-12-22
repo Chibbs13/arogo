@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import os
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -952,7 +953,54 @@ def test_a_passing_check_with_many_written_files_stays_a_pass(
     files = {f".coverage-cache/part{i:02}.json": encoded("{}") for i in range(60)}
     fake_backend(execution, monkeypatch, export(files, output="3 passed\n" * 100))
     data = run_program(execution, check)
-    # Nothing is published by a check, so no publication limit applies; it stays a pass.
+    # Nothing is published by a check: its output is shortened to fit the limit the
+    # gateway enforces (the same encoded size), and it stays a pass.
+    from arogo.execution import Result
+
+    assert len(Result(data=data).model_dump_json().encode()) <= 1_000
+    assert data["output"].startswith("3 passed") and data["next_offset"]
     assert data["status"] == "succeeded" and data["return_code"] == 0
     assert data["not_published"] == ["60 files written by the check; not published"]
     assert not list(directory.iterdir())
+
+
+def test_a_file_created_during_the_run_where_a_folder_is_needed_publishes_nothing(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    record = export({"a.txt": encoded("1"), "out/b.txt": encoded("2")})
+    fake_backend(
+        execution,
+        monkeypatch,
+        record,
+        before_export=lambda: directory.joinpath("out").write_text("made meanwhile"),
+    )
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.code == "file_conflict" and caught.value.no_effect
+    assert sorted(p.name for p in directory.iterdir()) == ["out"]
+
+
+def test_a_link_where_a_folder_is_needed_publishes_nothing(
+    engine, execution, tmp_path, monkeypatch
+):
+    directory, _, context = staged_context(engine, tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        directory.joinpath("vendor").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(directory / "vendor"), str(elsewhere)],
+            check=True,
+            capture_output=True,
+        )
+    fake_backend(
+        execution, monkeypatch, export({"a.txt": encoded("1"), "vendor/x.js": encoded("2")})
+    )
+    with pytest.raises(ArogoError) as caught:
+        run_program(execution, context)
+    assert caught.value.code == "file_conflict" and caught.value.no_effect
+    assert not directory.joinpath("a.txt").exists() and not list(elsewhere.iterdir())

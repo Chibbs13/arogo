@@ -303,7 +303,15 @@ def main():
             run = store.start("arogo", "Fix the bug")
             for call_id, tool, effects, code in calls:
                 result = (
-                    json.dumps({"data": {"return_code": code, "output": "Ran 3 tests\n\nOK"}})
+                    json.dumps(
+                        {
+                            "data": {
+                                "status": "succeeded",
+                                "return_code": code,
+                                "output": "Ran 3 tests\n\nOK",
+                            }
+                        }
+                    )
                     if code is not None
                     else "{}"
                 )

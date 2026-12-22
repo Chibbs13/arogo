@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -392,27 +393,38 @@ class ExecutionBackend:
     @staticmethod
     def plan(root, changes, originals):
         """Conflicts found before the first write: a file changed during the run, names
-        that are one file on Windows, or a staged file where a folder is needed. A link or
-        special file in the way, or one created during the run, can still stop the writes
-        partway; the receipt is then uncertain and nothing is replayed."""
+        that are one file on Windows, or a file or link where a folder is needed. Only a
+        change made between this check and the writes can still stop them partway; the
+        receipt is then uncertain and nothing is replayed."""
 
         def conflict(message):
             reject("file_conflict", message + " Nothing was published.")
 
-        staged = {name.casefold() for name in originals}
         pending = {}
         for path, data in changes.items():
             digest = hashlib.sha256(data).hexdigest()
             if originals.get(path) == digest:
                 continue
-            # A file staged before the run where a folder is needed. Staging read every
-            # regular file the workspace listed (or refused the run), so this is complete
-            # for the workspace as it was; anything else in the way fails the write itself.
+            # Each existing parent component must be a real folder: a file in the way is
+            # found by its type (Windows can open a file as a folder), and a link by
+            # opening the components without following links. A folder still missing is
+            # created one checked component at a time when publishing.
             names = PurePosixPath(path).parts
             for depth in range(1, len(names)):
-                folder = "/".join(names[:depth])
-                if folder.casefold() in staged:
-                    conflict(f"{folder} is a file, not a folder, in the workspace.")
+                try:
+                    info = root.root.joinpath(*names[:depth]).lstat()
+                except FileNotFoundError:
+                    break
+                if not stat.S_ISDIR(info.st_mode):
+                    conflict(f"{'/'.join(names[:depth])} is not a folder in the workspace.")
+            if len(names) > 1:
+                try:
+                    with root.parent(path):
+                        pass
+                except FileNotFoundError:
+                    pass
+                except Exception:  # noqa: BLE001 - a link or anything else in the way.
+                    conflict(f"{'/'.join(names[:-1])} is not a folder in the workspace.")
             try:
                 current = hashlib.sha256(root.read(path)).hexdigest()
             except ArogoError as exc:
@@ -607,11 +619,19 @@ class ExecutionBackend:
                         "next_offset": 1500 if len(output) > 1500 else None,
                     }
                     limit = context.output_limit
-                    if (
-                        not check
-                        and limit is not None
-                        and len(Result(data=data).model_dump_json().encode()) > limit
-                    ):
+
+                    def oversized():
+                        return limit is not None and (
+                            len(Result(data=data).model_dump_json().encode()) > limit
+                        )
+
+                    if check:
+                        # A check publishes nothing: shorten its output to fit the limit the
+                        # gateway enforces, rather than failing a passing check.
+                        while oversized() and data["output"]:
+                            data["output"] = data["output"][: len(data["output"]) // 2]
+                            data["next_offset"] = len(data["output"])
+                    if not check and oversized():
                         # Decided before writing: the gateway would reject this result after
                         # the files were already published.
                         status = "failed"
