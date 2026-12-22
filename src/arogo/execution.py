@@ -396,8 +396,14 @@ class ExecutionBackend:
             pending[path] = (data, digest)
         published = []
         for path, (data, digest) in pending.items():
-            root.makedirs(path)
-            root.write(path, data, originals.get(path))
+            try:
+                root.makedirs(path)
+                root.write(path, data, originals.get(path))
+            except BaseException as exc:
+                if published:  # Some files were written: the outcome is uncertain, not "none".
+                    exc.no_effect = False
+                    exc.recoverable = False
+                raise
             published.append({"path": path, "sha256": digest})
         return published
 

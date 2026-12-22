@@ -732,6 +732,35 @@ def test_a_workspace_edit_during_execution_blocks_every_write(
     assert not directory.joinpath("b.txt").exists()
 
 
+@pytest.mark.parametrize("existing", [False, True], ids=["new-files", "changed-files"])
+def test_a_conflict_after_the_first_published_file_is_not_reported_as_no_effect(
+    engine, execution, tmp_path, monkeypatch, existing
+):
+    from arogo.filesystem import Workspace
+
+    directory, _, context = staged_context(engine, tmp_path)
+    if existing:
+        directory.joinpath("a.txt").write_text("old")
+        directory.joinpath("b.txt").write_text("old")
+    fake_backend(execution, monkeypatch, export({"a.txt": encoded("1"), "b.txt": encoded("2")}))
+    original = Workspace.makedirs
+    calls = []
+
+    def racing(self, path):
+        calls.append(path)
+        if len(calls) == 2:  # After the pre-check and the first write: a rival file appears.
+            directory.joinpath(path).write_text("operator")
+        return original(self, path)
+
+    monkeypatch.setattr(Workspace, "makedirs", racing)
+    with pytest.raises(Exception) as caught:
+        run_program(execution, context)
+    written = [p.name for p in directory.iterdir() if p.read_text() in {"1", "2"}]
+    assert len(written) == 1
+    # Something was published, so the receipt must not claim the run had no effect.
+    assert getattr(caught.value, "no_effect", False) is False
+
+
 def test_reported_limit_problem_publishes_nothing(engine, execution, tmp_path, monkeypatch):
     directory, _, context = staged_context(engine, tmp_path)
     record = export({"a.txt": encoded("x")}, problem="big.bin exceeds 256 KiB")
