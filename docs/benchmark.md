@@ -82,8 +82,13 @@ requires the engine's verification to pass on the final files. Same session, 3 r
 | multi_file_repair (unchanged, model-driven) | 2/3 | The failure answered "Tests pass" with no execution; evidence shows "not run or tested". 0/3 in two earlier sessions. |
 | verified_repair | 3/3 | Verification passed on the first check each time; answers described the changes without invented test results. |
 
-A full three-run benchmark on this commit was stopped by the host for low memory before
-any run completed; it is still owed.
+Full three-run benchmark on the final code (`8e038e8`, clean tree, $0):
+**34/42 task attempts** = eleven tasks at 3/3 (the ten passing before plus
+`verified_repair`) and find/read 1/3. Failures: find/read 2 (skipped the requested
+read), create/edit 3 (empty final answer, `provider_protocol`), `multi_file_repair` 3
+(claimed success without running tests). In the same session `verified_repair` passed
+3/3 against `multi_file_repair` 0/3 on the same fixture: the operator-set check is
+the difference.
 
 ## Reading these numbers
 
