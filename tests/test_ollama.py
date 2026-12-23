@@ -328,6 +328,20 @@ def test_configured_api_uses_adapter_for_creation_and_specialist(tmp_path, confi
     assert all(p["model"] == "qwen3:4b" for p in chats)
 
 
+def test_reasoning_stays_on_only_for_models_that_need_it():
+    # The policy is unchanged for every other model that offers think=false.
+    name = "qwen3.5:9b-q4_K_M"
+    tags = {"models": [{**TAGS["models"][0], "name": n} for n in (name, "other:9b")]}
+
+    async def check(provider, seen):
+        for model, expected in ((name, True), ("other:9b", False)):
+            adapter = OllamaProvider(provider.client, model)
+            await adapter.verify()
+            assert adapter.think is expected
+
+    run_scenario(check, tags=tags)
+
+
 @pytest.mark.parametrize("metadata", [{"values": [True], "default": True}, {}])
 def test_thinking_only_and_legacy_models_preserve_thinking_turns(metadata):
     chat = copy.deepcopy(CHAT)

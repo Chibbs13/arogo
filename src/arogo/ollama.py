@@ -37,6 +37,11 @@ def estimate_tokens(request: Request) -> int:
     return len(request.context_bytes()) + 1024 + 128 * len(request.messages)
 
 
+# Measured exceptions to "reasoning off when a model offers it": without reasoning this one
+# often describes a tool call in prose instead of making it (docs/local-model-evaluation.md).
+REASONING_MODELS = frozenset({"qwen3.5:9b-q4_K_M"})
+
+
 def typed_parameters(schema: dict) -> dict:
     """Repeat a referenced definition's `type` beside a top-level `$ref`; same constraints.
 
@@ -154,7 +159,9 @@ class OllamaProvider:
             self.think = None
             if "thinking" in supported:
                 controls = info.get("thinking", {}).get("values", [])
-                self.think = not any(value is False for value in controls)
+                self.think = self.model in REASONING_MODELS or not any(
+                    value is False for value in controls
+                )
             self.capabilities = Capabilities(
                 (self.model,),
                 "tools" in supported,

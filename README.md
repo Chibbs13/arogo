@@ -30,7 +30,7 @@ requires unlocking again; the database and preferences are preserved.
 The launcher reuses the existing native Windows Python
 environment at `.local/windows-check`, its installed Vosk dependency, and the already
 downloaded `.local/phase31/vosk-model-small-en-us-0.15` model. It selects the installed
-`qwen3:4b` through loopback Ollama and always uses **`data/arogo.sqlite3`**, preserving
+`qwen3.5:9b-q4_K_M` through loopback Ollama and always uses **`data/arogo.sqlite3`**, preserving
 the normal application's agents, history and voice preferences. It does not use the
 isolated port 8091 acceptance database, install dependencies or download models.
 Installed local playback voices remain available through **About → Voice**; existing
@@ -67,12 +67,12 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 ```
 
-Install a model once with `ollama pull qwen3:4b` (a substantial download), or choose
+Install a model once with `ollama pull qwen3.5:9b-q4_K_M` (a substantial download), or choose
 another installed local model with verified tool support. Start Ollama, then launch
 the application with one command:
 
 ```sh
-python -m arogo --model qwen3:4b
+python -m arogo --model qwen3.5:9b-q4_K_M
 ```
 
 Open **http://127.0.0.1:8000**, unlock with the console code, and say “Create a mathematics tutor named Euclid.” Review
@@ -106,7 +106,7 @@ Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.1
 if ((Get-FileHash .local\voice\model.zip -Algorithm SHA256).Hash.ToLower() -ne '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498') { throw 'Unexpected model archive' }
 Expand-Archive .local\voice\model.zip -DestinationPath .local\voice -Force
 $env:AROGO_VOSK_MODEL = (Resolve-Path .local\voice\vosk-model-small-en-us-0.15).Path
-python -m arogo --model qwen3:4b
+python -m arogo --model qwen3.5:9b-q4_K_M
 ```
 
 The model archive is about 40 MB and uses Apache-2.0; runtime memory is roughly
@@ -190,8 +190,8 @@ Install Ollama and explicitly pull a local model that supports tools. Then enabl
 it before starting Arogo (PowerShell example):
 
 ```powershell
-ollama pull qwen3:4b
-$env:AROGO_OLLAMA_MODEL = 'qwen3:4b'
+ollama pull qwen3.5:9b-q4_K_M
+$env:AROGO_OLLAMA_MODEL = 'qwen3.5:9b-q4_K_M'
 python -m uvicorn arogo.api:create_app --factory --host 127.0.0.1 --port 8000 --workers 1
 ```
 
@@ -282,7 +282,7 @@ always uses the agent's configured model. **Automatic** assesses each message
 deterministically and picks the smallest suitable local model. **Always <model>**
 uses exactly that model and fails visibly instead of substituting another. The same
 control is `POST /agents/{id}/model` with `{"mode":"profile"}`, `{"mode":"auto"}` or
-`{"mode":"model","model":"qwen3:4b"}`. `GET /models` lists each model's verified,
+`{"mode":"model","model":"qwen3.5:9b-q4_K_M"}`. `GET /models` lists each model's verified,
 configured, inferred and observed values. Each reply's run details show the model,
 difficulty, reason, any escalation, measured tokens and time, and the preflight
 estimate. Agent profiles may restrict automatic selection with `allowed_models` and
@@ -328,7 +328,7 @@ Live inference is separate and never runs in routine tests or CI. With a local
 model available, the explicit acceptance command is:
 
 ```sh
-python scripts/smoke_creation.py --model qwen3:4b
+python scripts/smoke_creation.py --model qwen3.5:9b-q4_K_M
 ```
 
 This checks conversational creation, approval, Euclid's math answer, isolation and
@@ -365,7 +365,7 @@ local model (never run automatically in CI):
 
 ```powershell
 $env:AROGO_PYTHON = (Resolve-Path ..\.venv\Scripts\python.exe).Path
-$env:AROGO_LIVE_MODEL = 'qwen3:4b'
+$env:AROGO_LIVE_MODEL = 'qwen3.5:9b-q4_K_M'
 npm run test:live
 ```
 

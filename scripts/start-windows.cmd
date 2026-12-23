@@ -26,5 +26,5 @@ if errorlevel 1 exit /b 1
 
 echo Database: "%AROGO_DB_PATH%"
 echo Offline dictation: "%AROGO_VOSK_MODEL%"
-"%AROGO_PYTHON%" -m arogo --model qwen3:4b --port 8000
+"%AROGO_PYTHON%" -m arogo --model qwen3.5:9b-q4_K_M --port 8000
 exit /b %errorlevel%
