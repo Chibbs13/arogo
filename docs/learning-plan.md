@@ -1,6 +1,7 @@
 # Adaptive learning: review and proposed contract
 
-Status: proposal, not implemented. Needs operator approval of the decisions below.
+Status: decisions recorded, not implemented. Starts only after provider integration is
+implemented and passes live tests.
 
 ## What Hermes Agent does (documentation read 2026-12-22)
 
@@ -59,9 +60,8 @@ predetermined number of times with and without the skill and both results are re
 including no improvement. Also covered: unverified run refused, injected instructions in
 tool output cannot grant or activate anything, cancellation and restart.
 
-## Decisions for the operator
+## Operator decisions (2026-12-23)
 
-1. Learning starts by an operator click (recommended), or automatically after each
-   qualifying run, still ending in a pending proposal.
-2. Arogo writes the lesson (recommended: it already holds `propose_skill`), or each agent
-   receives that tool. The first means Arogo reads a digest of another agent's run.
+1. Learning is initially started manually, from verified runs.
+2. Arogo writes proposed lessons from agent execution summaries.
+3. Every new skill or revision requires explicit operator approval.

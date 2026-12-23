@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #5. Development resumed 2026-12-22.
+`main` includes PR #7. Updated 2026-12-23.
 
 ## Direction (accepted 2026-12-21)
 
@@ -36,26 +36,30 @@ working software artifact on its own.
   same code; benchmark 31/42 against 33/42 on `main`. See
   [workspaces-verification.md](workspaces-verification.md).
 
-## Current milestone: local model upgrade (branch `reliable-local-creation`)
+- PR #7 (`cd5b4ef`): agent-creation schema and argument-error fixes; `qwen3.5:9b-q4_K_M`
+  is the default, with reasoning on for that model only. Live demonstration 5/5,
+  benchmark 42/42. See [local-model-evaluation.md](local-model-evaluation.md).
 
-Implemented and verified; **awaiting operator approval to merge**. Default is
-`qwen3.5:9b-q4_K_M` with reasoning on for that model only. Live demonstration 5/5 with
-reasoning on, 0/5 with it off; benchmark 42/42. See [local-model-evaluation.md](local-model-evaluation.md).
+## Current milestone: provider integration (branch `providers`)
 
-## Roadmap order (operator decision, 2026-12-22)
+Audit, official limitations, contract and acceptance: [provider-plan.md](provider-plan.md).
+**Plan awaiting operator approval; nothing implemented.**
 
-1. Local model upgrade (above).
-2. **Adaptive learning**, reusing memory, versioned skills, approvals and verification.
-   Contract proposed in [learning-plan.md](learning-plan.md); needs approval.
+## Roadmap order (operator decision, 2026-12-23)
+
+1. **Provider integration**: local, cloud API keys, and official subscription sign-in
+   where the provider explicitly supports it; provider and model per agent in the UI.
+2. Adaptive learning, only after provider integration passes live tests. Decisions are
+   recorded in [learning-plan.md](learning-plan.md).
 3. Bounded delegation between existing agents. Design reference: the task-management
    mockup. Reuse the engine, identities, workspaces, permissions, verification and
    receipts; no second orchestration engine.
 
 ## Exact next actions, in order
 
-1. Operator approves the merge. Restart the app to use the new default.
-2. Operator decides the two questions in `learning-plan.md`; then implement it on a new
-   focused branch.
+1. Operator approves the provider plan and a live-test spending limit, and says which
+   accounts are available.
+2. Implement milestone 1 of the plan on `providers`.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
