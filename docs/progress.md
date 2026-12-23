@@ -47,19 +47,20 @@ Audit, official limitations, contract and acceptance: [provider-plan.md](provide
 
 ## Roadmap order (operator decision, 2026-12-23)
 
-1. **Provider integration**: local, cloud API keys, and official subscription sign-in
-   where the provider explicitly supports it; provider and model per agent in the UI.
-2. Adaptive learning, only after provider integration passes live tests. Decisions are
-   recorded in [learning-plan.md](learning-plan.md).
-3. Bounded delegation between existing agents. Design reference: the task-management
-   mockup. Reuse the engine, identities, workspaces, permissions, verification and
-   receipts; no second orchestration engine.
+1. **Provider integration and authentication**: local, subscriptions through the official
+   Codex and Claude Code programs, and cloud APIs; chosen per agent in the UI. Direct
+   ChatGPT sign-in is deferred.
+2. Live cross-provider validation.
+3. Adaptive learning, once provider integration is stable. Decisions are recorded in
+   [learning-plan.md](learning-plan.md).
+4. Multi-agent delegation and swarms. Design reference: the task-management mockup. Reuse
+   the engine, identities, workspaces, permissions, verification and receipts; no second
+   orchestration engine.
 
 ## Exact next actions, in order
 
-1. Operator approves the provider plan and a live-test spending limit, and says which
-   accounts are available.
-2. Implement milestone 1 of the plan on `providers`.
+1. Operator approves revision 2 of the provider plan and subscription use for live tests.
+2. Implement milestone 1 (Claude Code adapter) on `providers`.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the

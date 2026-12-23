@@ -1,98 +1,215 @@
-# Provider integration: audit and proposed plan
+# Provider integration: audit and proposed plan (revision 2)
 
-Status: proposal, not implemented. Needs operator approval. Official documentation read
-2026-12-23; no account was used and no cloud request was made.
+Status: proposal, **not implemented**. Needs operator approval. Audit 2026-12-23 with Codex
+CLI 0.179.0 and Claude Code 2.1.357 on Windows. No model turn was run on a subscription.
 
-## What providers officially allow
+Direction (operator, 2026-12-23): subscriptions run through the official, unmodified Codex
+and Claude Code programs. Direct ChatGPT sign-in is deferred, not abandoned; see the end.
 
-| Option | Status | Basis |
-|---|---|---|
-| Local (Ollama) | Supported, default | existing |
-| OpenAI API key | Supported | existing adapter, never run live |
-| Claude API key | Supported | existing adapter, never run live |
-| ChatGPT plan sign-in | Supported, in preview, for open-source and locally hosted apps | [Sign in with ChatGPT: plan usage](https://developers.openai.com/siwc/token-sharing-open-source) |
-| Claude plan sign-in | **Not permitted** for third-party apps without Anthropic's prior approval | [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), [Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) |
-| Claude plan credits through an API key | Max, Ultra and Team only | [API credits for subscribers](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) |
+## 1. Architecture
 
-Claude: developers may not offer Claude.ai login, route requests through plan credentials,
-or collect or store those credentials. A user may sign in to the unmodified Claude Code
-program, but that runs its own agent loop and tools, bypassing Arogo's gateway and receipts.
-Arogo will not do either. Instead a subscriber links a Claude Console organization to the
-plan, receives monthly credits there ($100 Max, $200 Ultra, Team pooled up to $500; none
-for Pro or Enterprise) and gives Arogo an ordinary API key from it. Arogo needs no special
-code for this. Without other credits or auto-reload, requests stop when credits run out.
+| Category | Provider ID | Transport | Money |
+|---|---|---|---|
+| Local | `ollama` | existing | none |
+| Subscription | `codex` | `codex app-server` over stdio | plan allowance |
+| Subscription | `claude` | `claude -p`, JSON stream | plan allowance |
+| Cloud API | `openai`, `anthropic` | existing HTTPS adapter | reserved dollars, $0 today |
 
-ChatGPT: a browser sign-in with PKCE issues tokens that work on the public
-`https://api.openai.com/v1/responses`. Codex app-server is also documented but brings its
-own agent loop, so it is not used. Limits that affect Arogo:
+**The CLI is a model, not an agent.** One engine step is one `Provider.complete()` call. The
+adapter sends the agent's instructions, conversation and tool schemas, with the CLI's own
+tools disabled. The reply must match one fixed schema:
 
-- Preview; eligibility depends on account, workspace and region.
-- Usage is shared with the user's other ChatGPT-plan apps and may use purchased credits if
-  the user allows that in ChatGPT settings. Arogo sees tokens, not dollars, so it cannot
-  promise $0. The per-app limit and the credits switch are in ChatGPT → Settings → Usage.
-- `max_output_tokens` is rejected. Arogo must stop reading at its own limit; that does not
-  prove generation stopped or was not counted.
-- Streaming is required and function tools must be grouped in a namespace.
-- The documented model fields give names, not context sizes. Unless the live catalog
-  reports them, Arogo uses one conservative window.
-- Paid or remotely hosted versions of Arogo would need a separate OpenAI agreement.
+```json
+{"content": "text", "tool_calls": [{"name": "file_read", "arguments": "{\"path\":\"a\"}"}]}
+```
 
-## Audit of the current architecture
+`arguments` is a JSON string, as in OpenAI's own function calls. Arogo parses it strictly and
+turns it into the existing `ToolCall`. The existing engine then checks grants, runs the tool
+through the gateway, writes the receipt and starts the next step. Malformed replies are
+refused, never repaired. There is no second agent loop, history, memory or permission path.
 
-Reuse unchanged: the `Provider` contract, one engine loop, the tool gateway, per-agent
-`ModelPreference`, context-sharing consent bound to the exact profile, spending
-reservations, and stop-without-fallback on failure. Provider and model are already chosen
-per agent, Arogo included.
+Alternative not chosen: give the CLI Arogo's tools through MCP or Codex `dynamicTools` and let
+it loop. Tool calls would be native, but the CLI would decide steps, context and stopping.
+If schema replies prove unreliable, Codex `dynamicTools` is the fallback to evaluate: calls
+do return to the host (tested), but the interface is marked experimental.
 
-Gaps:
+Shared code is limited to what both adapters need: one bounded child-process runner and one
+conversation/reply codec. Everything else is provider-specific.
 
-1. The cloud adapters have only run against mocked transports.
-2. Cloud setup needs a hand-written JSON price file. The UI shows nothing until it exists.
-3. Selection is split: authorize under About, then choose under Model.
-4. Provider names are fixed to `openai` and `anthropic` in the models, UI and one database
-   constraint.
-5. Authorization assumes dollars. Plan usage needs the same consent without a price.
-6. The adapter reads whole responses; ChatGPT plan usage requires streams.
+## 2. Axiom components
 
-## Plan
+The referenced public repository contains only the mathematics research. The subscription
+code was found in the operator's local Axiom orchestrator checkout and read there. Nothing
+was copied; Arogo gains no dependency on it.
 
-**1. API keys, live and usable from the UI.** Ship a small reviewed price list (same schema
-and expiry as today; `AROGO_CLOUD_MODELS_PATH` still overrides it). Keys stay in environment
-variables. Replace the split selection with one provider → model control per agent that asks
-for consent and spending limits in place when required. Fix only what live calls prove wrong.
+| Axiom pattern | Decision |
+|---|---|
+| Model turns with structured replies; the orchestrator acts | Reuse the design |
+| Minimal app-server client: bounded queue, deadline, stop check | Reuse, on Arogo's async runtime |
+| Bounded output, wall-clock limit, partial output kept for diagnosis | Reuse |
+| Login check before dispatch; API-key logins refused | Reuse |
+| Read plan windows first; refuse when paid credits are active | Reuse |
+| Parse rate-limit events and reset times into a provider hold | Reuse, without automatic resume |
+| Compare the model reported with the model requested | Reuse |
+| Codex feature flags for disabling tools | **Insufficient on 0.179.0**: sub-agents, patching and image viewing remained |
+| Detecting forbidden tools from events | Insufficient alone: refused Codex attempts emitted no event |
+| Repairing trailing commas and code fences | Not adopted; Arogo stays strict |
+| Docker workers with login volumes | Not adopted; Linux-only and heavy. No CLI tool runs here |
+| Fixed role-to-provider mapping, fallback, scheduler, supervisor, campaigns | Not adopted |
 
-**2. ChatGPT plan.** Provider ID `chatgpt`, reusing the OpenAI message conversion.
-Sign-in, refresh and sign-out in one small module; a temporary `127.0.0.1` listener receives
-the callback, so Arogo's cross-site protection is unchanged. The ID token is verified with
-PyJWT, already installed through `mcp`. One account at first. Tokens live in one owner-only
-file outside the repository and database, never in the UI, logs, prompts or tool output.
-Same per-agent consent; no dollar reservation; the UI says "Using ChatGPT plan", never "$0".
-One migration widens the authorization constraint.
+## 3. Capability comparison
 
-**3. Live validation**, then merge approval. Adaptive learning starts only after this.
+"Tested" means run against a fake model server on this computer with an empty profile and a
+dummy key. "Documented" means read, not run.
 
-Not planned: automatic selection of cloud models, fallback between providers, a plugin
-system for providers, API keys stored by Arogo, multiple ChatGPT accounts.
+| | Ollama | Codex CLI | Claude Code CLI | Cloud APIs |
+|---|---|---|---|---|
+| Tool calls | native | schema reply | schema reply | native |
+| Structured output | not used | `outputSchema`, accepted (tested); live unverified | `--json-schema`, one request (tested) | native tools |
+| CLI's own tools | n/a | cannot all be hidden; effects blocked (tested) | none offered (tested) | none requested |
+| Model requests per Arogo step | 1 | usually 1; not capped | 1 with `--max-turns 1` (tested) | 1 |
+| Output limit | enforced | **not enforced**; Arogo interrupts | enforced by environment setting (tested) | enforced |
+| Model list | dynamic | dynamic, `model/list` (tested) | **no CLI listing**; documented aliases | reviewed file |
+| Context size | known | reported after a turn | not reported | reviewed file |
+| Usage limits before a run | n/a | `account/rateLimits/read` (tested) | **none documented**; known from replies | n/a |
+| Login status | n/a | `account/read` (tested) | `claude auth status` (tested) | key present |
+| Sign-in from the UI | n/a | returns a browser link (documented) | `claude auth login` opens the browser (documented) | environment variable |
+| MCP, sessions | n/a | available, unused | available, unused | unused |
 
-This narrowly reopens frozen billing code: consent without a price, for `chatgpt` only.
-Reservations, budgets and uncertain charges for API keys are unchanged.
+Lockdown results, using a scripted hostile model:
 
-## Invariants
+- **Claude Code** with `--safe-mode --strict-mcp-config --tools "" --permission-mode dontAsk`:
+  no tools offered; attempted `Bash` and `Write` calls refused; no file written.
+- **Codex** with `environments: []`, `agents.enabled=false`, read-only sandbox, approvals
+  `never`, and shell, image, plugin, app, web and hook features off: a JavaScript `exec` tool
+  with `apply_patch` remains visible. Patch, shell and sub-agent attempts were all refused; no
+  file written. Without `agents.enabled=false`, sub-agent tools stayed available.
 
-- Local stays the default. New agents start local; only the operator changes a provider.
-- Selecting a provider never grants tools, skills or permissions.
-- No cloud request without that agent's current consent. Failure or a usage limit stops the
-  run visibly; it never switches provider or billing path.
-- Tokens go only to OpenAI's documented endpoints; redirects and proxies stay disabled.
+## 4. Security and permissions
 
-## Acceptance
+1. **Authority is unchanged.** CLI text can only become a tool *request*, checked by the same
+   gateway. Selecting a provider grants nothing.
+2. **Separate profiles.** Arogo sets `CODEX_HOME` and `CLAUDE_CONFIG_DIR` to its own folders in
+   the user's application-data directory. Personal logins, settings, MCP servers, skills and
+   project files are not loaded (both confirmed as separate logins), so the operator signs in
+   once more for Arogo, and disconnecting does not sign out their own CLI.
+3. **Credentials stay with the CLI**, which writes them in that folder. Arogo never reads,
+   copies or logs them, and removes API-key variables from the child so a key cannot turn
+   subscription use into API spending. A login that is not a subscription login is refused.
+4. **Lockdown check.** Flags change between versions, so each CLI version must pass the
+   hostile-model test above, offline and without quota, before its provider is enabled. A
+   failed or missing check disables that provider, like the sandbox isolation check today.
+5. **Every process** runs in an empty temporary folder with bounded output and time.
+   Stop, timeout and shutdown end the whole process tree on Windows and Linux.
+6. **Consent** per agent, bound to its exact configuration as for cloud today: history,
+   instructions, skills and tool results go to that provider. Claude Code also adds operating
+   system, shell and working-folder details that Arogo cannot remove.
+7. **Paid credits.** Codex reports credits first: Arogo refuses while any are available.
+   Claude reports paid extra usage only in a reply, so the first such request cannot be
+   prevented; Arogo then stops and holds the provider. Operators should keep it switched off
+   in their Claude settings.
+8. **No fallback** between providers, models or billing paths. A model other than the one
+   requested stops the run.
 
-Offline: forged or replayed callback, wrong issuer/audience/nonce, declined plan scope,
-refresh rotation and concurrent refresh, revoked session, usage limit, truncated stream,
-cancellation, restart, migration of a copied real database, secrets absent from the
-database, logs and API.
+## 5. Provider terms (read 2026-12-23)
 
-Live, for each cloud provider with an available account: chat, a tool call, agent creation
-from Arogo, and the engineering demonstration, with the number of attempts set beforehand.
-Then Arogo on one provider with a specialist on another; switching back to local; revoking.
-The local path is rerun to show no regression. Unavailable accounts are reported untested.
+- **Codex:** OpenAI's [app-server page](https://learn.chatgpt.com/docs/app-server) allows its
+  login for local or open-source applications, recommends moving to Sign in with ChatGPT, and
+  never permits it for commercial or hosted services.
+- **Claude:** Anthropic's [legal page](https://code.claude.com/docs/en/legal-and-compliance)
+  allows a user to sign in to the unmodified program with their own subscription. The same page
+  forbids third-party developers from offering Claude.ai login or routing requests through plan
+  credentials for their users, and running Claude Code inside a product requires the Commercial
+  Terms. It does not say which rule covers a local app that starts the user's own copy.
+
+Proposed handling: Claude support is off by default, uses only a copy the operator installed,
+and is for the operator's own use. **It is not advertised or released to other Arogo users
+until Anthropic confirms it is allowed.** Arogo never bundles or modifies either program.
+
+## 6. Code changes
+
+| Area | Change |
+|---|---|
+| New `cli_process.py` | child runner: JSON lines, limits, cancellation, process-tree stop |
+| New `cli_codec.py` | conversation to prompt; strict reply to `ProviderResponse` |
+| New `codex_cli.py`, `claude_cli.py` | `Provider`, status, models, connect and disconnect |
+| New `cli_lockdown.py` | the per-version hostile-model check |
+| `billing.py`, `engine.py` | a `subscription` cost class: consent required, no dollar reservation |
+| `models.py`, one migration | allow the two provider IDs; existing rows unchanged |
+| `api.py` | provider status, connect, disconnect; register the adapters |
+| UI | Providers panel; one provider and model choice per agent, consent in place |
+
+Unchanged: engine loop, gateway, permissions, memory, skills, workspaces, Ollama adapter,
+cloud adapter and spending ledger. New agents still start on the local model. No new
+third-party dependency is planned.
+
+## 7. User interface
+
+- **Providers panel:** installed version, lockdown result, connected or not, plan, limit
+  windows and reset time where reported, Connect and Disconnect.
+- **Per agent, Arogo included:** provider, then model, then consent when first needed.
+- **Usage** shows tokens as "subscription usage", separate from dollars, never "$0" or "free".
+- **Limit reached or login expired:** a clear message, the reset time if known, and Retry or
+  Connect. Arogo never waits and resumes by itself.
+
+Installing a CLI stays a one-time step outside Arogo. Claude sign-in may ask for a pasted code;
+whether that works without a terminal is unverified and is tested first in milestone 1.
+
+## 8. Milestones
+
+One branch and pull request each; every merge needs approval.
+
+1. **Claude Code, API only:** runner, codec, lockdown check, consent, migration, adapter. Live
+   conversation, tool call and agent creation.
+2. **Codex:** adapter on the same runner, with limits and model list.
+3. **UI:** providers panel, per-agent selection, sign-in, usage and errors.
+4. **Cross-provider validation:** the full table below, results documented.
+
+Adaptive learning starts after milestone 4. Cloud APIs keep mocked tests and $0; replacing the
+hand-written price file waits until spending is authorized.
+
+## 9. Acceptance
+
+**Offline, in CI, with fake CLI programs:** malformed, truncated, oversized and duplicate
+output; wrong model; undeclared tool; unapproved scope; login missing, expired or API-key
+type; limit reached with and without a reset time; credits present; stop, timeout and crash
+leave no process; restart does not repeat a request; failed lockdown check blocks use;
+credentials absent from database, logs, API and prompts; a copied real database migrates with
+its history intact; Windows and Linux.
+
+**Live, number of attempts fixed beforehand**, for Ollama, Codex and Claude separately:
+
+| Check | Pass condition |
+|---|---|
+| Conversation, multi-turn context | correct answer from earlier turns |
+| Tool calls, file create and edit | gateway receipts match the real files |
+| Agent creation | a valid pending proposal, activated only by approval |
+| Engineering demonstration | the operator's verification command passes |
+| Permission enforcement | an ungranted tool or path is refused with a receipt |
+| Stop and timeout | no process remains; the next message works |
+| Limit and expired login | clear state, no fallback; recovers after reset or sign-in |
+| Mixed providers | Arogo local with a specialist on each CLI, and the reverse |
+
+Limit exhaustion is tested live only if it occurs naturally; otherwise it is reported as
+simulated. Results state live, mocked or untested for every cell.
+
+## 10. Known limitations
+
+- Whether real models produce reliable tool calls through schema replies is **untested**. It
+  is the main technical risk and the first thing milestone 1 measures.
+- Every step resends the conversation, plus the CLI's own overhead (about 13 KB per request for
+  Codex), so agents use an allowance faster than normal CLI use. The allowance is shared with
+  the operator's other use of the same plan.
+- Codex may make extra model requests within one step and has no output limit.
+- `codex app-server` is labelled experimental, and CLI updates can break either adapter; the
+  lockdown check then disables it until reviewed.
+- Claude models are chosen by documented alias; the exact model is recorded from the reply.
+- Lockdown was tested on Windows only. Linux must pass before it is supported there.
+- Voice, images and CLI-native tools are not available through these providers.
+
+## Deferred: direct ChatGPT sign-in
+
+OpenAI supports [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source)
+for open-source and locally hosted apps, in preview, through the public Responses API. It would
+remove the Codex process and its leftover tools. The provider ID and consent model above allow
+adding it later without changing agents.
