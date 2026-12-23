@@ -955,3 +955,16 @@ grants and gateway. No second store, engine or orchestration path was added.
 
 The `execution_run` and `file_create` authority changed, so their earlier grants are
 stale and fail closed until re-approved; no stored data changed shape.
+
+## Default local model and selecting another (2026-12-22)
+
+- **Tool schemas for Ollama.** The adapter repeats a referenced definition's `type`
+  beside a top-level `$ref`, because Ollama converts untyped tool arguments by it. This
+  is wire format only: registered schemas, grant digests and validation do not change.
+- **Reasoning.** Off when a model offers it, except models in `REASONING_MODELS`, which
+  measurably need it for tool calls. An entry needs recorded evidence.
+- **Master model.** Starting with another verified local model moves the saved master to
+  it, changing only its model and the model its instructions name. Previously startup
+  refused. An unverified model, or any provider change, is still refused.
+- **Argument errors** name the full path, error kind, expected shape and received JSON
+  type, never the value.

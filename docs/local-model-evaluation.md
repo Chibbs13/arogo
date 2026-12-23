@@ -6,6 +6,9 @@ All inference local, $0, disposable data; nothing else used the GPU during the r
 benchmark x3 and three predetermined live engineering-agent attempts, back to back.
 Evidence: `.local/model-eval/` and `.local/workspaces/live/eval-*` (ignored).
 
+> **Superseded the same day** by the re-evaluation at the end: the creation failure was
+> a transmission defect plus the reasoning setting, not the model's schema handling.
+
 ## Compatibility
 
 `qwen3.5:9b-q4_K_M` (9.0B, Q4_K_M, family `qwen35`) verifies with the unchanged Ollama
@@ -56,3 +59,55 @@ them, so agents can still be set to it in their settings.
 The rejection message names the pydantic error type (`model_type`), not the expected
 shape ("config must be an object"); a clearer message is a general, model-independent
 change, not made here.
+
+# Re-evaluation: root cause, reasoning, new default (2026-12-22)
+
+Evidence: `.local/model-eval/{reasoning,forge,live2,live3-reasoning-on,final}` and
+`.local/workspaces/live/{typed,final}-9b-*` (ignored). Every attempt started its own
+`ollama serve`, so each was a fresh session. $0, local, disposable data.
+
+## Why creation failed
+
+1. **Transmission.** The schema reached the model, but `config` was a bare `$ref`.
+   Qwen3.5 writes arguments as untyped XML text and Ollama 0.40.22 converts them by the
+   property's own `type`, which was missing. The raw model output was a correct object;
+   Ollama returned it as a string, with reasoning on or off. The adapter now sends
+   `type: object` beside the `$ref`. The approved schema, its digest and strict validation
+   are unchanged; a stringified `config` is still refused.
+2. **Reasoning off.** With that fixed, the model often never calls `create_agent`: it
+   writes the proposal as prose and says it is pending.
+
+## Reasoning off against on (temperature 0, code `b19bb81`)
+
+| | Off | On |
+|---|---|---|
+| Two scripted creations x5 sessions | 10/10 | 10/10 |
+| Eight different creation requests | 2/8 | 8/8 |
+| Live demonstration, 5 predetermined attempts, 5/5 required | **0/5** (step 1) | **5/5** |
+| Peak GPU memory (whole card) | 9.1 GiB | 9.0 GiB |
+| Peak GPU temperature / power | 74 C / 202 W | 78 C / 200 W |
+| Lowest free system RAM | 8.2 GiB | 6.7 GiB |
+
+Order matters for reading this. The scripted creations ran first and tied, so the live
+set first ran with reasoning off and failed; the eight requests and the second live set
+were then fixed and run. Each passing live attempt took about 2.5 minutes, 20 model
+calls and 101k/8k tokens. An earlier launch of the live set stopped before reaching the
+application because the test runner called the wrong shell; it is not a model result.
+
+## Decision
+
+`qwen3.5:9b-q4_K_M` is the default. Reasoning stays on for this model only
+(`REASONING_MODELS` in `ollama.py`); the policy for all other models is unchanged.
+
+Final check on the committed default (`aac1161`), with no test override:
+
+- Benchmark x3: **42/42**, 118 model / 91 tool calls, 216,874 / 28,254 tokens, 414 s
+  (earlier the same day: 36/42 for this model without the fixes, 31/42 for `qwen3:4b`).
+- One more live demonstration: PASS, 155 s, 20 calls.
+- Peak GPU 9.0 GiB, 77 C, 197 W; lowest free RAM 4.2 GiB while the WSL suite also ran.
+- Windows 520 passed / 15 skipped; WSL 523 / 12; browser 31/31; Ruff, tsc, ESLint clean.
+- The app starts on a copy of the real database: only the master's model and the model
+  its instructions name change. Specialists keep the model they were approved with.
+
+Limits: at temperature 0 the attempts are nearly identical, so 5/5 shows the flow
+repeats, not that it generalizes to other tasks. One Ollama version and one machine.

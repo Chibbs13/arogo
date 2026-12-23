@@ -36,22 +36,26 @@ working software artifact on its own.
   same code; benchmark 31/42 against 33/42 on `main`. See
   [workspaces-verification.md](workspaces-verification.md).
 
-- Local model evaluation (2026-12-22): `qwen3.5:9b-q4_K_M` not adopted (benchmark
-  36/42 against 31/42 and 4x faster, but live demonstration 0/3 against 2/3: it cannot
-  call `create_agent`). See [local-model-evaluation.md](local-model-evaluation.md).
+## Current milestone: local model upgrade (branch `reliable-local-creation`)
 
-## Current milestone: bounded delegation between existing agents
+Implemented and verified; **awaiting operator approval to merge**. Default is
+`qwen3.5:9b-q4_K_M` with reasoning on for that model only. Live demonstration 5/5 with
+reasoning on, 0/5 with it off; benchmark 42/42. See [local-model-evaluation.md](local-model-evaluation.md).
 
-Approved next (2026-12-22); not started. Design reference: the task-management
-mockup. Reuse the engine, agent identities, workspaces, permissions, verification and
-receipts; no second orchestration engine, no scheduling or skill generation.
+## Roadmap order (operator decision, 2026-12-22)
+
+1. Local model upgrade (above).
+2. **Adaptive learning**, reusing memory, versioned skills, approvals and verification.
+   Contract proposed in [learning-plan.md](learning-plan.md); needs approval.
+3. Bounded delegation between existing agents. Design reference: the task-management
+   mockup. Reuse the engine, identities, workspaces, permissions, verification and
+   receipts; no second orchestration engine.
 
 ## Exact next actions, in order
 
-1. Inspect the existing delegation path, then define the contract (authority,
-   budgets, observable progress) and acceptance; ask approval for any major
-   architectural decision.
-2. Implement on a new focused branch.
+1. Operator approves the merge. Restart the app to use the new default.
+2. Operator decides the two questions in `learning-plan.md`; then implement it on a new
+   focused branch.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
