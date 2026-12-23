@@ -36,6 +36,10 @@ working software artifact on its own.
   same code; benchmark 31/42 against 33/42 on `main`. See
   [workspaces-verification.md](workspaces-verification.md).
 
+- Local model evaluation (2026-12-22): `qwen3.5:9b-q4_K_M` not adopted (benchmark
+  36/42 against 31/42 and 4x faster, but live demonstration 0/3 against 2/3: it cannot
+  call `create_agent`). See [local-model-evaluation.md](local-model-evaluation.md).
+
 ## Current milestone: bounded delegation between existing agents
 
 Approved next (2026-12-22); not started. Design reference: the task-management
