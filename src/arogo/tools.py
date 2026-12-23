@@ -30,6 +30,19 @@ async def add(arguments: AddInput) -> AddOutput:
 
 
 PROSE = ("purpose", "guidance")
+JSON_KINDS = {str: "a string", dict: "an object", list: "an array", bool: "a boolean"}
+
+
+def argument_errors(exc: ValidationError) -> str:
+    """Field paths, error kinds and the expected shape; never the argument values."""
+    lines = []
+    for error in exc.errors(include_url=False)[:10]:
+        expected = error["msg"][:160]
+        if error["type"].endswith("_type") and type(error["input"]) in JSON_KINDS:
+            expected += f"; received {JSON_KINDS[type(error['input'])]}"
+        path = ".".join(map(str, error["loc"]))[:64]
+        lines.append(f"{path}: {error['type']} ({expected})")
+    return "; ".join(lines)
 
 
 @dataclass(frozen=True)
@@ -197,19 +210,15 @@ class ToolRegistry:
                 try:
                     Draft202012Validator(tool.input_schema).validate(call.arguments)
                 except SchemaError as exc:
-                    raise ValueError(
-                        "Arguments do not match the approved integration schema"
+                    path = ".".join(map(str, exc.absolute_path))[:64] or "arguments"
+                    rule = json.dumps(exc.validator_value)[:160]
+                    raise ArogoError(
+                        "tool_arguments",
+                        "Arguments do not match the approved integration schema. "
+                        f"Fields: {path}: must satisfy {exc.validator} {rule}.",
                     ) from exc
         except (ValidationError, ValueError, TypeError) as exc:
-            # Field paths and error kinds only; never echo argument values.
-            fields = (
-                "; ".join(
-                    ".".join(map(str, e["loc"]))[:64] + ": " + e["type"]
-                    for e in exc.errors(include_url=False)[:5]
-                )
-                if isinstance(exc, ValidationError)
-                else ""
-            )
+            fields = argument_errors(exc) if isinstance(exc, ValidationError) else ""
             raise ArogoError(
                 "tool_arguments",
                 "Invalid tool arguments; check the tool schema."

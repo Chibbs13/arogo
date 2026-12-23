@@ -1,7 +1,7 @@
 import json
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator
 
 from .engine import Engine
 from .errors import ArogoError
@@ -30,19 +30,19 @@ class Catalog(Model):
 class CreationRequest(Model):
     config: AgentConfig
 
-    @model_validator(mode="before")
+    @field_validator("config", mode="before")
     @classmethod
-    def scoped_names(cls, value):
+    def scoped_names(cls, config):
         # The proposal shows the normalized profile for exact operator approval.
         # A model need not repeat scoped tool names in two independent lists.
-        if isinstance(value, dict) and isinstance(config := value.get("config"), dict):
+        if isinstance(config, dict):
             if "allowed_tools" not in config and isinstance(
                 grants := config.get("tool_grants"), list
             ):
                 names = tuple(g["tool"] for g in grants if isinstance(g, dict) and "tool" in g)
                 config = config | {"allowed_tools": names}
-            return value | {"config": AgentConfig.model_validate_json(json.dumps(config))}
-        return value
+            return AgentConfig.model_validate_json(json.dumps(config))
+        return config
 
 
 class ProposalResult(Model):

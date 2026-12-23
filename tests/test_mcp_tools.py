@@ -97,6 +97,14 @@ def test_argument_scopes_and_schemas_reject_before_dispatch(engine, integration)
     assert service.calls == [] and service.closed == 1
 
 
+def test_integration_argument_errors_name_the_field_and_rule_only(engine, integration):
+    _, _, tool, _ = integration
+    with pytest.raises(ArogoError) as caught:
+        invoke(engine, tool.name, {"timezone": ["sekrit"]})
+    assert 'timezone: must satisfy type "string"' in caught.value.message
+    assert "sekrit" not in caught.value.message
+
+
 def test_schema_change_requires_new_operator_review(engine, integration):
     service, _, tool, _ = integration
     service.definition = service.definition.model_copy(update={"description": "Changed semantics"})
