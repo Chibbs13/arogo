@@ -13,6 +13,7 @@ from arogo.models import ModelPreference, ProviderResponse, ToolCall, Usage
 from arogo.ollama import LocalModels
 from arogo.providers import Capabilities, DeterministicProvider
 from arogo.routing import ModelProfile, assess, escalate, select
+from arogo.store import Store
 from arogo.tools import default_registry
 
 SCHEMAS = default_registry().schemas
@@ -318,6 +319,47 @@ def ollama(monkeypatch, chats):
         lambda **kw: original(transport=httpx.MockTransport(serve), **kw),
     )
     monkeypatch.setenv("AROGO_OLLAMA_MODEL", "qwen3:4b")
+
+
+def test_master_adopts_an_explicitly_selected_local_model(tmp_path, monkeypatch):
+    chats = []
+    ollama(monkeypatch, chats)
+    path = tmp_path / "s.sqlite3"
+
+    def start(model):
+        monkeypatch.setenv("AROGO_OLLAMA_MODEL", model)
+        return TestClient(create_app(path), base_url="http://localhost")
+
+    with start("qwen3:4b") as api:
+        api.post("/agents/arogo/messages", json={"content": "Hello"})
+    store = Store(path)
+    before = store.agent("arogo")
+    edited = before.model_copy(
+        update={
+            "instructions": before.instructions + " Operator note.",
+            "allowed_tools": ("read_catalog", "create_agent", "propose_tools"),
+        }
+    )
+    store.upgrade_agent(before, edited)
+    history = store.history("arogo")
+    with start("qwen3:1.7b") as api:
+        api.post("/agents/arogo/messages", json={"content": "Again"})
+    after = store.agent("arogo")
+    # Only the model changes: operator edits, tools, limits and history are preserved.
+    assert after == edited.model_copy(
+        update={
+            "model": "qwen3:1.7b",
+            "instructions": edited.instructions.replace("qwen3:4b", "qwen3:1.7b"),
+        }
+    )
+    assert after.instructions.endswith("Operator note.")
+    assert store.history("arogo")[: len(history)] == history
+    assert chats == ["qwen3:4b", "qwen3:1.7b"]
+    # An unverified model never replaces the working one.
+    with pytest.raises(ArogoError) as caught, start("absent:1b"):
+        pass
+    assert caught.value.code == "master_model_mismatch"
+    assert store.agent("arogo") == after
 
 
 def test_discovery_registry_and_operator_model_control(tmp_path, config, monkeypatch):

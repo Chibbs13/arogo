@@ -19,7 +19,9 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
     if not args.model:
-        parser.error("Choose your installed local model with --model, for example qwen3:4b.")
+        parser.error(
+            "Choose your installed local model with --model, for example qwen3.5:9b-q4_K_M."
+        )
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535.")
     if not (Path(__file__).parent / "web/index.html").is_file():

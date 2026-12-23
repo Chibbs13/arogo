@@ -37,6 +37,29 @@ def estimate_tokens(request: Request) -> int:
     return len(request.context_bytes()) + 1024 + 128 * len(request.messages)
 
 
+# Measured exceptions to "reasoning off when a model offers it": without reasoning this one
+# often describes a tool call in prose instead of making it (docs/local-model-evaluation.md).
+REASONING_MODELS = frozenset({"qwen3.5:9b-q4_K_M"})
+
+
+def typed_parameters(schema: dict) -> dict:
+    """Repeat a referenced definition's `type` beside a top-level `$ref`; same constraints.
+
+    Models such as qwen3.5 write arguments as untyped XML text, which Ollama converts by
+    the property's own `type`. It does not resolve `$ref`, so without this a correct JSON
+    object reaches the gateway as a string.
+    """
+    definitions = schema.get("$defs", {})
+    properties = {}
+    for name, value in schema.get("properties", {}).items():
+        reference = value.get("$ref", "") if isinstance(value, dict) else ""
+        target = definitions.get(reference.removeprefix("#/$defs/"), {})
+        if "type" in target and "type" not in value:
+            value = value | {"type": target["type"]}
+        properties[name] = value
+    return schema | {"properties": properties} if properties else schema
+
+
 class OllamaProvider:
     def __init__(self, client: httpx.AsyncClient, model: str):
         local_url(str(client.base_url))
@@ -136,7 +159,9 @@ class OllamaProvider:
             self.think = None
             if "thinking" in supported:
                 controls = info.get("thinking", {}).get("values", [])
-                self.think = not any(value is False for value in controls)
+                self.think = self.model in REASONING_MODELS or not any(
+                    value is False for value in controls
+                )
             self.capabilities = Capabilities(
                 (self.model,),
                 "tools" in supported,
@@ -202,7 +227,13 @@ class OllamaProvider:
                 raise ArogoError(
                     "unsupported_tools", "Selected Ollama model does not support tools."
                 )
-            payload["tools"] = [{"type": "function", "function": t} for t in request.tools]
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": t | {"parameters": typed_parameters(t["parameters"])},
+                }
+                for t in request.tools
+            ]
         if self.think is not None:
             payload["think"] = self.think
         data = await self._json("/api/chat", payload)

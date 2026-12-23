@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from arogo.architect import Architect
 from arogo.engine import Engine
 from arogo.errors import ArogoError
 from arogo.models import ProviderResponse, ToolCall, Usage
@@ -157,6 +158,30 @@ def test_malformed_arguments_never_execute_and_return_to_the_model(engine, store
         ("ok", "succeeded"),
     ]
     assert len(provider.requests) == 3
+
+
+def test_argument_errors_state_the_expected_shape_without_echoing_values(engine, store, config):
+    registry = Architect(engine).registry()
+    master = config.model_copy(update={"allowed_tools": ("create_agent",)})
+    store.upgrade_agent(config, master)
+
+    def message(value):
+        call = ToolCall(id="c", name="create_agent", arguments={"config": value})
+        with pytest.raises(ArogoError) as caught:
+            registry.validate(master, call)
+        assert caught.value.code == "tool_arguments"
+        return caught.value.message
+
+    text = message('{"id": "sekrit"}')  # A stringified object is still refused.
+    assert "config: model_type (Input should be an object; received a string)" in text
+    assert "sekrit" not in text
+    text = message({"id": "SEKRIT"})
+    assert "config.id: string_pattern_mismatch" in text and "SEKRIT" not in text
+    for name in ("name", "purpose", "personality", "instructions", "provider", "model"):
+        assert f"config.{name}: missing (Field required)" in text
+    text = message({**config.model_dump(mode="json"), "allowed_tools": "sekrit"})
+    assert "config.allowed_tools: tuple_type (Input should be a valid array; received" in text
+    assert "sekrit" not in text
 
 
 def test_repeated_malformed_arguments_stop_at_the_tool_call_limit(engine, store):

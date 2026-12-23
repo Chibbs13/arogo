@@ -5,6 +5,7 @@ import json
 import httpx2 as httpx
 import pytest
 
+from arogo.architect import CreationRequest
 from arogo.errors import ArogoError
 from arogo.models import Message
 from arogo.ollama import OllamaProvider, local_url
@@ -113,6 +114,24 @@ def test_tools_round_trip_names_arguments_and_receipts():
         assert payload["tools"][0]["type"] == "function"
 
     run_scenario(check, chat=chat)
+
+
+def test_referenced_parameters_are_sent_with_their_type():
+    # Ollama converts untyped XML arguments (qwen3.5) by the property's own `type`; a bare
+    # `$ref` made it return the model's correct object as a string.
+    parameters = CreationRequest.model_json_schema()
+    original = copy.deepcopy(parameters)
+
+    async def check(provider, seen):
+        await provider.verify()
+        tool = {"name": "create_agent", "description": "Propose", "parameters": parameters}
+        await provider.complete(request(tools=(tool,)))
+        sent = json.loads(seen[-1].content)["tools"][0]["function"]["parameters"]
+        assert sent["properties"]["config"] == {"$ref": "#/$defs/AgentConfig", "type": "object"}
+        assert sent["$defs"] == original["$defs"] and sent["required"] == ["config"]
+        assert parameters == original  # The approved schema itself is untouched.
+
+    run_scenario(check)
 
 
 @pytest.mark.parametrize(
@@ -307,6 +326,20 @@ def test_configured_api_uses_adapter_for_creation_and_specialist(tmp_path, confi
         assert api.get("/agents/euclid/messages").json() == history
     assert len(chats) == 4
     assert all(p["model"] == "qwen3:4b" for p in chats)
+
+
+def test_reasoning_stays_on_only_for_models_that_need_it():
+    # The policy is unchanged for every other model that offers think=false.
+    name = "qwen3.5:9b-q4_K_M"
+    tags = {"models": [{**TAGS["models"][0], "name": n} for n in (name, "other:9b")]}
+
+    async def check(provider, seen):
+        for model, expected in ((name, True), ("other:9b", False)):
+            adapter = OllamaProvider(provider.client, model)
+            await adapter.verify()
+            assert adapter.think is expected
+
+    run_scenario(check, tags=tags)
 
 
 @pytest.mark.parametrize("metadata", [{"values": [True], "default": True}, {}])

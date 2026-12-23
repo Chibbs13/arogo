@@ -195,13 +195,32 @@ def create_app(
                     engine.validate_agent(configured_master)
                 store.seed(configured_master)
                 saved = store.agent("arogo")
+                if (
+                    waiting_provider is None
+                    and saved.provider == configured_master.provider == "ollama"
+                    and saved.model != configured_master.model
+                ):
+                    # The operator selected another verified local model. Only the model
+                    # changes, here and where the instructions name it for new agents.
+                    adopted = saved.model_copy(
+                        update={
+                            "model": configured_master.model,
+                            "instructions": saved.instructions.replace(
+                                f"exact model {saved.model};",
+                                f"exact model {configured_master.model};",
+                            ),
+                        }
+                    )
+                    store.upgrade_agent(saved, adopted)
+                    saved = adopted
                 if (saved.provider, saved.model) != (
                     configured_master.provider,
                     configured_master.model,
                 ):
                     raise ArogoError(
                         "master_model_mismatch",
-                        "Model differs from the persistent master; use its original model.",
+                        "Model differs from the persistent master. Start Ollama with the selected "
+                        "model installed, or use the original model.",
                     )
                 if (
                     saved.allowed_tools in (LEGACY_MASTER_TOOLS, PREVIOUS_MASTER_TOOLS)
