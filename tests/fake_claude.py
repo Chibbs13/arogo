@@ -44,31 +44,52 @@ if sys.argv[1] == "auth":
 alias, prompt = option("--model"), sys.stdin.read()
 model = f"claude-{alias}-5-5"
 offline = os.environ.get("ANTHROPIC_BASE_URL")
+servers = json.loads(Path(option("--mcp-config")).read_text())["mcpServers"]
+listed = json.loads(Path(servers["arogo"]["args"][-1]).read_text()) if servers else []
+names = ["mcp__arogo__" + tool["name"] for tool in listed]
 init = {
     "type": "system",
     "subtype": "init",
-    "tools": ["StructuredOutput"],
-    "mcp_servers": [],
+    "tools": names,
+    "mcp_servers": [{"name": "arogo", "status": "connected"}] if servers else [],
     "model": model,
     "apiKeySource": "ANTHROPIC_API_KEY" if offline else "none",
 }
+
+
+def answer(turn):
+    """Assistant and result events in the shapes the real program was observed to emit."""
+    reply = turn.get("reply") or {}
+    blocks = [{"type": "text", "text": reply["content"]}] if reply.get("content") else []
+    for call in reply.get("tool_calls", []):
+        name = turn.get("prefix", "mcp__arogo__") + call["name"]
+        blocks.append({"type": "tool_use", "name": name, "input": call["arguments"]})
+    message = {"id": "msg_1", "model": model, "content": blocks, "stop_reason": None}
+    message |= turn.get("message", {})
+    emit({"type": "assistant", "message": message, "error": turn.get("error")})
+    end = {"subtype": "error_max_turns", "is_error": True} if reply.get("tool_calls") else {}
+    emit(result | end | turn.get("result", {}))
+
+
 usage = {"input_tokens": 50, "cache_read_input_tokens": 20, "output_tokens": 7}
 result = {"type": "result", "subtype": "success", "is_error": False, "usage": usage}
 if offline:  # The lockdown check's fake model.
-    tools = [{"name": "StructuredOutput"}] + [{"name": x} for x in state.get("leaked_tools", [])]
+    tools = [{"name": x} for x in names + state.get("leaked_tools", [])]
     if state.get("expands_files"):
         prompt += (Path(prompt.split("@")[1].split(" and")[0])).read_text()
     body = json.dumps({"model": model, "tools": tools, "messages": [prompt]}).encode()
     with urllib.request.urlopen(urllib.request.Request(offline + "/v1/messages", body)) as reply:
-        accepted = '"name": "StructuredOutput"' in reply.read().decode()
+        block = json.loads(reply.read().decode().split("data: ")[2].split("\n")[0])
     emit(init)
-    emit(result | ({"structured_output": {"content": "ok", "tool_calls": []}} if accepted else {}))
+    call = {"name": block["content_block"]["name"], "arguments": {"x": 1}}
+    answer({"reply": {"tool_calls": [call]}, "prefix": ""})
     sys.exit()
 
 with (HERE / "requests.jsonl").open("a") as log:
     record = {
         "argv": sys.argv[1:],
         "prompt": prompt,
+        "listed": listed,
         "system": Path(option("--system-prompt-file")).read_text(encoding="utf-8"),
         "env": dict(os.environ),
         "cwd": os.listdir("."),
@@ -76,8 +97,6 @@ with (HERE / "requests.jsonl").open("a") as log:
     log.write(json.dumps(record) + "\n")
 turns = state["turns"]
 turn = turns.pop(0) if len(turns) > 1 else turns[0]
-if "tool_calls" not in json.loads(option("--json-schema"))["properties"] and turn.get("reply"):
-    turn["reply"].pop("tool_calls", None)  # Follow the requested schema, like the real program.
 STATE.write_text(json.dumps(state))
 if turn.get("hang"):
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -92,11 +111,6 @@ if "limit" in turn:
     emit({"type": "rate_limit_event", "rate_limit_info": turn["limit"]})
 if turn.get("crash"):
     sys.exit(1)
-blocks = [{"type": "tool_use", "name": turn.get("tool", "StructuredOutput")}]
-message = {"id": "msg_1", "model": model, "content": blocks, "stop_reason": None}
-emit(
-    {"type": "assistant", "message": message | turn.get("message", {}), "error": turn.get("error")}
-)
-emit(result | {"structured_output": turn.get("reply")} | turn.get("result", {}))
+answer(turn)
 if turn.get("lingers"):  # A finished reply must not wait for a program that stays open.
     time.sleep(60)

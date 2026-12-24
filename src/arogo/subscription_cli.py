@@ -24,7 +24,10 @@ LOGIN_SECONDS = 600
 class Turn:
     """What one program run reported."""
 
-    reply: object = None
+    reply: str | None = None  # One strict JSON reply (Codex).
+    texts: list[str] = field(default_factory=list)  # Native replies (Claude).
+    calls: list = field(default_factory=list)
+    complete: bool = False
     usage: Usage | None = None
     request_id: str = "unknown"
     truncated: bool = False
@@ -165,6 +168,9 @@ class SubscriptionCli:
         size = len((system + conversation + json.dumps(schema(request))).encode())
         return size + self.overhead_tokens
 
+    def _reply(self, turn: Turn, request: Request) -> tuple[str, tuple]:
+        return decode(turn.reply, request)
+
     async def complete(self, request: Request) -> ProviderResponse:
         self.model_capabilities(request.model)
         self._check_hold()
@@ -194,7 +200,7 @@ class SubscriptionCli:
                 raise ArogoError("provider_protocol", f"{self.name} reported no usage.", 502)
             if turn.truncated:
                 return turn.response(finish="length")
-            content, calls = decode(turn.reply, request)
+            content, calls = self._reply(turn, request)
             return turn.response(content, calls, "tool_calls" if calls else "stop")
         except ArogoError as exc:
             exc.metered = turn.metered()

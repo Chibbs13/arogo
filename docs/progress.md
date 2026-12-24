@@ -60,16 +60,13 @@ Audit, official limitations, contract and acceptance: [provider-plan.md](provide
 ## Exact next actions, in order
 
 The provider plan is approved (2026-12-23), with at most 150 live requests per subscription.
-Milestone 1 (Claude adapter, branch `providers`) and the milestone 2 code (Codex adapter,
-branch `providers-codex`) are implemented; offline tests pass on Windows and Linux. The
-safety check passed with the real Claude Code 2.1.357 (Windows) and Codex 0.179.0 (Windows)
-and 0.177.4 (Linux). **Neither provider has answered a live request yet.**
+Branch `providers` holds milestone 1 (Claude) and the milestone 2 code (Codex). Results are in
+[providers-verification.md](providers-verification.md): Claude is verified live; **Codex has not
+answered a live request yet**. Claude requests used: 55 of 150.
 
-1. Operator signs in to Claude in Arogo's separate profile.
-2. Run `scripts/live_subscription.py --provider claude --model haiku --attempts 5
-   --max-requests 150 --ledger .local/live-claude.txt`; record results; open the PR.
-3. Live-test Codex after its allowance resets (2026-12-26).
-4. Milestone 3: the UI.
+1. Operator reviews and approves the merge of `providers`.
+2. Live-test Codex after its allowance resets (2026-12-26).
+3. Milestone 3: the UI. Then milestone 4: the full cross-provider table.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the

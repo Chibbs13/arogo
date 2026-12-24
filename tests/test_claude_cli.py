@@ -15,8 +15,9 @@ from fastapi.testclient import TestClient
 
 from arogo.api import create_app
 from arogo.claude_cli import ClaudeCli
-from arogo.cli_codec import decode, encode
+from arogo.cli_codec import conversation, decode
 from arogo.cli_process import environment, find
+from arogo.cli_tools import answer
 from arogo.engine import Engine
 from arogo.errors import ArogoError
 from arogo.models import Message, ModelPreference, SubscriptionApproval
@@ -25,7 +26,7 @@ from arogo.store import Store
 from arogo.tools import default_registry
 
 REPLY = {"content": "Hello.", "tool_calls": []}
-ADD = {"content": "", "tool_calls": [{"name": "add", "arguments": '{"a":2,"b":3}'}]}
+ADD = {"content": "", "tool_calls": [{"name": "add", "arguments": {"a": 2, "b": 3}}]}
 
 
 class Fake:
@@ -168,14 +169,19 @@ def test_replaced_program_is_checked_again(fake):
         ({"raw": "[]"}, "provider_protocol"),
         ({"raw": ""}, "provider_failed"),
         ({"crash": True}, "provider_failed"),
-        ({"reply": None}, "provider_protocol"),
-        ({"reply": {"content": "x"}}, "provider_protocol"),
-        ({"reply": REPLY | {"extra": 1}}, "provider_protocol"),
+        ({"reply": REPLY, "result": {"subtype": "error_max_turns"}}, "provider_failed"),
+        ({"reply": REPLY, "result": {"is_error": True}}, "provider_failed"),
+        (
+            {"reply": ADD | {"tool_calls": [{"name": "add", "arguments": "{}"}]}},
+            "provider_protocol",
+        ),
         ({"reply": {"content": "x" * 70_000, "tool_calls": []}}, "provider_protocol"),
         ({"reply": REPLY, "result": {"usage": {}}}, "provider_protocol"),
-        ({"tool": "Bash"}, "provider_protocol"),
+        ({"reply": ADD, "prefix": ""}, "provider_protocol"),
+        ({"reply": {"tool_calls": [{"name": "rm", "arguments": {}}]}}, "provider_protocol"),
         ({"init": {"tools": ["Bash"]}}, "provider_policy"),
-        ({"init": {"mcp_servers": [{"name": "x"}]}}, "provider_policy"),
+        ({"init": {"tools": []}}, "provider_policy"),
+        ({"init": {"mcp_servers": [{"name": "x", "status": "connected"}]}}, "provider_policy"),
         ({"init": {"apiKeySource": "ANTHROPIC_API_KEY"}}, "provider_policy"),
         ({"init": {"model": "claude-opus-5-6"}}, "provider_policy"),
         ({"reply": REPLY, "message": {"model": "claude-opus-5-6"}}, "provider_policy"),
@@ -200,12 +206,28 @@ def test_malformed_arguments_are_refused(arguments):
         decode(reply, request(tools=ADD_TOOL))
 
 
-def test_undeclared_tool_is_denied_by_the_gateway(claude_engine, fake):
-    fake.set(turns=[{"reply": {"content": "", "tool_calls": [{"name": "rm", "arguments": "{}"}]}}])
+def test_wrong_argument_types_reach_strict_validation(claude_engine, fake):
+    wrong = {"tool_calls": [{"name": "add", "arguments": {"a": "2", "b": 3}}]}
+    fake.set(turns=[{"reply": wrong}, {"reply": {"content": "Sorry."}}])
     consent(claude_engine)
-    error = failure(claude_engine.send("pip", "Hi"))
-    receipts = claude_engine.store.run(error.run_id)["tool_receipts"]
-    assert [(r["tool"], r["status"]) for r in receipts] == [("rm", "denied")]
+    run = asyncio.run(claude_engine.send("pip", "Hi"))["run"]
+    assert [(r["tool"], r["status"]) for r in run["tool_receipts"]] == [("add", "denied")]
+
+
+def test_several_calls_in_one_reply_keep_their_order(fake):
+    calls = [{"name": "add", "arguments": {"a": n, "b": 0}} for n in range(3)]
+    fake.set(turns=[{"reply": {"content": "Adding.", "tool_calls": calls}}])
+    response = asyncio.run(fake.provider.complete(request(tools=ADD_TOOL)))
+    assert (response.content, response.finish_reason) == ("Adding.", "tool_calls")
+    assert [c.arguments["a"] for c in response.tool_calls] == [0, 1, 2]
+    assert len({c.id for c in response.tool_calls}) == 3
+
+
+def test_tool_list_server_never_runs_a_tool():
+    listed = [{"name": "add", "inputSchema": {"type": "object"}}]
+    assert answer("tools/list", {}, listed) == {"tools": listed}
+    result = answer("tools/call", {"name": "add", "arguments": {}}, listed)
+    assert result["isError"] is True and "Not run" in result["content"][0]["text"]
 
 
 def test_truncated_reply_is_a_length_limit(fake):
@@ -368,7 +390,7 @@ def test_subscriptions_are_off_unless_the_host_enables_them(tmp_path, monkeypatc
 
 def test_reasoning_and_provider_state_are_not_forwarded():
     message = Message(role="assistant", content="Hi", thinking="PRIVATE", provider_state={"x": 1})
-    assert "PRIVATE" not in "".join(encode(request(message)))
+    assert "PRIVATE" not in conversation(request(message), "")
 
 
 def test_program_lookup_and_environment_are_explicit(tmp_path, monkeypatch):
