@@ -319,7 +319,7 @@ class ClaudeCli(SubscriptionCli):
                 process.process.stdin.close()
                 return b"".join([line async for line in process.lines()]).decode(errors="replace")
         except TimeoutError as exc:
-            raise ArogoError("provider_timeout", "Claude Code did not respond.", 504) from exc
+            raise ArogoError("subscription_timeout", "Claude Code did not respond.", 504) from exc
 
     async def refresh(self, command) -> dict:
         """Ask Claude Code who is signed in. Only the plan and login type are kept."""

@@ -1,6 +1,7 @@
 # Provider integration: audit and proposed plan (revision 2)
 
-Status: approved 2026-12-23. Milestone 1 is implemented; Claude tool requests now use a
+Status: approved 2026-12-23. Milestones 1 to 3 are implemented; Codex awaits live validation
+([codex-live-plan.md](codex-live-plan.md)); Claude tool requests now use a
 list-only MCP server instead of the schema reply described below (see architecture.md). Audit 2026-12-23 with Codex
 CLI 0.179.0 and Claude Code 2.1.357 on Windows. No model turn was run on a subscription.
 

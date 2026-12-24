@@ -210,7 +210,7 @@ def test_timeout_then_recovery(fake, monkeypatch):
     fake.set(turns=[{"hang": True}, {"reply": REPLY}])
     asyncio.run(fake.provider.verified("gpt-a"))
     monkeypatch.setattr("arogo.subscription_cli.TURN_SECONDS", 2)
-    assert failure(fake.provider.complete(request())).code == "provider_timeout"
+    assert failure(fake.provider.complete(request())).code == "subscription_timeout"
     monkeypatch.setattr("arogo.subscription_cli.TURN_SECONDS", 60)
     assert asyncio.run(fake.provider.complete(request())).content == "Hello."
 

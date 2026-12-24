@@ -8,7 +8,7 @@ import path from 'node:path';
 
 export const root = path.resolve(import.meta.dirname, '../..');
 export const screenshots = path.join(root, '.local/phase3/screenshots');
-export async function startServer(liveModel?: string, history = false, speech = false, full = false, cloud = false, evidence = false) {
+export async function startServer(liveModel?: string, history = false, speech = false, full = false, cloud = false, evidence = false, subscription = false) {
   const base = path.resolve(os.tmpdir());
   const directory = await mkdtemp(path.join(base, 'arogo-browser-'));
   const socket = net.createServer();
@@ -23,7 +23,7 @@ export async function startServer(liveModel?: string, history = false, speech = 
     [path.join(root, 'tests/browser_server.py'), '--db', path.join(directory, 'state.sqlite3'),
       '--unavailable', unavailable, '--port', String(port), ...(history ? ['--history'] : []),
       ...(speech ? ['--speech-test'] : []), ...(full ? ['--full'] : []), ...(cloud ? ['--cloud-test'] : []),
-      ...(evidence ? ['--evidence'] : [])];
+      ...(evidence ? ['--evidence'] : []), ...(subscription ? ['--subscription-test'] : [])];
   async function stop() {
     if (!child || child.exitCode !== null) return;
     const processToStop = child;
@@ -58,6 +58,6 @@ export async function startServer(liveModel?: string, history = false, speech = 
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
   try { await start(); } catch (error) { await close(); throw error; }
-  return { url, unavailable, pause: path.join(directory, 'pause'),
+  return { url, directory, unavailable, pause: path.join(directory, 'pause'),
     restart: async () => { await stop(); await start(); }, stop, close };
 }

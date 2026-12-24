@@ -3,7 +3,10 @@
 import argparse
 import asyncio
 import json
+import os
 import re
+import shutil
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -12,7 +15,9 @@ import uvicorn
 
 from arogo.api import create_app
 from arogo.architect import master_config
+from arogo.claude_cli import ClaudeCli
 from arogo.cloud import CloudModel, CloudProvider
+from arogo.codex_cli import CodexCli
 from arogo.errors import ArogoError
 from arogo.execution import ExecutionBackend
 from arogo.models import AgentConfig, Message, ProviderResponse, ToolCall, Usage
@@ -202,6 +207,27 @@ class BrowserProvider(DeterministicProvider):
         )
 
 
+def stand_ins(directory: Path) -> dict:
+    """The real subscription adapters driving the offline stand-in programs."""
+    os.environ["AROGO_PROVIDER_HOME"] = str(directory / "homes")
+    window = {"usedPercent": 40, "resetsAt": 4_000_000_000, "windowDurationMins": 10_080}
+    credits = {"hasCredits": False, "unlimited": False}
+    limits = {"ordinaryUsageAllowed": True, "rateLimits": {"primary": window, "credits": credits}}
+    reply = {"content": "Hello from the stand-in program."}
+    result = {}
+    for name, adapter in (("claude", ClaudeCli), ("codex", CodexCli)):
+        folder = directory / name
+        folder.mkdir(exist_ok=True)
+        program = folder / f"{name}.py"
+        shutil.copy(Path(__file__).with_name(f"fake_{name}.py"), program)
+        state = folder / "state.json"
+        if not state.exists():
+            turns = [{"reply": reply if name == "claude" else reply | {"tool_calls": []}}]
+            state.write_text(json.dumps({"login": "none", "turns": turns, "limits": limits}))
+        result[name] = adapter((sys.executable, str(program)))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path, required=True)
@@ -212,6 +238,7 @@ def main():
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--cloud-test", action="store_true")
     parser.add_argument("--evidence", action="store_true")
+    parser.add_argument("--subscription-test", action="store_true")
     args = parser.parse_args()
     providers = {"deterministic": BrowserProvider(args.unavailable)}
     if args.cloud_test:
@@ -270,6 +297,9 @@ def main():
         providers["openai"] = CloudProvider(
             "openai", [offer], httpx.AsyncClient(transport=httpx.MockTransport(respond))
         )
+
+    if args.subscription_test:
+        providers |= stand_ins(args.db.parent)
 
     async def no_probe(self):
         return None  # Browser tests never launch WSL; execution stays disabled.

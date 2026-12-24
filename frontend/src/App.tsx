@@ -6,6 +6,7 @@ import AgentSettings from './AgentSettings';
 import Capabilities, { ToolApproval } from './Capabilities';
 import CloudControls from './CloudControls';
 import ProposalCard from './ProposalCard';
+import Providers, { isSubscription, services } from './Providers';
 import { SkillAssignmentCard, SkillPicker, SkillRevisionCard } from './SkillCard';
 import { EvidenceNote, LocalModels, ModelControl, RunDetails, RunProgress } from './ModelDetails';
 import WorkspacePanel from './WorkspacePanel';
@@ -63,6 +64,7 @@ export default function App() {
   const [dictating, setDictating] = useState(false);
   const [panelHidden, setPanelHidden] = useState<Record<string, boolean>>({});
   const [focus, setFocus] = useState<Focus | null>(null);
+  const [showProviders, setShowProviders] = useState(false);
   const voice = useVoice(activeId);
   const locks = useRef(new Set<string>());
   const decisionLocks = useRef(new Set<string>());
@@ -163,6 +165,8 @@ export default function App() {
   const panelShown = Boolean(agent && workspaces.length && !panelHidden[activeId]);
   const activeModel = agent ? (modelCatalog?.preferences[agent.id]?.mode === 'auto' ? 'Automatic model' :
     modelCatalog?.preferences[agent.id]?.model ?? agent.model) : '';
+  const activeProvider = agent ? modelCatalog?.preferences[agent.id]?.provider : undefined;
+  const onSubscription = isSubscription(activeProvider);
   const sending = Boolean(busy[activeId]);
   useEffect(() => {
     // The send request returns when the reply ends; poll meanwhile to show real progress.
@@ -309,6 +313,8 @@ export default function App() {
     <h1>Let’s reconnect.</h1><p role="alert">{boot.error}</p><button className="primary" onClick={() => { void bootstrap(); }}>Reconnect</button></main>;
 
   return <div className={`app-shell${panelShown ? ' with-panel' : ''}`}>
+    {showProviders && <Providers enabled={health?.providers ?? []} agents={agents} catalog={modelCatalog} spending={spending}
+      onChanged={loadRegistry} onClose={() => { setShowProviders(false); refreshRegistry(); }} />}
     <aside className="sidebar" aria-label="Your agents">
       <div className="wordmark">arogo</div>
       <nav aria-label="Agent conversations">
@@ -329,6 +335,8 @@ export default function App() {
         <button className="new-agent" aria-label="New agent" disabled={!agents.some(a => a.id === 'arogo')} onClick={() => {
           select('arogo'); composer.current?.focus();
         }}><span aria-hidden="true">＋</span><span className="footer-label">New agent</span></button>
+        <button className="theme-button" aria-label="Providers" title="Providers" onClick={() => setShowProviders(true)}>
+          <span aria-hidden="true">⇄</span><span className="footer-label">Providers</span></button>
         <button className="theme-button" aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
           title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>
           <span aria-hidden="true">{theme === 'light' ? '◐' : '◑'}</span><span className="footer-label">{theme === 'light' ? 'Dark' : 'Light'}</span>
@@ -338,7 +346,8 @@ export default function App() {
     <main className="conversation" aria-label={agent ? `Conversation with ${agent.name}` : 'Conversation'}>
       <header className="conversation-header"><div className="header-identity"><Robot id={activeId} state={state} size={44} />
         <div><h1>{agent?.name ?? 'Arogo'}</h1><p>{agent?.id === 'arogo' ? 'A little help, shaped around you.' : agent?.purpose}</p></div></div>
-        <div className="header-actions">{agent && agent.id !== 'arogo' && <span className="model-chip" title="Active model">{activeModel}</span>}
+        <div className="header-actions">{agent && (agent.id !== 'arogo' || onSubscription) && <span className="model-chip" title="Active model">
+          {isSubscription(activeProvider) && `${services[activeProvider].name} / `}{activeModel}</span>}
         {agent && workspaces.length > 0 && <button className="quiet header-button" aria-pressed={panelShown}
           onClick={() => setPanelHidden(old => ({ ...old, [activeId]: panelShown }))}>{panelShown ? 'Hide workspace' : 'Workspace'}</button>}
         {voice.speaking && <button className="quiet" onClick={voice.stop}>Stop speech</button>}
@@ -352,7 +361,8 @@ export default function App() {
           New conversation</button>)}
         {agent && <details className="profile" key={agent.id}><summary aria-label={`About ${agent.name}`}>About</summary>
           <div className="profile-panel"><Robot id={agent.id} size={56} /><h2>{agent.name}</h2>
-            <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd><ModelControl agent={agent} catalog={modelCatalog} spending={spending} onSaved={loadRegistry} /></dd>
+            <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd><ModelControl agent={agent} catalog={modelCatalog} spending={spending}
+              subscriptions={health?.providers ?? []} onSaved={loadRegistry} onConnect={() => setShowProviders(true)} /></dd>
               <dt>Tools</dt><dd>{agent.allowed_tools.join(', ') || 'None'}</dd>
               <dt>Skills</dt><dd>{agent.skills.length ? <ul className="skill-list">{agent.skills.map(ref => {
                 const [skillId, revision] = ref.split('@');

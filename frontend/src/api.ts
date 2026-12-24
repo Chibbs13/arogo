@@ -79,12 +79,22 @@ export interface SkillAssignment {
   status: Decision; created_at: string; decided_at: string | null;
 }
 export interface SkillCatalog { revisions: SkillRevision[]; assignments: SkillAssignment[] }
-export interface ModelPreference { mode: 'profile' | 'auto' | 'model'; model: string | null; provider?: 'openai' | 'anthropic' | null }
+export type SubscriptionId = 'claude' | 'codex';
+export type ProviderId = 'openai' | 'anthropic' | SubscriptionId;
+export interface SubscriptionStatus {
+  installed: boolean; safety_check: 'passed' | 'failed' | null;
+  account: { connected: boolean; method: string; plan: string | null } | null;
+  signin: { state: 'waiting' | 'connected' | 'failed'; url: string | null } | null;
+  limit: { used_percent: number | null; resets_at: string | null; blocked: 'limit' | 'paid_usage' | null } | null;
+  error: { code: string; message: string } | null;
+}
+export interface ModelPreference { mode: 'profile' | 'auto' | 'model'; model: string | null; provider?: ProviderId | null }
 export interface Spending {
   limit_usd: 0 | string; spent_usd: 0 | string; held_usd: 0 | string; available_usd: 0 | string;
   revision: number; suspended: boolean; profiles: Record<string, string>;
   configuration_error: { code: string; message: string } | null;
-  authorizations: Record<string, { provider: 'openai' | 'anthropic'; model: string; active: number; profile_digest: string; price_revision: string }>;
+  subscriptions?: Partial<Record<SubscriptionId, { requests: number; unknown_usage: number; input_tokens: number; output_tokens: number }>>;
+  authorizations: Record<string, { provider: ProviderId; model: string; active: number; profile_digest: string; price_revision: string }>;
   models: { provider: 'openai' | 'anthropic'; model: string; digest: string; current: boolean;
     price_revision: string; valid_until: string; input_bound: number; max_output_tokens: number;
     rates_usd_per_million: Record<string, 0 | string> }[];
@@ -100,6 +110,7 @@ export interface ModelCatalog {
   preferences: Record<string, ModelPreference>;
 }
 export interface Health {
+  providers: string[];
   live_inference: boolean;
   provider_error: { code: string; message: string } | null;
 }
@@ -131,6 +142,9 @@ export async function request<T>(path: string, body?: unknown, method?: 'DELETE'
   }
   return value as T;
 }
+// Backend messages carry UTC times; show them in the reader's own time zone.
+export const localTimes = (text: string) =>
+  text.replace(/\d{4}-\d\d-\d\dT[\d:.]+\+00:00/g, time => new Date(time).toLocaleString());
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
     if (['provider_unavailable', 'provider_timeout'].includes(error.code))
@@ -151,6 +165,6 @@ export function errorText(error: unknown): string {
     if (error.code === 'skill_unapproved') return 'Approve the skill first, then its assignment.';
     if (['model_unavailable', 'no_compatible_model'].includes(error.code)) return error.message;
   }
-  return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+  return error instanceof Error ? localTimes(error.message) : 'Something went wrong. Please try again.';
 }
 export const agentPath = (id: string) => `/agents/${encodeURIComponent(id)}/messages`;
