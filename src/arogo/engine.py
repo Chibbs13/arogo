@@ -84,6 +84,10 @@ class Engine:
         capabilities = provider.model_capabilities(model or agent.model)
         if capabilities.cost == "paid":
             self.billing.check(agent, provider_id or agent.provider, model or agent.model)
+        elif capabilities.cost == "subscription":
+            self.billing.check_subscription(
+                agent, provider_id or agent.provider, model or agent.model
+            )
         elif capabilities.cost != "free":
             raise ArogoError("spending_disabled", "Paid or unknown-cost providers are disabled.")
         schemas = self.tools.schemas(agent)
@@ -496,8 +500,10 @@ class Engine:
     ):
         attempt = None
         started = time.monotonic()
-        if provider.model_capabilities(request.model).cost == "paid":
-            attempt = self.billing.reserve(
+        cost = provider.model_capabilities(request.model).cost
+        if cost != "free":
+            reserve = self.billing.reserve if cost == "paid" else self.billing.reserve_subscription
+            attempt = reserve(
                 agent, run_id, step, provider_id, request.model, request.max_output_tokens
             )
         try:

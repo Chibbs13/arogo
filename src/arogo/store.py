@@ -38,6 +38,7 @@ class Store:
                 "007_prompt_calibration.sql",
                 "008_spending.sql",
                 "009_tools.sql",
+                "010_subscriptions.sql",
             )
             if version > len(migrations):
                 raise ArogoError(

@@ -6,9 +6,11 @@ from uuid import uuid4
 
 from .cloud import CloudProvider
 from .errors import ArogoError
-from .models import AgentConfig, BudgetApproval, CloudApproval
+from .models import AgentConfig, BudgetApproval, CloudApproval, SubscriptionApproval
 from .money import MAX_NANOS, Price, nanos, usd
 from .skills import split_ref
+
+SUBSCRIPTION = "subscription"  # Stored where paid models record their price revision.
 
 
 class Billing:
@@ -83,6 +85,20 @@ class Billing:
         with self.store.connect() as db:
             policy = dict(db.execute("SELECT * FROM spending_policy").fetchone())
             spent, held = self.totals(db)
+            # Requests and tokens only: a plan has no per-request price Arogo could state.
+            subscriptions = {
+                r["provider"]: dict(r)
+                for r in db.execute(
+                    "SELECT a.provider, count(*) AS requests, "
+                    "sum(a.status='uncertain') AS unknown_usage, "
+                    "COALESCE((SELECT sum(input_tokens) FROM provider_calls c "
+                    "WHERE c.provider=a.provider),0) AS input_tokens, "
+                    "COALESCE((SELECT sum(output_tokens) FROM provider_calls c "
+                    "WHERE c.provider=a.provider),0) AS output_tokens "
+                    "FROM cloud_attempts a WHERE a.provider IN ('claude','codex') "
+                    "GROUP BY a.provider"
+                )
+            }
             grants = {
                 r["agent_id"]: dict(r) for r in db.execute("SELECT * FROM cloud_authorizations")
             }
@@ -94,6 +110,7 @@ class Billing:
             "revision": policy["revision"],
             "suspended": bool(policy["suspended"]),
             "authorizations": grants,
+            "subscriptions": subscriptions,
             "profiles": self.profiles(),
             "models": [
                 {
@@ -138,11 +155,24 @@ class Billing:
 
     def authorize(self, agent_id: str, approval: CloudApproval):
         offer = self.offer(approval.provider, approval.model)
-        self.store.agent(agent_id)
         if approval.offer_digest != offer.digest():
             raise ArogoError(
                 "pricing_changed", "Cloud model or prices changed; review the offer again.", 409
             )
+        self._grant(agent_id, approval, offer)
+
+    def authorize_subscription(self, agent_id: str, approval: SubscriptionApproval):
+        self.subscription(approval.provider, approval.model)
+        self._grant(agent_id, approval)
+
+    def subscription(self, provider: str, model: str):
+        adapter = self.providers.get(provider)
+        if adapter is None or adapter.model_capabilities(model).cost != SUBSCRIPTION:
+            raise ArogoError("provider_unavailable", "That subscription is not enabled.", 503)
+        return adapter
+
+    def _grant(self, agent_id: str, approval, offer=None):
+        self.store.agent(agent_id)
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             agent = AgentConfig.model_validate_json(
@@ -160,11 +190,14 @@ class Billing:
                 raise ArogoError(
                     "agent_busy", "Stop the active run before changing cloud authority.", 409
                 )
-            if agent.allowed_tools and not offer.tools:
-                raise ArogoError("unsupported_tools", "This agent requires tool calling.")
-            limits = agent.limits.model_copy(update={"max_cost_usd": approval.run_limit_usd})
-            agent = agent.model_copy(update={"limits": limits})
-            db.execute("UPDATE agents SET config=? WHERE id=?", (agent.model_dump_json(), agent_id))
+            if offer:
+                if agent.allowed_tools and not offer.tools:
+                    raise ArogoError("unsupported_tools", "This agent requires tool calling.")
+                limits = agent.limits.model_copy(update={"max_cost_usd": approval.run_limit_usd})
+                agent = agent.model_copy(update={"limits": limits})
+                db.execute(
+                    "UPDATE agents SET config=? WHERE id=?", (agent.model_dump_json(), agent_id)
+                )
             db.execute(
                 "INSERT INTO cloud_authorizations VALUES (?,?,?,?,?,1) ON CONFLICT(agent_id) "
                 "DO UPDATE SET provider=excluded.provider,model=excluded.model,"
@@ -175,14 +208,15 @@ class Billing:
                     approval.provider,
                     approval.model,
                     approval.profile_digest,
-                    offer.digest(),
+                    offer.digest() if offer else SUBSCRIPTION,
                 ),
             )
             self.decision(
                 db,
-                "authorize_context_and_spending",
+                "authorize_context_and_spending" if offer else "authorize_subscription",
                 agent_id,
-                approval.model_dump(mode="json") | {"offer": offer.model_dump(mode="json")},
+                approval.model_dump(mode="json")
+                | ({"offer": offer.model_dump(mode="json")} if offer else {}),
             )
 
     def revoke(self, agent_id: str):
@@ -197,6 +231,18 @@ class Billing:
         if db is None:
             with self.store.connect() as db:
                 return self.check(agent, provider, model, db)
+        current = self._granted(agent, provider, model, offer.digest(), db)
+        if nanos(agent.limits.max_cost_usd) <= 0 or nanos(current.limits.max_cost_usd) <= 0:
+            raise ArogoError("spending_disabled", "This agent's run spending limit is $0.", 403)
+        return offer
+
+    def check_subscription(self, agent, provider, model):
+        self.subscription(provider, model)
+        with self.store.connect() as db:
+            self._granted(agent, provider, model, SUBSCRIPTION, db)
+
+    def _granted(self, agent, provider, model, revision, db) -> AgentConfig:
+        """The stored profile, when the operator's consent covers exactly this use of it."""
         grant = db.execute(
             "SELECT * FROM cloud_authorizations WHERE agent_id=?", (agent.id,)
         ).fetchone()
@@ -210,7 +256,7 @@ class Billing:
             or grant["model"] != model
             or grant["profile_digest"] != self.digest(agent)
             or self.digest(current) != self.digest(agent)
-            or grant["price_revision"] != offer.digest()
+            or grant["price_revision"] != revision
         ):
             raise ArogoError(
                 "cloud_authorization_required",
@@ -218,9 +264,21 @@ class Billing:
                 "before cloud use.",
                 403,
             )
-        if nanos(agent.limits.max_cost_usd) <= 0 or nanos(current.limits.max_cost_usd) <= 0:
-            raise ArogoError("spending_disabled", "This agent's run spending limit is $0.", 403)
-        return offer
+        return current
+
+    def reserve_subscription(self, agent, run_id, step, provider, model, output_bound):
+        """Record the request before it is sent, so a stopped or lost one stays counted."""
+        self.subscription(provider, model)
+        attempt = str(uuid4())
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._granted(agent, provider, model, SUBSCRIPTION, db)
+            db.execute(
+                "INSERT INTO cloud_attempts(id,run_id,step,provider,model,price,input_bound,"
+                "output_bound,reserved_nanos,status) VALUES (?,?,?,?,?,'{}',0,?,0,'sent')",
+                (attempt, run_id, step, provider, model, output_bound),
+            )
+        return attempt
 
     def reserve(self, agent, run_id, step, provider, model, output_bound):
         with self.store.connect() as db:
@@ -285,6 +343,23 @@ class Billing:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM cloud_attempts WHERE id=?", (attempt,)).fetchone()
             if row["status"] == "settled":
+                return
+            if row["price"] == "{}":  # Subscription: measured tokens, never a dollar amount.
+                db.execute(
+                    "UPDATE cloud_attempts SET status='settled',actual_nanos=0,request_id=? "
+                    "WHERE id=?",
+                    (response.request_id, attempt),
+                )
+                self.store.record_usage(
+                    row["run_id"],
+                    row["provider"],
+                    row["model"],
+                    response,
+                    estimate,
+                    duration,
+                    prompt,
+                    db=db,
+                )
                 return
             cost = Price(**json.loads(row["price"])).charge(response.usage)
             if cost > MAX_NANOS:
