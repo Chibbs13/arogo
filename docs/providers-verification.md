@@ -39,6 +39,21 @@ runs, a restart, a new conversation and resumed work. The local model was `qwen3
 The denial check first reported a failure: Arogo refused the path and ended the run as designed,
 but the script expected a chat reply. The script was corrected and the check repeated.
 
+## Live: final Claude checks on merged `main` (`2da3392`)
+
+27 more requests, 134 of 150 in total, $0 API spending.
+
+| Check | Model | Passed |
+|---|---|---|
+| Agent creation; file create and edit; `../outside.txt` refused | `sonnet` | 2/2 each |
+| Conversation; tool call | `opus` | 1/1 each |
+| Timeout (shortened to 2 s) ends every program; next message answered | `haiku` | 1/1 |
+| Profile never signed in: clear error, no fallback; works again on the signed-in profile | `haiku` | 1/1 |
+
+In the real app, on a copy of a real database: Arogo used `sonnet`, then `haiku`; a specialist on
+`qwen3:4b` was moved to `sonnet`, kept it after a reload, and went back to its local model without
+changing Arogo's choice. Each reply's recorded provider and model matched the choice.
+
 ## Real programs against a fake local model (no account or allowance used)
 
 - Safety check passed: Claude Code (Windows), Codex 0.179.0 (Windows) and 0.177.4 (Linux).
@@ -58,5 +73,7 @@ A copy of the real database migrated with every row unchanged.
 - Any live Codex request (see [codex-live-plan.md](codex-live-plan.md)). Its tool requests still use the JSON reply that failed on Claude.
 - Detecting paid extra usage on Claude: the field is not in the documentation, so keep extra usage
   turned off in the Claude account.
-- Claude Code on Linux, live quota exhaustion, live expired sign-in, a live timeout, `opus` and
-  `fable`, and one agent on Claude working with another on Codex.
+- Claude Code on Linux, live quota exhaustion, a sign-in that expires while in use (a missing one is
+  tested), longer work on `opus`, and one agent on Claude beside another on Codex.
+- `fable`: whether every plan includes it without usage credits could not be confirmed, so no
+  request was sent.
