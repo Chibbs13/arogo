@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #10. Updated 2026-12-23.
+`main` includes PR #11. Updated 2026-12-23.
 
 ## Direction (accepted 2026-12-21)
 
@@ -68,11 +68,12 @@ Claude requests used: 134 of 150.
 1. From 2026-12-26: operator connects ChatGPT in the Providers panel, then run
    [codex-live-plan.md](codex-live-plan.md) (at most 150 requests).
 2. One mixed run with an agent on Claude beside one on Codex; finish the cross-provider table.
-3. Operator decides that provider integration is stable and answers the two open decisions in
-   [learning-plan.md](learning-plan.md); then adaptive learning starts with its measuring step.
+3. Operator decides that provider integration is stable; then implement
+   [learning-plan.md](learning-plan.md) from step 2. Its decisions are made and its local
+   feasibility experiment is done.
 
 The operator accepted the gaps listed in [providers-verification.md](providers-verification.md)
-on 2026-12-23. The 16 remaining Claude requests are kept for the mixed run. Branch `launcher-fix`:
+on 2026-12-23. The 16 remaining Claude requests are kept for the mixed run. PR #11:
 updating the launcher while Arogo runs can no longer start it twice, and a second start is refused
 before it opens a database.
 
