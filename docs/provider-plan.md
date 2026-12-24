@@ -1,6 +1,6 @@
 # Provider integration: audit and proposed plan (revision 2)
 
-Status: proposal, **not implemented**. Needs operator approval. Audit 2026-12-23 with Codex
+Status: approved 2026-12-23; milestone 1 in progress. Audit 2026-12-23 with Codex
 CLI 0.179.0 and Claude Code 2.1.357 on Windows. No model turn was run on a subscription.
 
 Direction (operator, 2026-12-23): subscriptions run through the official, unmodified Codex

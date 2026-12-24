@@ -968,3 +968,31 @@ stale and fail closed until re-approved; no stored data changed shape.
   refused. An unverified model, or any provider change, is still refused.
 - **Argument errors** name the full path, error kind, expected shape and received JSON
   type, never the value.
+
+## Subscriptions through official CLI programs (operator-approved, 2026-12-23)
+
+A subscription CLI is used as a **model, not an agent**. `ClaudeCli.complete()` runs one
+Claude Code turn with its tools, settings, memory and sessions off, and requires one strict
+JSON reply. Requested tools become ordinary `ToolCall`s, so the engine, gateway, grants,
+receipts and budgets are unchanged. Malformed replies are refused, never repaired or retried.
+
+- `cli_process.py` runs the child: allowlisted environment (no API keys reach it), empty
+  working folder, bounded output, and a Windows job or Linux process group so that stop,
+  timeout and exit end every descendant. `cli_codec.py` converts conversation and reply.
+- **Safety check.** Each installed program file must first pass `cli_lockdown.py`: a fake model
+  on loopback asks it to run commands, write a file, start a sub-agent and open a mentioned
+  file. A changed file is checked again; a failure disables the provider.
+- **File mentions.** With every tool off, Claude Code still opened `@path` found in message
+  text and sent that file's content. Its documented setting now turns this off, the codec also
+  escapes `@`, and the safety check contains a canary file.
+- **Account.** Arogo uses its own CLI profile outside the repository and database. Claude Code
+  signs in and stores the credentials; Arogo reads only the login type and plan name. A
+  sign-in that is not a subscription is refused.
+- **Consent** reuses the per-agent authorization, bound to the exact profile digest, with no
+  price. Each request is recorded before dispatch at zero dollars; stopped requests stay
+  counted as unknown usage. Usage is reported as requests and tokens, separate from spending.
+- **Limits.** A rejected plan limit holds the provider until its reset time. If paid extra usage
+  is reported, that reply is discarded and the provider is held until it resets or the operator
+  reconnects. The first such reply cannot be prevented. There is no fallback or automatic retry.
+- Off by default: the host must set `AROGO_SUBSCRIPTIONS=claude`. See
+  [provider-plan.md](provider-plan.md) for provider terms and limitations.
