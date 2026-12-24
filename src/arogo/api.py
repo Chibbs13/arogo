@@ -29,6 +29,7 @@ from .architect import (
 from .auth import COOKIE, Login, OperatorAuth
 from .claude_cli import ClaudeCli
 from .cloud import CloudProvider, configured_models
+from .codex_cli import CodexCli
 from .engine import Engine
 from .errors import ArogoError
 from .execution import ExecutionBackend
@@ -53,6 +54,7 @@ from .resources import WorkspaceApproval, approve_workspace, revoke_resource
 from .runs import RunManager
 from .speech import MAX_AUDIO_BYTES, OfflineSpeech
 from .store import Store
+from .subscription_cli import SubscriptionCli
 from .tool_proposals import GrantDecision, GrantRequest
 from .tools import ToolRegistry, default_registry
 from .web_tools import HttpApproval, WebRetrieval, approve_http
@@ -79,11 +81,16 @@ def local_model_settings() -> dict:
     return {"allowed": allowed, "tiers": tiers, "memory_limit": limit}
 
 
+SUBSCRIPTIONS = {"claude": ClaudeCli, "codex": CodexCli}
+
+
 def subscriptions() -> set[str]:
     """Subscription programs the host enables; none by default."""
     chosen = {x.strip() for x in os.environ.get("AROGO_SUBSCRIPTIONS", "").split(",")} - {""}
-    if chosen - {"claude"}:
-        raise ArogoError("subscription_configuration", "AROGO_SUBSCRIPTIONS accepts: claude.")
+    if chosen - set(SUBSCRIPTIONS):
+        raise ArogoError(
+            "subscription_configuration", "AROGO_SUBSCRIPTIONS accepts: claude, codex."
+        )
     return chosen
 
 
@@ -151,10 +158,10 @@ def create_app(
                         enabled[provider_id] = CloudProvider(provider_id, offers, cloud_client)
                 except ArogoError as exc:
                     app.state.cloud_error = {"code": exc.code, "message": exc.message}
-            if providers is None and "claude" in subscriptions():
-                enabled["claude"] = ClaudeCli()
+            if providers is None:
+                enabled |= {name: SUBSCRIPTIONS[name]() for name in subscriptions()}
             for provider in enabled.values():
-                if isinstance(provider, ClaudeCli):
+                if isinstance(provider, SubscriptionCli):
                     resources.push_async_callback(provider.close)
             waiting_provider = None
             app.state.provider_error = None
@@ -569,9 +576,9 @@ def create_app(
         request.app.state.engine.billing.authorize_subscription(agent_id, approval)
         return await spending(request)
 
-    def subscription(request: Request, provider_id: str) -> ClaudeCli:
+    def subscription(request: Request, provider_id: str) -> SubscriptionCli:
         provider = request.app.state.engine.providers.get(provider_id)
-        if not isinstance(provider, ClaudeCli):
+        if not isinstance(provider, SubscriptionCli):
             raise ArogoError("provider_unavailable", "That subscription is not enabled.", 404)
         return provider
 

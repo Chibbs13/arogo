@@ -80,3 +80,19 @@ def anthropic_tool_call(name: str, arguments: dict):
         )
 
     return reply
+
+
+def openai_items(item: dict) -> str:
+    """A model reply, in OpenAI's public Responses streaming format, with one output item."""
+    usage = {
+        "input_tokens": 1,
+        "input_tokens_details": None,
+        "output_tokens": 1,
+        "output_tokens_details": None,
+        "total_tokens": 2,
+    }
+    return events(
+        ("response.created", {"response": {"id": "r1"}}),
+        ("response.output_item.done", {"item": item}),
+        ("response.completed", {"response": {"id": "r1", "usage": usage}}),
+    )

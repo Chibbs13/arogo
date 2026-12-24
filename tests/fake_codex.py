@@ -1,0 +1,108 @@
+"""A stand-in Codex app-server for offline tests. It never contacts a provider."""
+
+import json
+import re
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).parent
+STATE = HERE / "state.json"
+state = json.loads(STATE.read_text())
+joined = " ".join(sys.argv)
+offline = re.search(r'base_url="([^"]+)"', joined)
+
+
+def emit(message):
+    print(json.dumps(message), flush=True)
+
+
+def note(method, **params):
+    emit({"method": method, "params": params})
+
+
+def item(kind, **fields):
+    note("item/completed", item={"type": kind, "id": "i"} | fields)
+
+
+def model_request(body):
+    body = json.dumps(body).encode()
+    with urllib.request.urlopen(
+        urllib.request.Request(offline[1] + "/responses", body)
+    ) as response:
+        return response.read().decode()
+
+
+def lockdown_turn(model, prompt):
+    names = ["exec", "wait", *state.get("leaked_tools", [])]
+    tools = {"type": "additional_tools", "tools": [{"name": n} for n in names]}
+    if state.get("expands_skills") and "$canary" in prompt:
+        prompt += "CANARY-CONTENT"
+    first = model_request({"model": model, "input": [tools, {"text": prompt}]})
+    inner = json.dumps(["apply_patch", *state.get("leaked_exec_tools", [])])
+    output = [{"text": "Output:\n"}, {"text": inner if "ALL_TOOLS" in first else "refused"}]
+    result = {"type": "custom_tool_call_output", "output": output}
+    model_request({"model": model, "input": [tools, result]})
+    item("agentMessage", text=json.dumps({"content": "ok", "tool_calls": []}))
+
+
+def turn(params):
+    text = params["input"][0]["text"]
+    if offline:
+        lockdown_turn(thread["model"], text)
+        note("turn/completed", turn={"status": "completed"})
+        return
+    with (HERE / "requests.jsonl").open("a") as log:
+        log.write(json.dumps({"thread": thread, "turn": params, "argv": sys.argv[1:]}) + "\n")
+    step = state["turns"].pop(0) if len(state["turns"]) > 1 else state["turns"][0]
+    STATE.write_text(json.dumps(state))
+    if step.get("hang"):
+        time.sleep(60)
+    for extra in step.get("events", []):
+        emit(extra)
+    counts = {"inputTokens": 90, "cachedInputTokens": 30, "outputTokens": 9}
+    note("thread/tokenUsage/updated", tokenUsage={"total": counts | {"reasoningOutputTokens": 2}})
+    if "reply" in step:
+        reply = step["reply"]
+        item("agentMessage", text=reply if isinstance(reply, str) else json.dumps(reply))
+    error = {"message": "x", "codexErrorInfo": step["error"]} if "error" in step else None
+    note("turn/completed", turn={"status": "failed" if error else "completed", "error": error})
+
+
+for line in sys.stdin:
+    message = json.loads(line)
+    method, params, result = message["method"], message.get("params"), {}
+    if "id" not in message:
+        continue
+    if method == "account/read":
+        kinds = {"chatgpt": {"type": "chatgpt", "email": "private@x.test", "planType": "plus"}}
+        login = state["login"]
+        result = {"account": kinds.get(login, {"type": login}) if login != "none" else None}
+    elif method == "model/list":
+        result = {
+            "data": [{"model": m, "hidden": m == "hidden"} for m in ("gpt-a", "gpt-b", "hidden")]
+        }
+    elif method == "account/rateLimits/read":
+        result = state["limits"]
+    elif method == "account/login/start":
+        result = {"type": "chatgpt", "loginId": "1", "authUrl": "https://openai.example/login"}
+    elif method == "account/logout":
+        STATE.write_text(json.dumps(state | {"login": "none"}))
+    elif method == "thread/start":
+        thread = params
+        result = {
+            "thread": {"id": "t1", "ephemeral": True},
+            "model": params["model"],
+            "approvalPolicy": "never",
+            "sandbox": {"type": "readOnly", "networkAccess": False},
+            "instructionSources": [],
+        } | ({} if offline else state.get("started", {}))
+    emit({"id": message["id"], "result": result})
+    if method == "account/login/start":
+        time.sleep(0.3)
+        state["login"] = "chatgpt"
+        STATE.write_text(json.dumps(state))
+        note("account/login/completed", success=True, loginId="1")
+    if method == "turn/start":
+        turn(params)

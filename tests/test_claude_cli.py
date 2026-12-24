@@ -274,10 +274,10 @@ def test_stop_and_timeout_end_the_whole_process_tree(claude_engine, fake, monkey
     consent(claude_engine)
     pids = fake.folder / "pids"
     if how == "timeout":
-        monkeypatch.setattr("arogo.claude_cli.TURN_SECONDS", 3)
+        monkeypatch.setattr("arogo.subscription_cli.TURN_SECONDS", 3)
 
     async def scenario():
-        await fake.provider.verified()
+        await fake.provider.verified("haiku")
         task = asyncio.create_task(claude_engine.send("pip", "Hi"))
         for _ in range(200):
             if pids.exists() and len(pids.read_text().split()) == 2:
@@ -304,7 +304,7 @@ def test_stop_and_timeout_end_the_whole_process_tree(claude_engine, fake, monkey
 
 def test_finished_reply_does_not_wait_for_the_program(fake):
     fake.set(turns=[{"reply": REPLY, "lingers": True}])
-    asyncio.run(fake.provider.refresh())
+    asyncio.run(fake.provider.refresh(fake.provider.command))
     started = time.monotonic()
     asyncio.run(fake.provider.complete(request()))
     assert time.monotonic() - started < 20
