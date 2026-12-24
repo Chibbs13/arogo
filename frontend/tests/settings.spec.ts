@@ -46,6 +46,20 @@ for (const [id, name] of [['pip', 'Pip'], ['arogo', 'Arogo']]) {
   });
 }
 
+test('unlocking a tab left open across an update loads the current interface', async ({ page }) => {
+  const server = await startServer();
+  try {
+    await page.goto(server.url);
+    await expect(page.getByLabel('Operator code')).toBeVisible();
+    // Stands for the code of the version this tab was opened with.
+    await page.evaluate(() => { document.documentElement.dataset.opened = 'before-update'; });
+    await page.getByLabel('Operator code').fill(token);
+    await page.getByRole('button', { name: 'Unlock Arogo' }).click();
+    await expect(page.getByLabel('About Arogo', { exact: true })).toBeVisible();
+    await expect(page.locator('html')).not.toHaveAttribute('data-opened', 'before-update');
+  } finally { await server.close(); }
+});
+
 test('answers show what actually ran, not what the model claimed', async ({ page }) => {
   const server = await startServer(undefined, false, false, false, false, true);
   try {
