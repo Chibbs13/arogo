@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,26 @@ import { root, startServer } from './server';
 // disposable data. Nothing here is mocked: the agent, isolation and files are real.
 // Each predetermined attempt keeps its own evidence, passed or failed.
 const output = path.join(root, '.local/workspaces/live', process.env.AROGO_LIVE_ATTEMPT ?? 'latest');
+// Optionally one agent runs on a subscription model, chosen in the app like an operator would:
+// AROGO_LIVE_SUBSCRIPTION=arogo:claude:haiku or forge:codex:<model>. AROGO_LIVE_LEDGER counts requests across runs and
+// AROGO_LIVE_MAX_REQUESTS bounds them; the test refuses to start unless its worst case fits.
+const [subscriptionAgent, service, subscriptionModel] = (process.env.AROGO_LIVE_SUBSCRIPTION ?? '').split(':');
+const serviceName = service === 'codex' ? 'ChatGPT' : 'Claude';
+const ledger = process.env.AROGO_LIVE_LEDGER ?? '';
+const STEPS = subscriptionAgent === 'forge' ? 12 : 24;
+const used = async () => existsSync(ledger) ? Number(await readFile(ledger, 'utf8')) : 0;
+
+async function useSubscription(page: Page, agent: string) {
+  await page.getByLabel(`About ${agent}`, { exact: true }).click();
+  await page.getByLabel(`Provider for ${agent}`).selectOption(service);
+  await page.getByLabel(`${serviceName} model for ${agent}`).selectOption(subscriptionModel);
+  await page.getByRole('checkbox', { name: new RegExp(`^Send ${agent}’s conversation`) }).check();
+  await page.getByRole('button', { name: `Use ${subscriptionModel} for ${agent}` }).click();
+  await expect(page.getByText(`${agent} uses ${serviceName} / ${subscriptionModel}.`)).toBeVisible();
+  await page.getByLabel(`About ${agent}`, { exact: true }).click();
+  await expect(page.locator('.model-chip')).toHaveText(`${serviceName} / ${subscriptionModel}`);
+}
+
 type Run = { status: string; evidence: { verification: { passed: boolean; current: boolean; command: string | null } | null; files?: { path: string }[] };
   provider_calls: { input_tokens: number; output_tokens: number; cost_usd: number }[];
   tool_receipts: { tool: string; call_id: string; status: string; arguments: string | null; result?: string | null; dispatched_at: string | null; finished_at: string | null }[] };
@@ -33,9 +54,14 @@ test('a live engineering agent builds, tests, previews and resumes work in a per
   test.setTimeout(3_600_000);
   const model = process.env.AROGO_LIVE_MODEL;
   if (!model) throw new Error('Set AROGO_LIVE_MODEL to an explicitly authorized installed local model.');
+  if (subscriptionAgent) {
+    const worst = subscriptionAgent === 'forge' ? 2 * STEPS : 8;
+    if (!ledger || await used() + worst > Number(process.env.AROGO_LIVE_MAX_REQUESTS ?? 0))
+      throw new Error('The authorized subscription requests do not cover this attempt.');
+  }
   const work = await mkdtemp(path.join(os.tmpdir(), 'arogo-live-workspace-'));
   const server = await startServer(model);
-  const report: Record<string, unknown> = { model };
+  const report: Record<string, unknown> = { model, subscription_choice: process.env.AROGO_LIVE_SUBSCRIPTION ?? null };
   const timings: Record<string, number> = {};
   try {
     await mkdir(output, { recursive: true });
@@ -47,6 +73,7 @@ test('a live engineering agent builds, tests, previews and resumes work in a per
       return catalog.tools.find(t => t.name === 'execution_run')?.unavailable_reason ?? null;
     }, { timeout: 120_000 }).toBeNull();
     await page.goto(server.url);
+    if (subscriptionAgent === 'arogo') await useSubscription(page, 'Arogo');
 
     // 1. Create a software engineering agent through Arogo and approve the exact proposal.
     let started = Date.now();
@@ -95,7 +122,7 @@ test('a live engineering agent builds, tests, previews and resumes work in a per
     await page.getByLabel('About Forge', { exact: true }).click();
     await expand(page, 'Instructions and limits');
     await page.getByLabel('Tool calls per reply').fill('24');
-    await page.getByLabel('Model steps per reply').fill('24');
+    await page.getByLabel('Model steps per reply').fill(String(STEPS));
     await page.getByLabel('Time limit per reply (seconds)').fill('1200');
     // qwen3 reasons at length before answering; 8,192 output tokens per call can run out.
     await page.getByLabel('Output tokens per model call').fill('16384');
@@ -105,7 +132,9 @@ test('a live engineering agent builds, tests, previews and resumes work in a per
     await page.getByRole('button', { name: 'Save settings' }).click();
     await expect(page.getByText('Settings saved. They apply from the next reply.')).toBeVisible();
     await page.getByLabel('About Forge', { exact: true }).click();
-    await expect(page.locator('.model-chip')).toHaveText(model);
+    if (subscriptionAgent === 'forge') await useSubscription(page, 'Forge');
+    else await expect(page.locator('.model-chip')).toHaveText(model);
+    const working = subscriptionAgent === 'forge' ? subscriptionModel : model;
 
     // 4-5. Assign a development task and observe the real steps while it runs.
     started = Date.now();
@@ -115,7 +144,7 @@ test('a live engineering agent builds, tests, previews and resumes work in a per
       '3. index.html: a page with the heading "Word tally", a textarea and inline JavaScript that lists each word\'s count as you type.\n' +
       'Create each file with file_create, then run "python3 -m pytest -q" with execution_run and fix any failure.');
     const progress = page.getByRole('status', { name: 'Forge progress' });
-    await expect(progress).toContainText(`Forge is working with ${model}`, { timeout: 60_000 });
+    await expect(progress).toContainText(`Forge is working with ${working}`, { timeout: 60_000 });
     await expect(progress.locator('li.step').first()).toBeVisible({ timeout: 1_200_000 });
     await page.screenshot({ path: path.join(output, '01-progress.png') });
     const built = await building;
@@ -208,6 +237,13 @@ test('a live engineering agent builds, tests, previews and resumes work in a per
     }
     throw error;
   } finally {
+    if (subscriptionAgent) {
+      const spending = await page.request.get(`${server.url}/spending`).then(r => r.json()).catch(() => null) as
+        { spent_usd: number; subscriptions: Record<string, { requests: number } | undefined> } | null;
+      Object.assign(report, { subscription: spending?.subscriptions[service] ?? null, spent_usd: spending?.spent_usd });
+      // If the count cannot be read, assume the worst case was used.
+      await writeFile(ledger, String(await used() + (spending ? spending.subscriptions[service]?.requests ?? 0 : 2 * STEPS)));
+    }
     await writeFile(path.join(output, 'live-result.json'), JSON.stringify(report, null, 2)).catch(() => undefined);
     await server.close();
     await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

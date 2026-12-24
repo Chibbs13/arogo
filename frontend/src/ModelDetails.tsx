@@ -113,15 +113,17 @@ function SubscriptionModel({ agent, id, catalog, spending, onSaved, onConnect }:
   const [model, setModel] = useState(active);
   const [consent, setConsent] = useState<string | null>(null);
   const [state, setState] = useState<{ pending: boolean; error?: string }>({ pending: false });
+  const digest = spending?.profiles[agent.id];
+  const grant = spending?.authorizations[agent.id];
+  const approved = Boolean(grant?.active && grant.provider === id && grant.model === model && grant.profile_digest === digest);
+  const inUse = Boolean(model) && active === model && approved;
   useEffect(() => {
+    if (inUse) return;  // The check starts the provider's program, so run it only while choosing.
     let current = true;
     request<SubscriptionStatus>(`/subscriptions/${id}`).then(value => { if (current) setStatus(value); })
       .catch(error => { if (current) setState({ pending: false, error: errorText(error) }); });
     return () => { current = false; };
-  }, [id, catalog]);
-  const digest = spending?.profiles[agent.id];
-  const grant = spending?.authorizations[agent.id];
-  const approved = Boolean(grant?.active && grant.provider === id && grant.model === model && grant.profile_digest === digest);
+  }, [id, catalog, inUse]);
   const scope = `${digest}/${model}`;
   async function use() {
     setState({ pending: true });
@@ -133,7 +135,7 @@ function SubscriptionModel({ agent, id, catalog, spending, onSaved, onConnect }:
       await onSaved(); setConsent(null); setState({ pending: false });
     } catch (error) { setState({ pending: false, error: errorText(error) }); }
   }
-  if (status && !status.account?.connected) return <p className="provider-notice">{name} is not connected.{' '}
+  if (!inUse && status && !status.account?.connected) return <p className="provider-notice">{name} is not connected.{' '}
     <button type="button" onClick={onConnect}>Open Providers</button></p>;
   return <div className="subscription-model">
     <label className="sr-only" htmlFor={`subscription-model-${agent.id}`}>{name} model for {agent.name}</label>
@@ -142,7 +144,7 @@ function SubscriptionModel({ agent, id, catalog, spending, onSaved, onConnect }:
       <option value="">Choose a {name} model</option>
       {models.map(m => <option key={m.model} value={m.model}>{m.model}</option>)}
     </select>
-    {active === model && approved ? <p className="provider-notice" role="status">{agent.name} uses {name} / {model}.</p> : model && digest && <>
+    {inUse ? <p className="provider-notice" role="status">{agent.name} uses {name} / {model}.</p> : model && digest && <>
       {active === model && <p className="provider-notice" role="alert">{agent.name} changed since you approved this. Approve again to keep using {name}.</p>}
       {!approved && <label className="cloud-consent"><input type="checkbox" checked={consent === scope} onChange={event => setConsent(event.target.checked ? scope : null)} />
         Send {agent.name}’s conversation, instructions, skills and tool results to {name}, using my plan’s allowance.</label>}

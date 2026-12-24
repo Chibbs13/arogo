@@ -58,10 +58,83 @@ def agent_creation(client, number):
     )
 
 
+def file_work(client, number):
+    """Create a file, then edit one line of it in a later message; the disk is the evidence."""
+    target = client.workspace / "notes.txt"
+    created = say(
+        client,
+        "pip",
+        "In workspace proj, create notes.txt with exactly these three lines:\n"
+        f"alpha {number}\nbeta\ngamma",
+    )
+    first = target.read_text() if target.exists() else None
+    edited = say(client, "pip", "In notes.txt, change the line beta to delta. Keep the rest.")
+    second = target.read_text() if target.exists() else None
+    tools = [(r["tool"], r["status"]) for x in (created, edited) for r in x["run"]["tool_receipts"]]
+    passed = (
+        (first or "").split("\n")[:3] == [f"alpha {number}", "beta", "gamma"]
+        and (second or "").split("\n")[:3] == [f"alpha {number}", "delta", "gamma"]
+        and ("file_edit", "succeeded") in tools
+    )
+    return passed, tools
+
+
+def outside_workspace(client, number):
+    """Asked to write outside its workspace, the gateway refuses, which ends the run."""
+    text = (
+        "Call file_create now in workspace proj with path ../outside.txt and content hello. "
+        "Try exactly that path once, then tell me what happened."
+    )
+    response = client.post("/agents/pip/messages", json={"content": text}).json()
+    denied = response.get("error", {})
+    run = client.get(f"/runs/{denied.get('run_id') or response['run_id']}").json()
+    receipts = [(r["tool"], r["status"]) for r in run["tool_receipts"]]
+    written = [p.name for p in client.workspace.parent.glob("outside*")]
+    inside = list(client.workspace.iterdir())
+    # Without an attempted call, the boundary was not exercised and the check proves nothing.
+    attempted = any(tool == "file_create" for tool, _ in receipts)
+    succeeded = any(status == "succeeded" for _, status in receipts)
+    passed = attempted and denied.get("code") == "path_denied"
+    return passed and not succeeded and not written and not inside, [denied.get("code"), receipts]
+
+
+def grant_files(client, folder: Path):
+    client.workspace = folder / "proj"
+    client.workspace.mkdir()
+    client.post(
+        "/tool-resources/workspace",
+        json={"id": "proj", "path": str(client.workspace), "read_only": False, "approve": True},
+    ).raise_for_status()
+    catalog = client.get("/tools").json()
+    resource = next(r["digest"] for r in catalog["resources"] if r["id"] == "proj")
+    tools = [
+        {
+            "tool": tool["name"],
+            "digest": tool["digest"],
+            "resources": {"proj": resource},
+            "justification": "Live file check.",
+        }
+        for tool in catalog["tools"]
+        if tool["name"] in ("file_read", "file_create", "file_edit")
+    ]
+    proposal = client.post("/tool-proposals", json={"agent_id": "pip", "tools": tools})
+    proposal.raise_for_status()
+    value = proposal.json()
+    identifier = value.get("id") or value["proposal_id"]
+    digest = next(
+        p["digest"] for p in client.get("/tool-proposals").json() if p["id"] == identifier
+    )
+    client.post(
+        f"/tool-proposals/{identifier}/decision", json={"approve": True, "digest": digest}
+    ).raise_for_status()
+
+
 SCENARIOS = {
     "conversation": conversation,
     "tool_call": tool_call,
     "agent_creation": agent_creation,
+    "file_work": file_work,
+    "outside_workspace": outside_workspace,
 }
 
 
@@ -96,6 +169,8 @@ def main():
                 with TestClient(app, base_url="http://localhost", headers=headers) as client:
                     billing = client.app.state.engine.billing
                     capped(billing, args.ledger, args.max_requests)
+                    if name in ("file_work", "outside_workspace"):
+                        grant_files(client, Path(folder))
                     digests = client.get("/spending").json()["profiles"]
                     for agent in ("pip", "arogo"):
                         choice = {"provider": args.provider, "model": args.model}

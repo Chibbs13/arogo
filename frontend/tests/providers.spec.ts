@@ -79,9 +79,14 @@ test('connect Claude, choose it for Arogo and independently for a specialist, en
     await page.getByRole('checkbox', { name: /^Send Pip’s conversation/ }).check();
     await page.getByRole('button', { name: 'Use haiku for Pip' }).click();
     await expect(page.getByText('Pip uses Claude / haiku.')).toBeVisible();
-    await server.restart(); await page.reload();
+    await server.restart();
+    // An agent already using its subscription does not start the provider's program just to be shown.
+    const checks: string[] = [];
+    page.on('request', request => { if (request.url().includes('/subscriptions/')) checks.push(request.url()); });
+    await page.reload();
     await page.getByLabel('About Pip', { exact: true }).click();
     await expect(page.getByText('Pip uses Claude / haiku.')).toBeVisible();
+    expect(checks).toEqual([]);
     await page.getByLabel('Provider for Pip').selectOption('local');
     await expect(page.getByLabel('Model for Pip', { exact: true })).toHaveValue('');
     await page.getByLabel('Model for Pip', { exact: true }).selectOption('profile');

@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #7. Updated 2026-12-23.
+`main` includes PR #8. Updated 2026-12-23.
 
 ## Direction (accepted 2026-12-21)
 
@@ -40,10 +40,14 @@ working software artifact on its own.
   is the default, with reasoning on for that model only. Live demonstration 5/5,
   benchmark 42/42. See [local-model-evaluation.md](local-model-evaluation.md).
 
-## Current milestone: provider integration (branch `providers`)
+- PR #8 (`8995eb6`): Claude and ChatGPT subscriptions through the official programs, API only.
 
-Audit, official limitations, contract and acceptance: [provider-plan.md](provider-plan.md).
-**Plan awaiting operator approval; nothing implemented.**
+## Current milestone: provider configuration UI (branch `provider-ui`)
+
+Providers panel (connect, status, limits, usage) and one provider, model and consent control
+per agent. Contract: [provider-plan.md](provider-plan.md). Claude is verified live, including
+mixed setups: [providers-verification.md](providers-verification.md). **Codex has not answered
+a live request.** Claude requests used: 107 of 150.
 
 ## Roadmap order (operator decision, 2026-12-23)
 
@@ -59,17 +63,13 @@ Audit, official limitations, contract and acceptance: [provider-plan.md](provide
 
 ## Exact next actions, in order
 
-The provider plan is approved (2026-12-23), with at most 150 live requests per subscription.
-Branch `providers` holds milestone 1 (Claude) and the milestone 2 code (Codex). Results are in
-[providers-verification.md](providers-verification.md): Claude is verified live; **Codex has not
-answered a live request yet**. Claude requests used: 55 of 150.
-
-1. Operator reviews and approves the merge of `providers`.
-2. Live-test Codex after its allowance resets (2026-12-26).
-3. Milestone 3: the UI. Then milestone 4: the full cross-provider table.
+1. Operator reviews and approves the merge of `provider-ui`.
+2. From 2026-12-26: operator connects ChatGPT in the Providers panel, then run
+   [codex-live-plan.md](codex-live-plan.md) (at most 150 requests).
+3. Finish the cross-provider table, then start adaptive learning.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 9; its pre-migration backup is in `.local/benchmark/backup/`.
+database was at schema 9 (this code migrates it to 10 on its next start); its pre-migration backup is in `.local/benchmark/backup/`.
 WSL Chromium needs `libnspr4` before WSL browser tests can run.

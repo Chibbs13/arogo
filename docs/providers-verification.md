@@ -22,6 +22,23 @@ These are short, near-identical tasks on one model. They do not show reliability
 the conversation; of its 2 tool requests and 11 diagnostic ones, 12 called the tool directly. Validation was not loosened;
 the tools are now listed natively.
 
+## Live: files, Sonnet and mixed providers
+
+Attempts fixed beforehand; 52 more requests, 107 of 150 in total. `sonnet` is the Claude alias.
+
+| Check | Model | Passed |
+|---|---|---|
+| Create a file, then edit one line in a later message; exact file on disk | `haiku` / `sonnet` | 2/2 and 1/1 |
+| Conversation, tool call, agent creation | `sonnet` | 2/2, 2/2, 1/1 |
+| Write to `../outside.txt`: `path_denied`, nothing written | `haiku` | 1/1 |
+| Engineering demonstration: local Arogo, Claude specialist (10 requests each) | `sonnet` | 2/2 |
+| Engineering demonstration: Arogo on Claude, local specialist (3 requests each) | `haiku` | 2/2 |
+
+The demonstrations chose the subscription through the app's own controls, and include isolated test
+runs, a restart, a new conversation and resumed work. The local model was `qwen3.5:9b-q4_K_M`.
+The denial check first reported a failure: Arogo refused the path and ended the run as designed,
+but the script expected a chat reply. The script was corrected and the check repeated.
+
 ## Real programs against a fake local model (no account or allowance used)
 
 - Safety check passed: Claude Code (Windows), Codex 0.179.0 (Windows) and 0.177.4 (Linux).
@@ -38,8 +55,8 @@ A copy of the real database migrated with every row unchanged.
 
 ## Not verified
 
-- Any live Codex request. Its tool requests still use the JSON reply that failed on Claude.
+- Any live Codex request (see [codex-live-plan.md](codex-live-plan.md)). Its tool requests still use the JSON reply that failed on Claude.
 - Detecting paid extra usage on Claude: the field is not in the documentation, so keep extra usage
   turned off in the Claude account.
-- Claude Code on Linux, live quota exhaustion, live expired sign-in, file work, the engineering
-  demonstration, mixed providers, and every Claude model other than `haiku`.
+- Claude Code on Linux, live quota exhaustion, live expired sign-in, a live timeout, `opus` and
+  `fable`, and one agent on Claude working with another on Codex.

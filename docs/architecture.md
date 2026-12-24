@@ -1007,5 +1007,9 @@ never repaired or retried.
   loaded that skill's file, so `$` is escaped as well. Its limits are read before each request:
   a reached limit, an unknown limit or purchased credits all stop the request. It has no output
   limit; Arogo stops reading an oversized reply. Its model list is Codex's own.
-- Off by default: the host must set `AROGO_SUBSCRIPTIONS=claude,codex` (either or both). See
+- **UI.** The Providers panel connects accounts and shows the safety check, plan limit and usage.
+  Under About, each agent has one provider, model and consent control; it calls the same consent
+  and model routes as before. Changing an agent invalidates its consent, and the control asks again.
+- Off by default: the host must set `AROGO_SUBSCRIPTIONS=claude,codex` (either or both). The
+  Windows launcher reads it from the untracked `.local/local-settings.cmd`. See
   [provider-plan.md](provider-plan.md) for provider terms and limitations.

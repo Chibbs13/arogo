@@ -62,7 +62,6 @@ h1, h2, h3, p { margin: 0; }
 .agent-label > span { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 145px; }
 .sidebar-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 5px; padding: 18px 8px 0; }
 .new-agent, .theme-button { display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 7px; border-radius: 8px; color: var(--muted); font-size: 12px; }
-.new-agent { flex: 1 0 100%; }
 .new-agent > span:first-child { font-size: 22px; line-height: 1; }
 .new-agent { flex: 1; }
 .new-agent:hover, .theme-button:hover { background: var(--hover); color: var(--ink); }
