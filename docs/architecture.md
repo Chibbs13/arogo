@@ -981,7 +981,7 @@ never repaired or retried.
 - **Claude tool requests are native.** `cli_tools.py` is a list-only MCP server that shows the
   agent's tools with their schemas. Claude Code is denied permission to run them, the turn ends
   after one model request, and Arogo reads the requested call as data. The first design asked
-  for calls inside a JSON reply; live, Claude Haiku ignored that in 11 of 12 requests and called
+  for calls inside a JSON reply; live, Claude Haiku ignored that in 12 of 13 requests and called
   the tool directly with untyped arguments. Codex still uses the JSON reply, untested live.
 - `cli_process.py` runs the child: allowlisted environment (no API keys reach it), empty
   working folder, bounded output, and a Windows job or Linux process group so that stop,

@@ -19,7 +19,7 @@ while finding the tool-request problem and 2 for Stop.
 These are short, near-identical tasks on one model. They do not show reliability on longer work.
 
 **Before the fix:** tool requests through a JSON reply failed. The first smoke run passed only
-the conversation; of 12 diagnostic requests, 11 called the tool directly. Validation was not loosened;
+the conversation; of its 2 tool requests and 11 diagnostic ones, 12 called the tool directly. Validation was not loosened;
 the tools are now listed natively.
 
 ## Real programs against a fake local model (no account or allowance used)
@@ -39,5 +39,7 @@ A copy of the real database migrated with every row unchanged.
 ## Not verified
 
 - Any live Codex request. Its tool requests still use the JSON reply that failed on Claude.
+- Detecting paid extra usage on Claude: the field is not in the documentation, so keep extra usage
+  turned off in the Claude account.
 - Claude Code on Linux, live quota exhaustion, live expired sign-in, file work, the engineering
   demonstration, mixed providers, and every Claude model other than `haiku`.
