@@ -27,7 +27,9 @@ from .architect import (
     public_skill,
 )
 from .auth import COOKIE, Login, OperatorAuth
+from .claude_cli import ClaudeCli
 from .cloud import CloudProvider, configured_models
+from .codex_cli import CodexCli
 from .engine import Engine
 from .errors import ArogoError
 from .execution import ExecutionBackend
@@ -40,8 +42,10 @@ from .models import (
     ModelPreference,
     ProfileUpdate,
     SendMessage,
+    SignInCode,
     Skill,
     SkillChoice,
+    SubscriptionApproval,
     VoicePreference,
 )
 from .ollama import LocalModels, local_url
@@ -50,6 +54,7 @@ from .resources import WorkspaceApproval, approve_workspace, revoke_resource
 from .runs import RunManager
 from .speech import MAX_AUDIO_BYTES, OfflineSpeech
 from .store import Store
+from .subscription_cli import SubscriptionCli
 from .tool_proposals import GrantDecision, GrantRequest
 from .tools import ToolRegistry, default_registry
 from .web_tools import HttpApproval, WebRetrieval, approve_http
@@ -74,6 +79,19 @@ def local_model_settings() -> dict:
     except ValueError as exc:
         raise ArogoError("model_configuration", "AROGO_MODEL_MEMORY_GB must be a number.") from exc
     return {"allowed": allowed, "tiers": tiers, "memory_limit": limit}
+
+
+SUBSCRIPTIONS = {"claude": ClaudeCli, "codex": CodexCli}
+
+
+def subscriptions() -> set[str]:
+    """Subscription programs the host enables; none by default."""
+    chosen = {x.strip() for x in os.environ.get("AROGO_SUBSCRIPTIONS", "").split(",")} - {""}
+    if chosen - set(SUBSCRIPTIONS):
+        raise ArogoError(
+            "subscription_configuration", "AROGO_SUBSCRIPTIONS accepts: claude, codex."
+        )
+    return chosen
 
 
 def create_app(
@@ -140,6 +158,11 @@ def create_app(
                         enabled[provider_id] = CloudProvider(provider_id, offers, cloud_client)
                 except ArogoError as exc:
                     app.state.cloud_error = {"code": exc.code, "message": exc.message}
+            if providers is None:
+                enabled |= {name: SUBSCRIPTIONS[name]() for name in subscriptions()}
+            for provider in enabled.values():
+                if isinstance(provider, SubscriptionCli):
+                    resources.push_async_callback(provider.close)
             waiting_provider = None
             app.state.provider_error = None
             selected = os.environ.get("AROGO_OLLAMA_MODEL") if providers is None else None
@@ -545,6 +568,36 @@ def create_app(
     async def revoke_cloud(agent_id: str, request: Request):
         request.app.state.engine.billing.revoke(agent_id)
         return await spending(request)
+
+    @app.post("/agents/{agent_id}/subscription-authorization")
+    async def authorize_subscription(
+        agent_id: str, approval: SubscriptionApproval, request: Request
+    ):
+        request.app.state.engine.billing.authorize_subscription(agent_id, approval)
+        return await spending(request)
+
+    def subscription(request: Request, provider_id: str) -> SubscriptionCli:
+        provider = request.app.state.engine.providers.get(provider_id)
+        if not isinstance(provider, SubscriptionCli):
+            raise ArogoError("provider_unavailable", "That subscription is not enabled.", 404)
+        return provider
+
+    @app.get("/subscriptions/{provider_id}")
+    async def subscription_status(provider_id: str, request: Request):
+        return await subscription(request, provider_id).status()
+
+    @app.post("/subscriptions/{provider_id}/connect")
+    async def connect_subscription(provider_id: str, request: Request):
+        return await subscription(request, provider_id).connect()
+
+    @app.post("/subscriptions/{provider_id}/code", status_code=204)
+    async def submit_code(provider_id: str, value: SignInCode, request: Request):
+        await subscription(request, provider_id).submit_code(value.code)
+
+    @app.post("/subscriptions/{provider_id}/disconnect")
+    async def disconnect_subscription(provider_id: str, request: Request):
+        await subscription(request, provider_id).disconnect()
+        return await subscription_status(provider_id, request)
 
     @app.post("/models/refresh")
     async def refresh_models(request: Request):

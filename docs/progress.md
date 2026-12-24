@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #5. Development resumed 2026-12-22.
+`main` includes PR #7. Updated 2026-12-23.
 
 ## Direction (accepted 2026-12-21)
 
@@ -36,26 +36,37 @@ working software artifact on its own.
   same code; benchmark 31/42 against 33/42 on `main`. See
   [workspaces-verification.md](workspaces-verification.md).
 
-## Current milestone: local model upgrade (branch `reliable-local-creation`)
+- PR #7 (`cd5b4ef`): agent-creation schema and argument-error fixes; `qwen3.5:9b-q4_K_M`
+  is the default, with reasoning on for that model only. Live demonstration 5/5,
+  benchmark 42/42. See [local-model-evaluation.md](local-model-evaluation.md).
 
-Implemented and verified; **awaiting operator approval to merge**. Default is
-`qwen3.5:9b-q4_K_M` with reasoning on for that model only. Live demonstration 5/5 with
-reasoning on, 0/5 with it off; benchmark 42/42. See [local-model-evaluation.md](local-model-evaluation.md).
+## Current milestone: provider integration (branch `providers`)
 
-## Roadmap order (operator decision, 2026-12-22)
+Audit, official limitations, contract and acceptance: [provider-plan.md](provider-plan.md).
+**Plan awaiting operator approval; nothing implemented.**
 
-1. Local model upgrade (above).
-2. **Adaptive learning**, reusing memory, versioned skills, approvals and verification.
-   Contract proposed in [learning-plan.md](learning-plan.md); needs approval.
-3. Bounded delegation between existing agents. Design reference: the task-management
-   mockup. Reuse the engine, identities, workspaces, permissions, verification and
-   receipts; no second orchestration engine.
+## Roadmap order (operator decision, 2026-12-23)
+
+1. **Provider integration and authentication**: local, subscriptions through the official
+   Codex and Claude Code programs, and cloud APIs; chosen per agent in the UI. Direct
+   ChatGPT sign-in is deferred.
+2. Live cross-provider validation.
+3. Adaptive learning, once provider integration is stable. Decisions are recorded in
+   [learning-plan.md](learning-plan.md).
+4. Multi-agent delegation and swarms. Design reference: the task-management mockup. Reuse
+   the engine, identities, workspaces, permissions, verification and receipts; no second
+   orchestration engine.
 
 ## Exact next actions, in order
 
-1. Operator approves the merge. Restart the app to use the new default.
-2. Operator decides the two questions in `learning-plan.md`; then implement it on a new
-   focused branch.
+The provider plan is approved (2026-12-23), with at most 150 live requests per subscription.
+Branch `providers` holds milestone 1 (Claude) and the milestone 2 code (Codex). Results are in
+[providers-verification.md](providers-verification.md): Claude is verified live; **Codex has not
+answered a live request yet**. Claude requests used: 55 of 150.
+
+1. Operator reviews and approves the merge of `providers`.
+2. Live-test Codex after its allowance resets (2026-12-26).
+3. Milestone 3: the UI. Then milestone 4: the full cross-provider table.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the

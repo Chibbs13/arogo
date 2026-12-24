@@ -1,0 +1,45 @@
+# Subscription provider verification
+
+2026-12-23, Windows 11 unless stated. Claude Code 2.1.357, Codex 0.179.0. Paid API spending: $0.
+
+## Live: Claude (`haiku` alias, answered by `claude-haiku-5-5`)
+
+`scripts/live_subscription.py`, five attempts per scenario fixed beforehand, new database each:
+
+| Scenario | Passed | Seconds each | Requests each |
+|---|---|---|---|
+| Two-message conversation with recall | 5/5 | 2 to 3 | 2 |
+| Tool call through the gateway, exact arguments and answer | 5/5 | 2.5 | 2 |
+| Arogo on Claude creates an agent; proposed, approved, active | 5/5 | 8 to 9 | 3 |
+
+Also live: browser sign-in to the separate profile without a terminal; Stop ended the program
+at once and the next message was answered. Requests used: 55 of the approved 150, including 18
+while finding the tool-request problem and 2 for Stop.
+
+These are short, near-identical tasks on one model. They do not show reliability on longer work.
+
+**Before the fix:** tool requests through a JSON reply failed. The first smoke run passed only
+the conversation; of its 2 tool requests and 11 diagnostic ones, 12 called the tool directly. Validation was not loosened;
+the tools are now listed natively.
+
+## Real programs against a fake local model (no account or allowance used)
+
+- Safety check passed: Claude Code (Windows), Codex 0.179.0 (Windows) and 0.177.4 (Linux).
+- It failed, as it must, with: Claude's own tools on, file mentions on, or three turns allowed;
+  Codex sub-agents or image viewing on, or `$` unescaped.
+- `gpt-5.5` fails the Codex check and is refused.
+
+## Offline tests with stand-in programs (Windows and Linux)
+
+Malformed, truncated, oversized and unfinished output; wrong model; undeclared tools; wrong types;
+missing consent; changed profile; missing, expired or API-key sign-in; plan limits with reset and
+restart; paid extra usage and purchased credits; stop and timeout ending every descendant.
+A copy of the real database migrated with every row unchanged.
+
+## Not verified
+
+- Any live Codex request. Its tool requests still use the JSON reply that failed on Claude.
+- Detecting paid extra usage on Claude: the field is not in the documentation, so keep extra usage
+  turned off in the Claude account.
+- Claude Code on Linux, live quota exhaustion, live expired sign-in, file work, the engineering
+  demonstration, mixed providers, and every Claude model other than `haiku`.

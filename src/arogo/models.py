@@ -200,7 +200,7 @@ class ModelPreference(Model):
 
     mode: Literal["profile", "auto", "model"] = "profile"
     model: ModelName | None = None
-    provider: Literal["openai", "anthropic"] | None = None
+    provider: Literal["openai", "anthropic", "claude", "codex"] | None = None
 
     @model_serializer(mode="wrap")
     def _serialized(self, handler):
@@ -232,6 +232,20 @@ class CloudApproval(Model):
     offer_digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
     approve: ApprovalTrue
     share_context: ApprovalTrue
+
+
+class SubscriptionApproval(Model):
+    """Consent to send one agent's exact configuration and context to a subscription."""
+
+    provider: Literal["claude", "codex"]
+    model: ModelName
+    profile_digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    approve: ApprovalTrue
+    share_context: ApprovalTrue
+
+
+class SignInCode(Model):
+    code: Annotated[str, Field(pattern=r"^[\x21-\x7e]{1,1024}$")]
 
 
 class VoicePreference(Model):
