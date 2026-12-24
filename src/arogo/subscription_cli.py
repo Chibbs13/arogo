@@ -110,7 +110,7 @@ class SubscriptionCli:
         command = self.command or ((path,) if path else None)
         if not command:
             raise ArogoError(
-                "provider_unavailable", f"{self.name} is not installed on this computer.", 503
+                "subscription_unavailable", f"{self.name} is not installed on this computer.", 503
             )
         return command
 
@@ -180,7 +180,7 @@ class SubscriptionCli:
                 turn = await self._run(command, request)
         except TimeoutError as exc:
             raise ArogoError(
-                "provider_timeout",
+                "subscription_timeout",
                 f"{self.service} took too long to answer; the request was stopped.",
                 504,
             ) from exc

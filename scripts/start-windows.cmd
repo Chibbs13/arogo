@@ -8,6 +8,8 @@ set "AROGO_PYTHON=%CD%\.local\windows-check\Scripts\python.exe"
 set "AROGO_DB_PATH=%CD%\data\arogo.sqlite3"
 set "AROGO_VOSK_MODEL=%CD%\.local\phase31\vosk-model-small-en-us-0.15"
 set "AROGO_OLLAMA_URL=http://127.0.0.1:11434"
+rem Personal settings such as AROGO_SUBSCRIPTIONS stay in this untracked file.
+if exist ".local\local-settings.cmd" call ".local\local-settings.cmd"
 
 if not exist "%AROGO_PYTHON%" (
     echo The existing Windows Python environment is missing: "%AROGO_PYTHON%"

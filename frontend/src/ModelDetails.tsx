@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { errorText, request } from './api';
-import type { Agent, HistoryRow, LocalModel, ModelCatalog, ModelPreference, Spending, ToolReceipt } from './api';
+import type { Agent, HistoryRow, LocalModel, ModelCatalog, ModelPreference, Spending, SubscriptionId, SubscriptionStatus, ToolReceipt } from './api';
+import { isSubscription, services } from './Providers';
 
 const label = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const count = (value: number | null | undefined) => value == null ? 'not reported' : value.toLocaleString();
@@ -99,7 +100,83 @@ export function RunDetails({ row }: { row: HistoryRow }) {
   </details>;
 }
 
-export function ModelControl({ agent, catalog, spending, onSaved }: {
+// One subscription model for one agent. Consent covers this exact configuration and model.
+function SubscriptionModel({ agent, id, catalog, spending, onSaved, onConnect }: {
+  agent: Agent; id: SubscriptionId; catalog: ModelCatalog | null; spending: Spending | null;
+  onSaved: () => Promise<unknown>; onConnect: () => void;
+}) {
+  const { name } = services[id];
+  const preference = catalog?.preferences[agent.id];
+  const active = preference?.provider === id ? preference.model ?? '' : '';
+  const models = (catalog?.models ?? []).filter(m => m.provider === id && m.available);
+  const [status, setStatus] = useState<SubscriptionStatus | null>(null);
+  const [model, setModel] = useState(active);
+  const [consent, setConsent] = useState<string | null>(null);
+  const [state, setState] = useState<{ pending: boolean; error?: string }>({ pending: false });
+  useEffect(() => {
+    let current = true;
+    request<SubscriptionStatus>(`/subscriptions/${id}`).then(value => { if (current) setStatus(value); })
+      .catch(error => { if (current) setState({ pending: false, error: errorText(error) }); });
+    return () => { current = false; };
+  }, [id, catalog]);
+  const digest = spending?.profiles[agent.id];
+  const grant = spending?.authorizations[agent.id];
+  const approved = Boolean(grant?.active && grant.provider === id && grant.model === model && grant.profile_digest === digest);
+  const scope = `${digest}/${model}`;
+  async function use() {
+    setState({ pending: true });
+    try {
+      const path = `/agents/${encodeURIComponent(agent.id)}`;
+      if (!approved) await request(`${path}/subscription-authorization`, {
+        provider: id, model, profile_digest: digest, approve: true, share_context: true });
+      await request(`${path}/model`, { mode: 'model', provider: id, model });
+      await onSaved(); setConsent(null); setState({ pending: false });
+    } catch (error) { setState({ pending: false, error: errorText(error) }); }
+  }
+  if (status && !status.account?.connected) return <p className="provider-notice">{name} is not connected.{' '}
+    <button type="button" onClick={onConnect}>Open Providers</button></p>;
+  return <div className="subscription-model">
+    <label className="sr-only" htmlFor={`subscription-model-${agent.id}`}>{name} model for {agent.name}</label>
+    <select id={`subscription-model-${agent.id}`} value={model} disabled={state.pending}
+      onChange={event => { setModel(event.target.value); setConsent(null); }}>
+      <option value="">Choose a {name} model</option>
+      {models.map(m => <option key={m.model} value={m.model}>{m.model}</option>)}
+    </select>
+    {active === model && approved ? <p className="provider-notice" role="status">{agent.name} uses {name} / {model}.</p> : model && digest && <>
+      {active === model && <p className="provider-notice" role="alert">{agent.name} changed since you approved this. Approve again to keep using {name}.</p>}
+      {!approved && <label className="cloud-consent"><input type="checkbox" checked={consent === scope} onChange={event => setConsent(event.target.checked ? scope : null)} />
+        Send {agent.name}’s conversation, instructions, skills and tool results to {name}, using my plan’s allowance.</label>}
+      <button type="button" className="primary" disabled={state.pending || (!approved && consent !== scope)} onClick={() => { void use(); }}>
+        {state.pending ? 'Saving…' : `Use ${model} for ${agent.name}`}</button></>}
+    {state.error && <span className="inline-error" role="alert">{state.error}</span>}
+  </div>;
+}
+
+export function ModelControl({ agent, catalog, spending, subscriptions, onSaved, onConnect }: {
+  agent: Agent; catalog: ModelCatalog | null; spending: Spending | null; subscriptions: string[];
+  onSaved: () => Promise<unknown>; onConnect: () => void;
+}) {
+  const current = catalog?.preferences[agent.id]?.provider;
+  const saved = isSubscription(current) ? current : 'local';
+  const [chosen, setChosen] = useState<SubscriptionId | 'local' | null>(null);
+  const provider = chosen ?? saved;
+  const offered = subscriptions.filter(isSubscription);
+  if (isSubscription(current) && !offered.includes(current)) offered.push(current);
+  return <>
+    {offered.length > 0 && <><label className="sr-only" htmlFor={`provider-${agent.id}`}>Provider for {agent.name}</label>
+      <select id={`provider-${agent.id}`} value={provider} disabled={!catalog}
+        onChange={event => setChosen(event.target.value as SubscriptionId | 'local')}>
+        <option value="local">Local</option>
+        {offered.map(id => <option key={id} value={id}>{services[id].name} subscription</option>)}
+      </select></>}
+    {provider === 'local' ? <LocalModelControl agent={agent} catalog={catalog} spending={spending}
+      onSaved={async () => { await onSaved(); setChosen(null); }} /> :
+      <SubscriptionModel key={provider} agent={agent} id={provider} catalog={catalog} spending={spending}
+        onSaved={async () => { await onSaved(); setChosen(null); }} onConnect={onConnect} />}
+  </>;
+}
+
+function LocalModelControl({ agent, catalog, spending, onSaved }: {
   agent: Agent; catalog: ModelCatalog | null; spending: Spending | null; onSaved: () => Promise<unknown>;
 }) {
   const [state, setState] = useState<{ pending: boolean; error?: string }>({ pending: false });
@@ -109,7 +186,9 @@ export function ModelControl({ agent, catalog, spending, onSaved }: {
   const grant = spending?.authorizations[agent.id];
   const cloudChoices = (catalog?.models ?? []).filter(m => m.available && grant?.active &&
     grant.provider === m.provider && grant.model === m.model && grant.profile_digest === spending?.profiles[agent.id]);
-  const value = preference.mode === 'model' ? preference.provider ? `cloud:${preference.provider}/${preference.model}` : `model:${preference.model}` : preference.mode;
+  // While a subscription is still in use, nothing local is selected until the operator picks it.
+  const leaving = isSubscription(preference.provider);
+  const value = leaving ? '' : preference.mode === 'model' ? preference.provider ? `cloud:${preference.provider}/${preference.model}` : `model:${preference.model}` : preference.mode;
   async function save(choice: string) {
     const body = choice.startsWith('cloud:') ? { mode: 'model', provider: choice.slice(6).split('/')[0], model: choice.slice(choice.indexOf('/') + 1) } : choice.startsWith('model:') ? { mode: 'model', model: choice.slice(6) } : { mode: choice };
     setState({ pending: true });
@@ -123,11 +202,12 @@ export function ModelControl({ agent, catalog, spending, onSaved }: {
     <label className="sr-only" htmlFor={`model-${agent.id}`}>Model for {agent.name}</label>
     <select id={`model-${agent.id}`} value={value} disabled={state.pending || !catalog}
       onChange={event => { void save(event.target.value); }}>
+      {leaving && <option value="" disabled>Choose a local model to switch</option>}
       <option value="profile">Profile model ({agent.model})</option>
       <option value="auto">Automatic (local)</option>
       {choices.map(m => <option key={m.model} value={`model:${m.model}`}>Always {m.model}</option>)}
       {cloudChoices.map(m => <option key={`${m.provider}/${m.model}`} value={`cloud:${m.provider}/${m.model}`}>{m.provider} / {m.model} (paid)</option>)}
-      {preference.provider && !cloudChoices.some(m => m.provider === preference.provider && m.model === preference.model) && <option value={value}>Selected cloud model (authorization unavailable)</option>}
+      {preference.provider && !leaving && !cloudChoices.some(m => m.provider === preference.provider && m.model === preference.model) && <option value={value}>Selected cloud model (authorization unavailable)</option>}
     </select>
     {state.error && <span className="inline-error" role="alert">{state.error}</span>}
   </>;
@@ -135,7 +215,7 @@ export function ModelControl({ agent, catalog, spending, onSaved }: {
 
 export function LocalModels({ catalog }: { catalog: ModelCatalog | null }) {
   if (!catalog) return null;
-  const local = catalog.models.filter(m => !['openai', 'anthropic'].includes(m.provider));
+  const local = catalog.models.filter(m => !['openai', 'anthropic', 'claude', 'codex'].includes(m.provider));
   return <details className="local-models"><summary>Local models ({local.filter(m => m.available).length} available)</summary>
     <ul>{local.map((m: LocalModel) => <li key={`${m.provider}/${m.model}`}>
       <strong>{m.model}</strong>{m.available ? <>

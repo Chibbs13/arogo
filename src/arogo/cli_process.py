@@ -95,7 +95,7 @@ class CliProcess:
             )
         except OSError as exc:
             raise ArogoError(
-                "provider_unavailable", "The provider program could not be started.", 503
+                "subscription_unavailable", "The provider program could not be started.", 503
             ) from exc
         if self.contain and os.name == "nt":
             try:
@@ -104,7 +104,9 @@ class CliProcess:
                 if self.process.returncode is None:
                     await self._end()
                     raise ArogoError(
-                        "provider_unavailable", "The provider program could not be contained.", 503
+                        "subscription_unavailable",
+                        "The provider program could not be contained.",
+                        503,
                     ) from exc
         return self
 
