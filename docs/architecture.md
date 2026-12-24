@@ -973,7 +973,8 @@ stale and fail closed until re-approved; no stored data changed shape.
 
 A subscription CLI is used as a **model, not an agent**. `ClaudeCli.complete()` runs one
 Claude Code turn with its tools, settings, memory and sessions off, and requires one strict
-JSON reply. Requested tools become ordinary `ToolCall`s, so the engine, gateway, grants,
+JSON reply. `CodexCli` does the same with one unsaved `codex app-server` thread. Both extend
+`SubscriptionCli`, which holds the limits, safety check and reply rules. Requested tools become ordinary `ToolCall`s, so the engine, gateway, grants,
 receipts and budgets are unchanged. Malformed replies are refused, never repaired or retried.
 
 - `cli_process.py` runs the child: allowlisted environment (no API keys reach it), empty
@@ -994,5 +995,11 @@ receipts and budgets are unchanged. Malformed replies are refused, never repaire
 - **Limits.** A rejected plan limit holds the provider until its reset time. If paid extra usage
   is reported, that reply is discarded and the provider is held until it resets or the operator
   reconnects. The first such reply cannot be prevented. There is no fallback or automatic retry.
-- Off by default: the host must set `AROGO_SUBSCRIPTIONS=claude`. See
+- **Codex differences.** It cannot hide all of its tools, so it gets no execution environment, a
+  read-only sandbox and no approvals, and the safety check compares the visible tools with an
+  exact reviewed list, for each model. `gpt-5.5` fails it and is refused. `$name` in a message
+  loaded that skill's file, so `$` is escaped as well. Its limits are read before each request:
+  a reached limit, an unknown limit or purchased credits all stop the request. It has no output
+  limit; Arogo stops reading an oversized reply. Its model list is Codex's own.
+- Off by default: the host must set `AROGO_SUBSCRIPTIONS=claude,codex` (either or both). See
   [provider-plan.md](provider-plan.md) for provider terms and limitations.
