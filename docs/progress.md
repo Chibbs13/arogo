@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #8. Updated 2026-12-23.
+`main` includes PR #9. Updated 2026-12-23.
 
 ## Direction (accepted 2026-12-21)
 
@@ -42,12 +42,14 @@ working software artifact on its own.
 
 - PR #8 (`8995eb6`): Claude and ChatGPT subscriptions through the official programs, API only.
 
-## Current milestone: provider configuration UI (branch `provider-ui`)
+- PR #9 (`2da3392`): provider configuration UI: Providers panel and one provider, model and
+  consent control per agent.
 
-Providers panel (connect, status, limits, usage) and one provider, model and consent control
-per agent. Contract: [provider-plan.md](provider-plan.md). Claude is verified live, including
-mixed setups: [providers-verification.md](providers-verification.md). **Codex has not answered
-a live request.** Claude requests used: 107 of 150.
+## Current milestone: cross-provider validation
+
+Ollama and Claude are validated live, including mixed setups:
+[providers-verification.md](providers-verification.md). **Codex has not answered a live request.**
+Claude requests used: 134 of 150.
 
 ## Roadmap order (operator decision, 2026-12-23)
 
@@ -63,13 +65,13 @@ a live request.** Claude requests used: 107 of 150.
 
 ## Exact next actions, in order
 
-1. Operator reviews and approves the merge of `provider-ui`.
-2. From 2026-12-26: operator connects ChatGPT in the Providers panel, then run
+1. From 2026-12-26: operator connects ChatGPT in the Providers panel, then run
    [codex-live-plan.md](codex-live-plan.md) (at most 150 requests).
-3. Finish the cross-provider table, then start adaptive learning.
+2. One mixed run with an agent on Claude beside one on Codex; finish the cross-provider table.
+3. Operator decides that provider integration is stable, then adaptive learning starts.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database was at schema 9 (this code migrates it to 10 on its next start); its pre-migration backup is in `.local/benchmark/backup/`.
+database is at schema 10; its pre-migration backup is in `.local/benchmark/backup/`.
 WSL Chromium needs `libnspr4` before WSL browser tests can run.
