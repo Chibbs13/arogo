@@ -1,6 +1,6 @@
 # Adaptive learning: review and proposed contract
 
-Status: reviewed against the code on 2026-12-23, not implemented. Starts only after Codex
+Status: approved contract with a completed feasibility experiment, not implemented. Starts only after Codex
 live validation and the operator's decision that provider integration is stable.
 
 ## What Hermes Agent does (documentation read 2026-12-22)
@@ -42,7 +42,7 @@ archiving, prompt-snapshot memory files, a second skill store.
 | Summary holds tool names, statuses and errors | Arogo could not see what the fix was, so a lesson would be guesswork | Add short excerpts of failed check output and of the edits that followed |
 | Host puts the summary in Arogo's message | Text from files and tools would arrive with the operator's authority | Arogo reads it through a tool, as untrusted data |
 | Link to the source run, no schema change | Nothing stores the link | One nullable column on `runs` |
-| Context-sharing consent "if existing" | Arogo may now run on Claude while the specialist is local; Arogo's consent never named another agent's work | Named confirmation for each such lesson (decision 2 below) |
+| Context-sharing consent "if existing" | Arogo may now run on Claude while the specialist is local; Arogo's consent never named another agent's work | Named confirmation for each such lesson (decision 5 below) |
 | "$0" | A subscription lesson uses plan allowance | $0 API spending; usage stays counted per subscription |
 
 ## Contract for the first milestone
@@ -56,14 +56,17 @@ archiving, prompt-snapshot memory files, a second skill store.
    message is fixed host text naming the agent and run. `runs.learned_from` records the source.
 3. **Evidence tool.** `read_run_evidence`, read-only, returns only the run named by
    `learned_from`; any other run is denied. At most 8 KB: the request, tools with statuses and
-   errors, failed check output, and bounded edit excerpts, marked untrusted. In a lesson run,
+   errors, failed check output, bounded edit excerpts, and the approved skills this
+   request already activates, marked untrusted. In a lesson run,
    `propose_skill` is refused until this was read. The tool is added to Arogo by the same one-time
    upgrade that added earlier management tools.
 4. **Proposal.** Existing `propose_skill` and `propose_skill_assignment`, or neither: "nothing
    worth learning" is a valid result. At most one skill per lesson run. The host checks that the
-   source request would activate the skill's keywords; otherwise Arogo may correct them.
+   source request would activate the skill's keywords; otherwise Arogo may correct them. The skill
+   card shows how many of the agent's other past requests it would load on, so broad keywords are
+   visible before approval.
 5. **Approval, unchanged.** Skill and assignment stay separate decisions. The skill card adds the
-   source run and an existing revision's changes when it is a revision.
+   source run, and an existing revision's changes when it is a revision.
 6. **Results, derived.** Per revision: runs that loaded it and how many passed verification.
    Shown as counts, never as proof that the skill caused them.
 
@@ -89,9 +92,7 @@ No new engine loop, skill store, approval type or dependency.
 
 ## Order of work
 
-1. **Measure first, local only.** Hand the evidence format for a few finished runs to
-   `qwen3.5:9b` and read the lessons it writes. If they are generic or wrong, fix the evidence
-   before building the feature. No product code changes in this step.
+1. **Measure first, local only: done**, results below.
 2. Migration, evidence tool, checks and offline tests.
 3. Route and UI, browser tests.
 4. Live acceptance, then one pull request for operator approval.
@@ -114,9 +115,44 @@ passes, steps and tokens for both, including no improvement or a worse result.
 1. Learning is initially started manually, from verified runs.
 2. Arogo writes proposed lessons from agent execution summaries.
 3. Every new skill or revision requires explicit operator approval.
+4. Any run that currently passes its verification command qualifies, whether or not a check failed
+   earlier.
+5. Learning may use any configured provider. Sending another agent's evidence to an external
+   provider needs explicit confirmation each time.
+6. Prefer reusable, measurable improvements; avoid redundant skills, context growth and
+   speculative lessons. Implementation waits for provider validation after 2026-12-26.
 
-## Decisions still needed before implementation
+## Feasibility experiment (2026-12-23, local, $0)
 
-1. **Which runs qualify:** any verified run (recommended), or only runs that failed first.
-2. **When Arogo uses a subscription:** confirm each lesson, naming the provider that will receive
-   the other agent's work (recommended), or allow lessons only while Arogo is local.
+`qwen3.5:9b-q4_K_M` through the real engine, isolation and skill proposals, on temporary data. The
+evidence tool was a stand-in; no product code changed. Pass rules and attempts were fixed before each
+round. Three small Python projects each had a check with rules the request did not mention; a fourth
+had nothing to learn. One project's source run never passed its check, so it was correctly not
+eligible and gave no lesson.
+
+| Case | Round 1 | Round 2 (revised) |
+|---|---|---|
+| Lesson states every hidden rule and loads on a different task in that project | 4/4 | 4/4 |
+| Stays unloaded on the other two projects' requests | 1/4 | 4/4 |
+| Nothing to learn: proposes nothing | 2/2 | 2/2 |
+| Lesson already approved: proposes nothing new | **0/2** | 2/2 |
+
+Between rounds the evidence gained the approved skills that already apply, and the request asked
+for one to four specific keywords. The first round did not count loading on other projects as a
+failure; the second did. Round 2 reused the same projects, so it shows the two faults were fixed, not
+that the wording works in general. Lessons were 254 to 524 characters and took 16 to 34 seconds.
+
+**Comparison** on one new task, five runs each, alternating, using the first passing lesson:
+
+| Mean per run | With the lesson | Without |
+|---|---|---|
+| Passed its first check | 5/5 | 0/5 |
+| Verified in the end | 5/5 | 5/5 |
+| Model steps | 5 | 11 |
+| Input tokens | 10,119 | 31,581 |
+| Output tokens | 669 | 1,529 |
+| Seconds | 10.3 | 24.6 |
+
+The lesson saved work; it did not change the final result, because the agent recovers from its check
+either way. One project, one task and near-identical repeats: this shows the mechanism can help where a
+project has unstated rules, not a general improvement.
