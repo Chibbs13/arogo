@@ -33,7 +33,7 @@ from .codex_cli import CodexCli
 from .engine import Engine
 from .errors import ArogoError
 from .execution import ExecutionBackend
-from .instance import single_instance
+from .instance import default_database, single_instance
 from .mcp_tools import MCPIntegration, ServerApproval
 from .models import (
     AgentConfig,
@@ -107,7 +107,7 @@ def create_app(
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        path = db_path or Path(os.environ.get("AROGO_DB_PATH", "data/arogo.sqlite3"))
+        path = db_path or default_database()
         async with AsyncExitStack() as resources:
             resources.enter_context(single_instance(path))
             store = Store(path)
