@@ -21,10 +21,10 @@ export default function OperatorSession() {
     if (lock.current) return;
     lock.current = true; setPending(true); setError('');
     try {
-      const value = await request<Session>('/session', { token });
-      setCsrf(value.csrf); setToken(''); setSession(value);
-    } catch (error) { setError(errorText(error)); }
-    finally { lock.current = false; setPending(false); }
+      await request<Session>('/session', { token });
+      // Every restart locks the app, so this tab may still hold the version from before an update.
+      location.reload();
+    } catch (error) { setError(errorText(error)); lock.current = false; setPending(false); }
   }
   if (session?.authenticated) return <App />;
   return <main className="operator-login"><h1>arogo</h1><p>Unlock your local workspace.</p>
