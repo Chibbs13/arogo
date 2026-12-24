@@ -5,6 +5,10 @@ from pathlib import Path
 from .errors import ArogoError
 
 
+def default_database() -> Path:
+    return Path(os.environ.get("AROGO_DB_PATH", "data/arogo.sqlite3"))
+
+
 @contextmanager
 def single_instance(db_path: Path):
     """An OS-released lock prevents recovery from touching another server's runs."""

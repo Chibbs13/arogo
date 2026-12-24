@@ -2,11 +2,33 @@
 
 import argparse
 import os
+import socket
+import sys
 from pathlib import Path
 
 import uvicorn
 
 from .api import create_app
+from .errors import ArogoError
+from .instance import default_database, single_instance
+
+
+def refuse_second_server(port: int, database: Path) -> None:
+    """Stop before opening the database. The server takes the same lock again when it starts."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+    except OSError:
+        pass  # Nothing is listening.
+    else:
+        sys.exit(
+            f"Port {port} is already in use. If that is Arogo, open http://127.0.0.1:{port}; "
+            "to restart it, close its window first."
+        )
+    try:
+        with single_instance(database):
+            pass
+    except ArogoError:
+        sys.exit("Arogo is already running with this database. Close its window first.")
 
 
 def main():
@@ -28,6 +50,7 @@ def main():
         parser.error(
             "Build the interface first: npm --prefix frontend ci && npm --prefix frontend run build"
         )
+    refuse_second_server(args.port, default_database())
     os.environ["AROGO_OLLAMA_MODEL"] = args.model
     print(f"Open Arogo at http://127.0.0.1:{args.port}", flush=True)
     uvicorn.run(create_app(), host="127.0.0.1", port=args.port, workers=1)
