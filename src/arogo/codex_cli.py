@@ -236,6 +236,7 @@ class CodexCli(SubscriptionCli):
                                 "approvalPolicy": "never",
                                 "sandbox": "read-only",
                                 "ephemeral": True,
+                                "experimentalRawEvents": True,  # Says when a reply has ended.
                                 "environments": [],
                                 "baseInstructions": request.instructions + PROTOCOL,
                                 "dynamicTools": [
@@ -247,14 +248,18 @@ class CodexCli(SubscriptionCli):
                         thread = started["thread"]["id"]
                         lines = conversation(request, self.escape)
                         text = {"type": "text", "text": lines, "text_elements": []}
-                        await session.call("turn/start", {"threadId": thread, "input": [text]})
+                        begun = await session.call(
+                            "turn/start", {"threadId": thread, "input": [text]}
+                        )
+                        turn_id = begun["turn"]["id"]
                         turn.request_id = str(thread)[:128] or "unknown"
                         ending = False
-                        while not self._event(event := await session.event(), request, turn):
-                            if turn.calls and not ending:
-                                # Before any answer, so Codex cannot go on to another request.
+                        while not self._event(await session.event(), request, turn):
+                            if turn.calls and not turn.streaming and not ending:
+                                # Unanswered, so Codex cannot go on to another request. Ending
+                                # it while the reply still streams would lose the usage.
                                 ending = True
-                                current = {"threadId": thread, "turnId": event["params"]["turnId"]}
+                                current = {"threadId": thread, "turnId": turn_id}
                                 await session.call("turn/interrupt", current)
                 if os.listdir(work):
                     raise policy("Codex wrote a file outside Arogo; its reply was discarded.")
@@ -305,6 +310,11 @@ class CodexCli(SubscriptionCli):
             )
             turn.received += len(json.dumps(params["arguments"]).encode())
             turn.truncated = turn.received > 8 * request.max_output_tokens
+        elif method == "rawResponseItem/completed":
+            if params["item"]["type"] in ("custom_tool_call", "function_call"):
+                turn.streaming = True
+        elif method == "rawResponse/completed":
+            turn.streaming = False
         elif method == "item/agentMessage/delta":
             # Codex has no output limit. Even at 8 bytes per token this reply is over it.
             turn.received += len(params["delta"].encode())

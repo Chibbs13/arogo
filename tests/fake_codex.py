@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -35,16 +36,29 @@ def model_request(body):
 
 
 def call_tools(calls):
-    """Ask the host to run tools, then wait to be interrupted, as Codex does."""
+    """Ask the host to run tools while the reply is still arriving, as Codex does.
+
+    Returns whether the host let the reply finish; Codex reports no usage otherwise.
+    """
+    note("rawResponseItem/completed", item={"type": "custom_tool_call"})
     for number, (tool, arguments) in enumerate(calls):
         # Codex numbers its own requests from 0, so they can equal the host's numbers.
         params = {"threadId": "t1", "turnId": "u1", "callId": "c", "tool": tool}
         emit(
             {"method": "item/tool/call", "id": number, "params": params | {"arguments": arguments}}
         )
-    message = json.loads(sys.stdin.readline())
+    lines = []
+    reader = threading.Thread(target=lambda: lines.append(sys.stdin.readline()))
+    reader.start()
+    reader.join(0.2)
+    finished = not lines
+    if finished:
+        note("rawResponse/completed")
+    reader.join()
+    message = json.loads(lines[0])
     assert message["method"] == "turn/interrupt" and message["params"]["turnId"] == "u1"
     emit({"id": message["id"], "result": {}})
+    return finished
 
 
 def lockdown_turn(model, prompt):
@@ -78,10 +92,10 @@ def turn(params):
         time.sleep(60)
     for extra in step.get("events", []):
         emit(extra)
-    if "calls" in step:
-        call_tools(step["calls"])
     counts = {"inputTokens": 90, "cachedInputTokens": 30, "outputTokens": 9}
-    note("thread/tokenUsage/updated", tokenUsage={"total": counts | {"reasoningOutputTokens": 2}})
+    counts |= {"reasoningOutputTokens": 2}
+    if "calls" not in step or call_tools(step["calls"]):
+        note("thread/tokenUsage/updated", tokenUsage={"total": counts})
     if "reply" in step:
         item("agentMessage", text=step["reply"])
     error = {"message": "x", "codexErrorInfo": step["error"]} if "error" in step else None
@@ -117,6 +131,8 @@ for line in sys.stdin:
             "sandbox": {"type": "readOnly", "networkAccess": False},
             "instructionSources": [],
         } | ({} if offline else state.get("started", {}))
+    elif method == "turn/start":
+        result = {"turn": {"id": "u1"}}
     emit({"id": message["id"], "result": result})
     if method == "account/login/start":
         time.sleep(0.3)

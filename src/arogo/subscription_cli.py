@@ -26,6 +26,7 @@ class Turn:
 
     texts: list[str] = field(default_factory=list)
     calls: list = field(default_factory=list)
+    streaming: bool = False  # The reply asking for those calls is still arriving.
     complete: bool = False
     usage: Usage | None = None
     request_id: str = "unknown"
