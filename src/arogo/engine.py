@@ -32,11 +32,11 @@ class Engine:
             store, self.providers, self.skills, lambda agent: self.tools.schemas(agent)
         )
 
-    async def send(self, agent_id: str, content: str) -> dict:
+    async def send(self, agent_id: str, content: str, learned_from: str | None = None) -> dict:
         self.tools.store = self.store
         content = SendMessage(content=content).content
         agent = self.store.agent(agent_id)
-        run_id = self.store.start(agent_id, content)
+        run_id = self.store.start(agent_id, content, learned_from)
         try:
             async with asyncio.timeout(agent.limits.timeout_seconds):
                 text = await self._loop(agent, run_id, content)

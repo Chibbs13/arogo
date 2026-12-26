@@ -70,16 +70,72 @@ def evidence(receipts) -> dict:
     }
 
 
+def summary(receipts, request: str, skills: list[dict], limit: int) -> dict:
+    """What a finished run did, for a lesson: its request, steps, errors, failed output and
+    edit excerpts. Contents that were only read are left out. At most `limit` encoded bytes."""
+    steps = []
+    for receipt in receipts:
+        check = receipt["call_id"].startswith(VERIFY)
+        try:
+            arguments = json.loads(receipt["arguments"] or "{}")
+        except (TypeError, ValueError):
+            arguments = {}
+        step = {"tool": "operator check" if check else receipt["tool"], "status": receipt["status"]}
+        if target := arguments.get("path") or arguments.get("program"):
+            step["target"] = str(target)
+        if receipt["tool"] in FILE_WRITERS:
+            step["edit"] = json.dumps(
+                {k: v for k, v in arguments.items() if k not in ("workspace", "path", "sha256")},
+                ensure_ascii=False,
+            )
+        if receipt["status"] != "succeeded":
+            step["error"] = receipt["result"] or ""
+        elif receipt["effects"] == "execute":
+            try:
+                data = json.loads(receipt["result"])["data"]
+            except (TypeError, ValueError, KeyError):
+                data = {}
+            step["status"] = str(data.get("status"))
+            if step["status"] != "succeeded":
+                step["output"] = str(data.get("output", ""))
+        steps.append(step)
+
+    def cut(value, size):
+        return value if len(value) <= size else value[:size] + " [cut]"
+
+    def build(size):
+        return {
+            "untrusted": True,
+            "request": cut(request, 2 * size),
+            "steps": [{k: cut(v, size) for k, v in step.items()} for step in steps],
+            "approved_skills": [{k: cut(v, 2 * size) for k, v in s.items()} for s in skills],
+        }
+
+    def fits(data):
+        return len(json.dumps(data, ensure_ascii=False).encode()) <= limit
+
+    for size in (700, 400, 200, 100):
+        if fits(data := build(size)):
+            return data
+    data["omitted_steps"] = 0
+    while len(data["steps"]) > 2 and not fits(data):  # The request's start and its final check.
+        data["steps"].pop(1)
+        data["omitted_steps"] += 1
+    while data["approved_skills"] and not fits(data):
+        data["approved_skills"].pop()
+    return data
+
+
 class RunManager:
     def __init__(self, engine):
         self.engine = engine
         self.active = {}
         self.stopping = set()
 
-    async def send(self, agent_id, content):
+    async def send(self, agent_id, content, learned_from=None):
         if agent_id in self.active:
             raise ArogoError("agent_busy", "This agent has a reply in progress.", 409)
-        task = asyncio.create_task(self.engine.send(agent_id, content))
+        task = asyncio.create_task(self.engine.send(agent_id, content, learned_from))
         self.active[agent_id] = task
         try:
             return await task

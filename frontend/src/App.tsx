@@ -7,7 +7,7 @@ import Capabilities, { ToolApproval } from './Capabilities';
 import CloudControls from './CloudControls';
 import ProposalCard from './ProposalCard';
 import Providers, { isSubscription, services } from './Providers';
-import { SkillAssignmentCard, SkillPicker, SkillRevisionCard } from './SkillCard';
+import { LearnControl, SkillAssignmentCard, skillResults, SkillPicker, SkillRevisionCard } from './SkillCard';
 import { EvidenceNote, LocalModels, ModelControl, RunDetails, RunProgress } from './ModelDetails';
 import WorkspacePanel from './WorkspacePanel';
 import type { Focus } from './WorkspacePanel';
@@ -168,6 +168,10 @@ export default function App() {
   const activeProvider = agent ? modelCatalog?.preferences[agent.id]?.provider : undefined;
   const onSubscription = isSubscription(activeProvider);
   const sending = Boolean(busy[activeId]);
+  // Where Arogo's own requests go; a lesson needs confirmation when that is not this computer.
+  const arogoProvider = modelCatalog?.preferences.arogo?.provider;
+  const sendsTo = arogoProvider ? { id: arogoProvider, name: isSubscription(arogoProvider) ? services[arogoProvider].name : arogoProvider } : null;
+  const nameOf = (id: string) => agents.find(person => person.id === id)?.name ?? id;
   useEffect(() => {
     // The send request returns when the reply ends; poll meanwhile to show real progress.
     if (!running && !sending) return;
@@ -215,6 +219,24 @@ export default function App() {
       setPending(old => ({ ...old, [id]: undefined }));
       setBusy(old => ({ ...old, [id]: false }));
       locks.current.delete(id);
+    }
+  }
+
+  // Ask Arogo for a lesson from one verified reply, and show its work in Arogo's conversation.
+  async function learn(row: HistoryRow, source: string, shareWith: string | null) {
+    if (locks.current.has('arogo')) return;
+    locks.current.add('arogo');
+    setBusy(old => ({ ...old, arogo: true }));
+    setSendErrors(old => ({ ...old, arogo: undefined }));
+    select('arogo');
+    try {
+      await request(`/runs/${encodeURIComponent(row.run_id)}/learn`, { share_with: shareWith });
+    } catch (error) {
+      setSendErrors(old => ({ ...old, arogo: errorText(error) }));
+    } finally {
+      await Promise.all([loadThread('arogo'), loadThread(source), loadRegistry().catch(() => undefined)]);
+      setBusy(old => ({ ...old, arogo: false }));
+      locks.current.delete('arogo');
     }
   }
 
@@ -368,6 +390,7 @@ export default function App() {
                 const [skillId, revision] = ref.split('@');
                 const key = `remove:${agent.id}:${skillId}`;
                 return <li key={ref}><span>{revision ? `${skillId} (revision ${revision})` : skillId}</span>
+                  {revision && <small>{skillResults(skills.revisions.find(r => `${r.skill_id}@${r.revision}` === ref))}</small>}
                   <button className="quiet" disabled={decisions[key]?.pending} aria-label={`Remove skill ${skillId}`}
                     onClick={() => { void decideSkill(key, `/agents/${encodeURIComponent(agent.id)}/skills/${encodeURIComponent(skillId)}`); }}>Remove</button>
                   {decisions[key]?.error && <span className="inline-error" role="alert">{decisions[key]?.error}</span>}</li>;
@@ -403,7 +426,7 @@ export default function App() {
           {thread.rows.map((row, index) => <Fragment key={row.id}>
             {showBoundary && index === boundaryIndex && <ContextBoundary name={agent?.name ?? 'this agent'} />}
             {row.payload.role === 'user' ? <div className="message message-user" data-message-id={row.id}>
-              <span className="sr-only">You: </span><p>{row.payload.content}</p></div> :
+              <span className="sr-only">You: </span><p>{row.learned_agent ? `Learn from ${nameOf(row.learned_agent)}’s verified reply.` : row.payload.content}</p></div> :
               row.payload.role === 'assistant' && row.run_status === 'succeeded' && row.payload.content &&
               (!row.payload.tool_calls.length || (row.payload.tool_calls.every(c => c.id.startsWith('verify-')) &&
                 thread.rows.slice(index + 1).every(r => r.run_id !== row.run_id || r.payload.role === 'tool'))) ?
@@ -422,6 +445,8 @@ export default function App() {
                     <RunDetails row={row} />
                     {row.run_skills.length > 0 && <span className="skill-note">Used skill: {row.run_skills.map(ref =>
                       ref.replace(/@(\d+)$/, ' (revision $1)')).join(', ')}</span>}
+                    {activeId !== 'arogo' && modelCatalog && <LearnControl row={row} agentName={agent?.name ?? activeId} sendsTo={sendsTo}
+                      busy={Boolean(busy.arogo)} onLearn={shareWith => { void learn(row, activeId, shareWith); }} />}
                     <button className="read-reply" aria-label={voice.speaking === String(row.id) ? 'Stop reading reply' : 'Read reply aloud'}
                       onClick={() => voice.speaking === String(row.id) ? voice.stop() : voice.speak(row.payload.content, String(row.id))}>
                       {voice.speaking === String(row.id) ? 'Stop' : 'Read aloud'}</button>
@@ -432,12 +457,12 @@ export default function App() {
           {showBoundary && boundaryIndex === -1 && <ContextBoundary name={agent?.name ?? 'this agent'} />}
           {showPending && <div className="message message-user pending-message"><p>{pendingMessage.content}</p><span className="sr-only">Sending</span></div>}
           {related.filter(p => p.status === 'pending' && !attachments.has(p.id)).map(card)}
-          {shownRevisions.map(r => <SkillRevisionCard key={revisionKey(r)} revision={r}
+          {shownRevisions.map(r => <SkillRevisionCard key={revisionKey(r)} revision={r} sourceName={r.source ? nameOf(r.source.agent_id) : undefined}
             pending={decisions[revisionKey(r)]?.pending ?? false} error={decisions[revisionKey(r)]?.error}
             onDecide={approve => { void decideSkill(revisionKey(r),
               `/skills/${encodeURIComponent(r.skill_id)}/revisions/${r.revision}/decision`, { approve, digest: r.digest }); }} />)}
           {shownAssignments.map(a => <SkillAssignmentCard key={a.id} assignment={a}
-            agentName={agents.find(person => person.id === a.agent_id)?.name ?? a.agent_id}
+            agentName={nameOf(a.agent_id)}
             skillApproved={skills.revisions.some(r => r.skill_id === a.skill_id && r.revision === a.revision && r.status === 'approved')}
             pending={decisions[assignmentKey(a)]?.pending ?? false} error={decisions[assignmentKey(a)]?.error}
             onDecide={approve => { void decideSkill(assignmentKey(a), `/skill-assignments/${a.id}/decision`, { approve }); }} />)}

@@ -303,6 +303,9 @@ h1, h2, h3, p { margin: 0; }
 .evidence-note.passed { background: var(--user); color: var(--accent); }
 .evidence-note summary { cursor: pointer; }
 .evidence-note pre { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 200px; overflow: auto; font-size: 11px; color: var(--ink); }
+.learn-confirm { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+.learn-confirm p { margin: 0 0 8px; }
+.skill-list small { flex-basis: 100%; color: var(--muted); font-size: 11px; }
 .skill-list { list-style: none; margin: 0; padding: 0; }
 .skill-list li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin: 2px 0; }
 .skill-picker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }

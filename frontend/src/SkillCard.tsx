@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Agent, SkillAssignment, SkillRevision } from './api';
+import type { Agent, HistoryRow, SkillAssignment, SkillRevision } from './api';
 
 type Decide = (approve: boolean) => void;
 const label = (skill: string, revision: number) => `${skill} (revision ${revision})`;
@@ -15,10 +15,37 @@ function Actions({ status, pending, blocked, approveText, onDecide }: {
   </div>;
 }
 
-export function SkillRevisionCard({ revision, pending, error, onDecide }: {
-  revision: SkillRevision; pending: boolean; error?: string; onDecide: Decide;
+// Learning starts only here: one finished reply that currently passes the operator's check.
+export function LearnControl({ row, agentName, sendsTo, busy, onLearn }: {
+  row: HistoryRow; agentName: string; sendsTo: { id: string; name: string } | null; busy: boolean;
+  onLearn: (shareWith: string | null) => void;
 }) {
-  const draft = revision.draft;
+  const [confirming, setConfirming] = useState(false);
+  const check = row.run_evidence?.verification;
+  if (!check?.passed || !check.current) return null;
+  if (row.lesson_status) return <span className="skill-note">{row.lesson_status === 'running' ?
+    'Arogo is looking for a lesson in this reply.' : 'Arogo has looked for a lesson in this reply.'}</span>;
+  if (confirming && sendsTo) return <div className="learn-confirm" role="group" aria-label={`Confirm sending to ${sendsTo.name}`}>
+    <p>Arogo uses {sendsTo.name}. Learning sends it {agentName}’s request, steps, errors, check output and edit excerpts from
+      this reply, plus approved skills that apply. It counts against your {sendsTo.name} usage.</p>
+    <button className="primary" disabled={busy} onClick={() => onLearn(sendsTo.id)}>Send to {sendsTo.name} and learn</button>
+    <button className="quiet" onClick={() => setConfirming(false)}>Cancel</button>
+  </div>;
+  return <button className="read-reply" disabled={busy} title={busy ? 'Arogo is busy' : 'Ask Arogo to propose a skill from this reply'}
+    onClick={() => { if (sendsTo) setConfirming(true); else onLearn(null); }}>Learn from this</button>;
+}
+
+export function skillResults(revision: SkillRevision | undefined) {
+  const results = revision?.results;
+  if (!results) return 'Not used yet';
+  return `Loaded in ${results.loaded} recent ${results.loaded === 1 ? 'reply' : 'replies'}` +
+    (results.checked ? `; ${results.passed} of ${results.checked} checks passed` : '; none checked');
+}
+
+export function SkillRevisionCard({ revision, sourceName, pending, error, onDecide }: {
+  revision: SkillRevision; sourceName?: string; pending: boolean; error?: string; onDecide: Decide;
+}) {
+  const { draft, source, changes } = revision;
   return <section className="proposal" aria-label={`Skill proposal: ${label(draft.id, revision.revision)}`}>
     <span className="eyebrow">{revision.status === 'pending' ? 'A skill to review' :
       revision.status === 'approved' ? 'Skill approved' : 'Skill declined'}</span>
@@ -27,7 +54,11 @@ export function SkillRevisionCard({ revision, pending, error, onDecide }: {
     <dl className="proposal-facts">
       <div><dt>Loads when a message has</dt><dd>{[`#${draft.id}`, ...draft.keywords].join(', ')}</dd></div>
       <div><dt>Tools</dt><dd>None. Skills cannot grant tools.</dd></div>
+      {source && <div><dt>Learned from</dt><dd>{sourceName ?? source.agent_id}’s verified reply{source.request && <>: “{source.request}”</>}</dd></div>}
+      {source?.other_requests !== undefined && <div><dt>Reach</dt><dd>Would have loaded on {source.would_load} of {source.other_requests} other
+        recent requests to {sourceName ?? source.agent_id}</dd></div>}
     </dl>
+    {changes && <details className="configuration" open><summary>Changes</summary><pre>{changes}</pre></details>}
     <details className="configuration"><summary>Instructions</summary>
       <p>Approval keeps this exact text. Any change becomes a new revision to review.</p>
       <pre>{draft.instructions}</pre>
