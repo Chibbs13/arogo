@@ -1036,3 +1036,34 @@ never repaired or retried.
 - Off by default: the host must set `AROGO_SUBSCRIPTIONS=claude,codex` (either or both). The
   Windows launcher reads it from the untracked `.local/local-settings.cmd`. See
   [provider-plan.md](provider-plan.md) for provider terms and limitations.
+
+## Adaptive learning (operator-approved, 2026-12-26)
+
+A lesson turns one verified reply into a proposed skill. It reuses the engine, receipts, skill
+revisions, both approvals and keyword activation. It adds one column, one read-only tool and one
+route; the contract is in [learning-plan.md](learning-plan.md).
+
+- **Start.** Only `POST /runs/{id}/learn`, the operator's click. The host requires a succeeded
+  specialist run whose operator check passes and is still current. `runs.learned_from` links the
+  lesson to its source, and a unique index allows one active or succeeded lesson per source. A
+  failed, stopped or interrupted lesson can be started again.
+- **Evidence.** The lesson request is fixed host text. Everything from the other agent arrives
+  through `read_run_evidence`, at most 8 KB, marked untrusted: request, steps, errors, failed
+  output and edit excerpts. Contents that were only read, and the output of programs that passed,
+  are left out. Any other run is denied, as is any use outside a lesson.
+- **Sharing.** If Arogo uses a provider that is not free and local, the click must name it. The
+  tool compares that name with the provider the run actually uses, so a change in between sends
+  no evidence.
+- **Lessons stay out of later context.** This was not in the plan. Arogo's normal consent
+  covers its own conversation, not another agent's work, so a lesson read locally must not be
+  resent after Arogo moves to Claude. Lesson runs therefore start without earlier messages and are
+  never resent. They remain in the visible history; Arogo cannot refer back to them.
+- **Rules on the proposal**, enforced by the host and correctable by the model: evidence seen
+  first, one skill per lesson, at most 1,500 characters, one to four keywords, assignment only to
+  the source agent. Every keyword must appear in the source request: live, the model added
+  "module" although told not to, and one general keyword loads a skill everywhere.
+- **Review.** `GET /skills` derives the source, how many other recent requests would load the
+  skill, a diff against the newest approved revision, and per revision how many recent runs
+  loaded it and passed their check. These are counts over the latest 200 runs, not proof of cause.
+- **Upgrade.** An existing Arogo profile gains only the new tool; edited instructions are kept.
+  This changes its profile, so an Arogo on a subscription asks for consent once more.

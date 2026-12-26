@@ -18,9 +18,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import workspace_view
 from .architect import (
     LEGACY_MASTER_TOOLS,
+    MANAGEMENT_TOOLS,
     PREVIOUS_MASTER_TOOLS,
+    UNTAUGHT_MASTER_TOOLS,
     Approval,
     Architect,
+    LearnRequest,
     SkillApproval,
     master_config,
     public_proposal,
@@ -258,6 +261,16 @@ def create_app(
                                 "instructions": configured_master.instructions,
                             }
                         ),
+                    )
+                elif (
+                    saved.allowed_tools == UNTAUGHT_MASTER_TOOLS
+                    and saved.allowed_tools != configured_master.allowed_tools
+                ):
+                    # Lessons need one more read-only tool. The operator may have edited the
+                    # instructions, and a lesson's request carries its own guidance.
+                    store.upgrade_agent(
+                        saved,
+                        saved.model_copy(update={"allowed_tools": configured_master.allowed_tools}),
                     )
             app.state.engine = engine
             app.state.architect = architect
@@ -533,13 +546,7 @@ def create_app(
 
     @app.delete("/agents/{agent_id}/tools/{tool_name}")
     async def revoke_tool(agent_id: str, tool_name: str, request: Request):
-        if tool_name in {
-            "read_catalog",
-            "create_agent",
-            "propose_tools",
-            "propose_skill",
-            "propose_skill_assignment",
-        }:
+        if tool_name in MANAGEMENT_TOOLS:
             raise ArogoError(
                 "management_tool", "Management tools require a host profile review.", 403
             )
@@ -709,8 +716,8 @@ def create_app(
         text = await run_in_threadpool(request.app.state.speech.transcribe, bytes(audio))
         return JSONResponse({"text": text}, headers={"Cache-Control": "no-store"})
 
-    @app.post("/agents/{agent_id}/messages")
-    async def send(agent_id: str, message: SendMessage, request: Request):
+    async def connect_local(agent_id: str, request: Request):
+        """Use the local model as soon as Ollama is reachable, without a restart."""
         waiting = request.app.state.waiting_provider
         if (
             waiting is not None
@@ -729,9 +736,20 @@ def create_app(
                 }:
                     raise
                 request.app.state.provider_error = {"code": exc.code, "message": exc.message}
+
+    @app.post("/agents/{agent_id}/messages")
+    async def send(agent_id: str, message: SendMessage, request: Request):
+        await connect_local(agent_id, request)
         # Each send runs as a task so the operator can stop it. Cancellation reaches the
         # engine as CancelledError: the run is recorded cancelled with no retry or escalation.
         return await request.app.state.runs.send(agent_id, message.content)
+
+    @app.post("/runs/{run_id}/learn")
+    async def learn(run_id: str, value: LearnRequest, request: Request):
+        # Operator action only; it can at most lead to proposals the operator then decides.
+        await connect_local("arogo", request)
+        state = request.app.state
+        return await state.architect.learn(state.runs, run_id, value.share_with)
 
     @app.post("/agents/{agent_id}/stop")
     async def stop(agent_id: str, request: Request):
@@ -770,11 +788,7 @@ def create_app(
 
     @app.get("/skills")
     async def skill_catalog(request: Request):
-        store = request.app.state.engine.store
-        return {
-            "revisions": [public_skill(row) for row in store.skill_revisions()],
-            "assignments": store.assignments(),
-        }
+        return request.app.state.architect.skill_catalog()
 
     @app.post("/skills/{skill_id}/revisions/{revision}/decision")
     async def decide_skill(skill_id: str, revision: int, approval: SkillApproval, request: Request):

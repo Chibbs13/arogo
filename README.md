@@ -264,6 +264,11 @@ containing `#skill-id` or one of its keywords as whole words; replies show which
 was used. Skills never change tools, limits or permissions, and Arogo cannot assign
 skills to itself.
 
+**Learn from this** appears on a specialist's finished reply that passes its verification command.
+Arogo then reads a bounded summary of that run and may propose one skill for that agent, or none.
+Nothing is learned automatically, and both approvals above still apply. If Arogo uses a
+subscription or cloud provider, each lesson asks before sending the other agent's work there.
+
 ## Local model selection
 
 At startup Arogo discovers installed Ollama models (`/api/tags`, `/api/show`) and

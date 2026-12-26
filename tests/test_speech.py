@@ -183,6 +183,8 @@ def test_voice_migration_preserves_existing_identities_and_history(tmp_path):
         connection.execute("DROP TABLE voice_preferences")
         connection.execute("DROP TABLE skill_assignments")
         connection.execute("DROP TABLE skill_revisions")
+        connection.execute("DROP INDEX one_lesson_per_run")
+        connection.execute("ALTER TABLE runs DROP COLUMN learned_from")
         connection.execute("ALTER TABLE runs DROP COLUMN skills")
         connection.execute("PRAGMA user_version=2")
     migrated = Store(db)

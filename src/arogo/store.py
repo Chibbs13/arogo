@@ -39,6 +39,7 @@ class Store:
                 "008_spending.sql",
                 "009_tools.sql",
                 "010_subscriptions.sql",
+                "011_learning.sql",
             )
             if version > len(migrations):
                 raise ArogoError(
@@ -81,19 +82,24 @@ class Store:
             rows = db.execute("SELECT config FROM agents ORDER BY id").fetchall()
         return [AgentConfig.model_validate_json(row["config"]) for row in rows]
 
-    def start(self, agent_id: str, content: str) -> str:
+    def start(self, agent_id: str, content: str, learned_from: str | None = None) -> str:
         run_id = str(uuid4())
         try:
             with self.connect() as db:
                 db.execute(
-                    "INSERT INTO runs(id, agent_id, status) VALUES (?, ?, 'running')",
-                    (run_id, agent_id),
+                    "INSERT INTO runs(id, agent_id, status, learned_from) "
+                    "VALUES (?, ?, 'running', ?)",
+                    (run_id, agent_id, learned_from),
                 )
                 db.execute(
                     "INSERT INTO messages(agent_id, run_id, payload) VALUES (?, ?, ?)",
                     (agent_id, run_id, Message(role="user", content=content).model_dump_json()),
                 )
         except sqlite3.IntegrityError as exc:
+            if "runs.learned_from" in str(exc):
+                raise ArogoError(
+                    "already_learned", "Arogo already looked for a lesson in this reply.", 409
+                ) from exc
             raise ArogoError(
                 "agent_busy", "Agent already has an active run; wait and retry.", 409
             ) from exc
@@ -147,15 +153,20 @@ class Store:
         While `fits` rejects the messages, whole earlier runs are left out, oldest first,
         so tool calls stay paired with their results. They remain in history. The current
         run is always included; the caller enforces its own limits on it.
+
+        A lesson run holds another agent's work, confirmed for one provider and one run. It
+        starts without earlier messages and is never part of a later context.
         """
         with self.connect() as db:
             rows = db.execute(
                 """SELECT m.id, m.run_id, m.payload FROM messages m JOIN runs r ON r.id=m.run_id
-                   WHERE m.agent_id=? AND (r.status='succeeded' OR r.id=?)
+                   WHERE m.agent_id=? AND (r.id=? OR (r.status='succeeded'
+                       AND r.learned_from IS NULL
+                       AND (SELECT learned_from FROM runs WHERE id=?) IS NULL))
                    AND m.id > COALESCE(
                        (SELECT after_message_id FROM context_starts WHERE agent_id=m.agent_id), 0)
                    ORDER BY m.id""",
-                (agent_id, run_id),
+                (agent_id, run_id, run_id),
             ).fetchall()
         messages = []
         for row in rows:
@@ -196,13 +207,17 @@ class Store:
             rows = db.execute(
                 "SELECT m.*, r.status AS run_status, r.error_code AS run_error_code, "
                 "r.error_message AS run_error_message, r.skills AS run_skills, "
-                "r.selection AS run_selection, (SELECT json_object('calls', count(*), "
+                "r.selection AS run_selection, (SELECT s.agent_id FROM runs s "
+                "WHERE s.id=r.learned_from) AS learned_agent, (SELECT l.status FROM runs l "
+                "WHERE l.learned_from=r.id AND l.status IN ('running','succeeded')) "
+                "AS lesson_status, (SELECT json_object('calls', count(*), "
                 "'input_tokens', sum(input_tokens), 'output_tokens', sum(output_tokens), "
                 "'estimated_input_tokens', sum(estimated_input_tokens), "
                 "'duration_ms', sum(duration_ms), 'costs', json_group_array(cost_nanos)) "
                 "FROM provider_calls p WHERE p.run_id=r.id) "
                 "AS run_usage, (SELECT count(*) FROM messages e JOIN runs er ON er.id=e.run_id "
                 "WHERE e.agent_id=r.agent_id AND er.status='succeeded' AND e.run_id<>r.id "
+                "AND er.learned_from IS NULL AND r.learned_from IS NULL "
                 "AND e.id > COALESCE((SELECT after_message_id FROM context_starts "
                 "WHERE agent_id=r.agent_id), 0) AND e.id < (SELECT max(context_first_id) "
                 "FROM provider_calls q WHERE q.run_id=r.id)) AS left_out, "
@@ -456,6 +471,62 @@ class Store:
             "cloud_attempts": self.attempts(run_id),
         }
 
+    def run_messages(self, run_id: str) -> list[Message]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT payload FROM messages WHERE run_id=? ORDER BY id", (run_id,)
+            ).fetchall()
+        return [Message.model_validate_json(row["payload"]) for row in rows]
+
+    def requests(self, agent_id: str) -> list[tuple[str, str]]:
+        """Run IDs and requests of the agent's latest 200 runs."""
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT run_id, payload FROM messages WHERE id IN (SELECT min(id) FROM messages "
+                "WHERE agent_id=? GROUP BY run_id ORDER BY 1 DESC LIMIT 200)",
+                (agent_id,),
+            ).fetchall()
+        return [(r["run_id"], Message.model_validate_json(r["payload"]).content) for r in rows]
+
+    def skill_sources(self) -> dict[str, dict]:
+        """Which finished run each learned skill revision came from, from lesson receipts."""
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT t.result, s.id AS run_id, s.agent_id FROM tool_receipts t
+                   JOIN runs l ON l.id=t.run_id JOIN runs s ON s.id=l.learned_from
+                   WHERE t.tool='propose_skill' AND t.status='succeeded' ORDER BY t.id"""
+            ).fetchall()
+        return {
+            json.loads(r["result"])["ref"]: {"run_id": r["run_id"], "agent_id": r["agent_id"]}
+            for r in rows
+        }
+
+    def skill_results(self) -> dict[str, dict]:
+        """Per skill revision, among the latest 200 runs that loaded any: how many loaded it,
+        ended with a current operator check, and passed it. Counts, not proof of cause."""
+        with self.connect() as db:
+            runs = db.execute(
+                "SELECT id, skills FROM runs WHERE skills IS NOT NULL ORDER BY rowid DESC LIMIT 200"
+            ).fetchall()
+            receipts = db.execute(
+                "SELECT * FROM tool_receipts WHERE run_id IN "
+                f"({','.join('?' * len(runs))}) ORDER BY id",
+                [r["id"] for r in runs],
+            ).fetchall()
+        by_run = {}
+        for receipt in receipts:
+            by_run.setdefault(receipt["run_id"], []).append(receipt)
+        results = {}
+        for run in runs:
+            check = evidence(by_run.get(run["id"], []))["verification"]
+            for ref in json.loads(run["skills"]):
+                counts = results.setdefault(ref, {"loaded": 0, "checked": 0, "passed": 0})
+                counts["loaded"] += 1
+                if check and check["current"]:
+                    counts["checked"] += 1
+                    counts["passed"] += check["passed"]
+        return results
+
     def attempts(self, run_id: str) -> list[dict]:
         with self.connect() as db:
             return [
@@ -653,7 +724,13 @@ class Store:
             if self.skill_revision(skill_id, revision, db)["status"] == "rejected":
                 raise ArogoError("skill_unavailable", "Rejected skills cannot be assigned.")
             if f"{skill_id}@{revision}" in AgentConfig.model_validate_json(agent["config"]).skills:
-                raise ArogoError("skill_assigned", "Agent already has this skill revision.", 409)
+                raise ArogoError(
+                    "skill_assigned",
+                    "Agent already has this skill revision.",
+                    409,
+                    no_effect=True,
+                    recoverable=True,
+                )
             existing = db.execute(
                 "SELECT * FROM skill_assignments WHERE agent_id=? AND skill_id=? AND revision=? "
                 "AND status='pending'",

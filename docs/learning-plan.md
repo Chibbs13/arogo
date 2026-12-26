@@ -1,7 +1,8 @@
 # Adaptive learning: review and proposed contract
 
-Status: approved contract with a completed feasibility experiment, not implemented. Starts only after Codex
-live validation and the operator's decision that provider integration is stable.
+Status: implemented on `adaptive-learning` after the operator accepted provider validation on
+2026-12-26. Results and limits: [learning-verification.md](learning-verification.md). Decisions made
+while building: [architecture.md](architecture.md), "Adaptive learning".
 
 ## What Hermes Agent does (documentation read 2026-12-22)
 

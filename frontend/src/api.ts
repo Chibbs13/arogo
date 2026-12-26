@@ -42,6 +42,8 @@ export interface HistoryRow {
   id: number; run_id: string; created_at: string;
   run_status: 'running' | 'succeeded' | 'failed' | 'cancelled';
   run_error_code: string | null; run_error_message: string | null; run_skills: string[];
+  learned_agent?: string | null;  // Set on a lesson: the agent whose finished run it reads.
+  lesson_status?: 'running' | 'succeeded' | null;  // The lesson already drawn from this run.
   left_out?: number;  // Earlier messages this reply did not send, to fit its context.
   run_selection: {
     mode: string; model: string; reason: string; difficulty: string; signals: string[];
@@ -73,6 +75,9 @@ export interface SkillRevision {
   skill_id: string; revision: number; digest: string; created_by: string; status: Decision;
   created_at: string; decided_at: string | null;
   draft: { id: string; description: string; instructions: string; keywords: string[] };
+  source?: { agent_id: string; run_id: string; request?: string; other_requests?: number; would_load?: number } | null;
+  changes?: string | null;  // Against the newest approved revision, while this one is pending.
+  results?: { loaded: number; checked: number; passed: number } | null;  // Among recent runs.
 }
 export interface SkillAssignment {
   id: string; agent_id: string; skill_id: string; revision: number; created_by: string;
