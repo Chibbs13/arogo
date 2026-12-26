@@ -1057,7 +1057,10 @@ route; the contract is in [learning-plan.md](learning-plan.md).
 - **Lessons stay out of later context.** This was not in the plan. Arogo's normal consent
   covers its own conversation, not another agent's work, so a lesson read locally must not be
   resent after Arogo moves to Claude. Lesson runs therefore start without earlier messages and are
-  never resent. They remain in the visible history; Arogo cannot refer back to them.
+  never resent. They remain in the visible history; Arogo cannot refer back to them. For the same
+  reason `read_catalog` lists a learned skill by ID, revision and status without its description. An
+  approved skill's text still goes to whichever provider its own agent uses, and to Arogo's
+  provider inside a later confirmed lesson.
 - **Rules on the proposal**, enforced by the host and correctable by the model: evidence seen
   first, one skill per lesson, at most 1,500 characters, one to four keywords, assignment only to
   the source agent. Every keyword must appear in the source request: live, the model added

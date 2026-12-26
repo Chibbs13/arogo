@@ -427,6 +427,66 @@ def test_lessons_stay_out_of_later_context_and_start_without_it(api):
     assert all(not r["left_out"] for r in rows)
 
 
+def test_a_learned_skill_survives_restarts_without_its_evidence_reaching_another_provider(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    secret = "Ledger account 4471 belongs to Northwind."
+    with app(path) as client:
+        client.engine, client.store = client.app.state.engine, client.app.state.engine.store
+        run = finished(client.store, 0, request=f"{REQUEST} {secret}")
+        script(client, *lesson(run, description=secret))
+        learn(client, run).raise_for_status()  # Arogo is local, so nothing is confirmed.
+        pending = client.get("/skills").json()
+
+    with app(path, claude=External()) as client:  # Restarted; Arogo now uses another provider.
+        client.engine, client.store = client.app.state.engine, client.app.state.engine.store
+        consent = {
+            "provider": "claude",
+            "model": "deterministic-v1",
+            "profile_digest": client.engine.billing.digest(client.store.agent("arogo")),
+            "approve": True,
+            "share_context": True,
+        }
+        client.post("/agents/arogo/subscription-authorization", json=consent).raise_for_status()
+        choice = {"mode": "model", "provider": "claude", "model": "deterministic-v1"}
+        client.post("/agents/arogo/model", json=choice).raise_for_status()
+        requests = []
+
+        class Watching(External):
+            async def complete(self, request):
+                requests.append(request)
+                if request.messages[-1].role == "user":
+                    calls = (call("read_catalog"), call(EVIDENCE, run_id=run))
+                    return response(request, calls=calls)
+                return response(request, text="Finished.")
+
+        client.engine.providers["claude"] = Watching()
+
+        def chat():
+            requests.clear()
+            client.post("/agents/arogo/messages", json={"content": "Which skills are there?"})
+            sent = str([(r.messages, r.instructions, r.tools) for r in requests])
+            assert "ledger-rules@1" in sent  # The catalog was read and still names the skill.
+            assert secret not in sent and SKILL["instructions"] not in sent
+
+        chat()
+        skill, assignment = pending["revisions"][0], pending["assignments"][0]
+        decision = {"approve": True, "digest": skill["digest"]}
+        client.post("/skills/ledger-rules/revisions/1/decision", json=decision).raise_for_status()
+        client.post(
+            f"/skill-assignments/{assignment['id']}/decision", json={"approve": True}
+        ).raise_for_status()
+        chat()
+        assert client.get("/skills").json()["revisions"][0]["draft"]["description"] == secret
+
+    for _ in range(2):  # Restarted twice more, each time in a new conversation.
+        with app(path) as client:
+            client.post("/agents/pip/conversation/new").raise_for_status()
+            reply = client.post("/agents/pip/messages", json={"content": "A ledger question"})
+            assert client.get(f"/runs/{reply.json()['run_id']}").json()["skills"] == [
+                "ledger-rules@1"
+            ]
+
+
 def receipts(count, size, code=0):
     rows = []
     for number in range(count):

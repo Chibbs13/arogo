@@ -76,6 +76,33 @@ lessons compared it pays back its tokens after about four to five uses.
 `scripts/benchmark_tools.py`, three full runs: **42/42**, as before this change. 119 model and 92 tool
 calls, 226,420 input and 29,070 output tokens, 430 seconds (before: 118 and 91 calls, 414 seconds).
 
+## After the merge (2026-12-26)
+
+- **Migration of the real database:** backed up and compared first, then 10 to 11. Integrity and foreign
+  keys are clean. The only changed value is Arogo's profile, which gained `read_run_evidence`.
+- **Persistence, live and local:** an approved learned skill loaded on its topic in three server
+  starts out of three, each in a new conversation, and never on an unrelated question.
+- **Leak found and fixed:** `read_catalog` showed a learned skill's description, even while pending,
+  so evidence read by a local Arogo could reach an external provider in a later chat. A
+  regression with a fake external provider failed before the fix. No learned skill existed in the
+  real database.
+
+## Known issue: overly broad keywords
+
+One keyword loads a skill on every request containing it. In the final round 2 of 6 rule lessons
+used the workspace name `proj`, and a redundant lesson used "project". Such a skill adds context and
+may misdirect unrelated work. The operator sees the count on the card, but it is little help to a new
+user with few past requests.
+
+**Recommended before external beta, not implemented:** in a lesson, count one more kind of keyword
+as a correctable error: one that would also load the skill on another recent request to that agent
+from a *different* workspace, or that is on a short fixed list of general words ("project", "file",
+"module"). The host already has the requests and the workspace of each file or program call. A
+workspace name stays allowed when it separates the projects, and is refused when it does not.
+Agents with little history rely on the word list and the operator. Acceptance: write the failing
+cases first, then rerun the live lesson cases on new projects with separate workspaces as well as a
+shared one.
+
 ## Limits
 
 - Two projects, one task each and near-identical repeats: this shows help where a project has
