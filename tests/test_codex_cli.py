@@ -109,6 +109,7 @@ def test_restrictions_are_requested_and_mentions_escaped(fake):
     assert "$" not in text and "@" not in text
     assert json.loads(text)["content"] == "Use $canary and @C:/private.txt"
     assert "agents.enabled=false" in sent["argv"]
+    assert "include_permissions_instructions=false" in sent["argv"]
 
 
 @pytest.mark.parametrize(
@@ -186,6 +187,7 @@ RETRY = {"method": "error", "params": {"error": {"message": "x"}, "willRetry": T
         ({"calls": [("add", "not an object")]}, "provider_protocol"),
         ({"calls": [("add", {}), ("other", {})]}, "provider_protocol"),
         ({}, "provider_failed"),
+        ({"lookups": 4, "reply": REPLY}, "provider_failed"),
         ({"error": "unauthorized"}, "provider_login"),
         ({"error": "usageLimitExceeded"}, "usage_limit"),
         ({"error": {"httpConnectionFailed": {}}}, "provider_failed"),
@@ -199,7 +201,7 @@ def test_bad_turns_are_refused_and_not_retried(fake, turn, code):
 
 def test_parallel_calls_are_returned_unanswered(fake):
     calls = [("add", {"a": n}) for n in range(6)]
-    fake.set(turns=[{"calls": calls}])
+    fake.set(turns=[{"lookups": 1, "calls": calls}])
     response = asyncio.run(fake.provider.complete(request(tools=ADD_TOOL)))
     assert [(c.name, c.arguments) for c in response.tool_calls] == calls
     assert (response.finish_reason, response.usage.input_tokens) == ("tool_calls", 90)

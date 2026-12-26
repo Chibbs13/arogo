@@ -92,6 +92,9 @@ def turn(params):
         time.sleep(60)
     for extra in step.get("events", []):
         emit(extra)
+    for _ in range(step.get("lookups", 0)):
+        note("rawResponseItem/completed", item={"type": "custom_tool_call"})
+        note("rawResponse/completed")
     counts = {"inputTokens": 90, "cachedInputTokens": 30, "outputTokens": 9}
     counts |= {"reasoningOutputTokens": 2}
     if "calls" not in step or call_tools(step["calls"]):

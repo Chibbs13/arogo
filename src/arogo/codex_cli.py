@@ -37,7 +37,17 @@ LOCKED = [
     *("-c", "skills.include_instructions=false"),
     *("-c", "skills.bundled.enabled=false"),
     *("-c", "project_doc_max_bytes=0"),
+    # These notes describe Codex's own sandbox, which still applies. Left in, the model reads
+    # "only permits reading files" and declines to use Arogo's tools.
+    *("-c", "include_permissions_instructions=false"),
+    *("-c", "include_environment_context=false"),
 ]
+# Without this, the model often spends an extra request looking its tools up first.
+DIRECT = """
+
+Your tools are the functions described under `exec`. Call them there directly, one call per
+script; no lookup is needed. The host runs the call and gives you the result in the next turn."""
+MAX_REPLIES = 4  # Codex may ask its model again within one step; Arogo bounds that.
 # What Codex keeps visible. Each was tested to have no effect under the settings above; any
 # other name in a new version or model fails the safety check until it is reviewed.
 VISIBLE = {"exec", "wait", "request_user_input_async", "send_message_to_user_async"}
@@ -238,7 +248,9 @@ class CodexCli(SubscriptionCli):
                                 "ephemeral": True,
                                 "experimentalRawEvents": True,  # Says when a reply has ended.
                                 "environments": [],
-                                "baseInstructions": request.instructions + PROTOCOL,
+                                "baseInstructions": request.instructions
+                                + PROTOCOL
+                                + (DIRECT if request.tools else ""),
                                 "dynamicTools": [
                                     {"type": "function"} | tool for tool in listed(request)
                                 ],
@@ -315,6 +327,11 @@ class CodexCli(SubscriptionCli):
                 turn.streaming = True
         elif method == "rawResponse/completed":
             turn.streaming = False
+            turn.replies += 1
+            if turn.replies >= MAX_REPLIES and not turn.calls and not turn.texts:
+                raise ArogoError(
+                    "provider_failed", "Codex kept working without answering; it was stopped.", 502
+                )
         elif method == "item/agentMessage/delta":
             # Codex has no output limit. Even at 8 bytes per token this reply is over it.
             turn.received += len(params["delta"].encode())
