@@ -68,7 +68,8 @@ Checks, live results and limits: [learning-verification.md](learning-verificatio
 
 ## Exact next actions, in order
 
-1. Operator decides the learned-skill description fix (branch `learned-skill-privacy`).
+1. Operator decides PR #17, the learned-skill description fix (branch `learned-skill-privacy`).
+   After the merge, back up the real database and restart Arogo.
 2. Before external beta: the focused keyword check in
    [learning-verification.md](learning-verification.md), once approved.
 3. The operator reviews the next phase: agent-to-agent delegation or the UI overhaul. Neither has
@@ -78,6 +79,11 @@ The operator accepted the gaps listed in [providers-verification.md](providers-v
 on 2026-12-23. PR #11:
 updating the launcher while Arogo runs can no longer start it twice, and a second start is refused
 before it opens a database.
+
+Power loss on 2026-12-26, after PR #17 was pushed: no source, Git or database damage found. The real
+database passed integrity and foreign-key checks and matches its pre-migration backup apart from
+migration 011. All suites were rerun on PR #17: Windows 646 passed, 15 skipped; Linux 643 passed,
+18 skipped; browser 37 passed; Ruff, TypeScript and ESLint clean.
 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
