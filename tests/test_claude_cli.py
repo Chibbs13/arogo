@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from arogo.api import create_app
 from arogo.claude_cli import ClaudeCli
-from arogo.cli_codec import conversation, decode
+from arogo.cli_codec import conversation
 from arogo.cli_process import environment, find
 from arogo.cli_tools import answer
 from arogo.engine import Engine
@@ -195,15 +195,6 @@ def test_bad_output_is_refused_never_repaired(fake, turn, code):
     fake.set(turns=[turn])
     assert failure(fake.provider.complete(request(tools=ADD_TOOL))).code == code
     assert len(fake.requests()) == 1  # No automatic retry.
-
-
-@pytest.mark.parametrize(
-    "arguments", ["{", "[]", '{"a":1,"a":2}', '{"a":NaN}', "```json\n{}\n```", '{"a":1,}', 5]
-)
-def test_malformed_arguments_are_refused(arguments):
-    reply = {"content": "", "tool_calls": [{"name": "add", "arguments": arguments}]}
-    with pytest.raises(ArogoError, match="required format"):
-        decode(reply, request(tools=ADD_TOOL))
 
 
 def test_wrong_argument_types_reach_strict_validation(claude_engine, fake):

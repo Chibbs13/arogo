@@ -18,7 +18,7 @@ from arogo.models import Message, ModelPreference, SubscriptionApproval
 from arogo.providers import DeterministicProvider, Request
 from arogo.tools import default_registry
 
-REPLY = {"content": "Hello."}
+REPLY = "Hello."
 ADD_TOOL = ({"name": "add", "description": "", "parameters": {"type": "object"}},)
 NO_CREDITS = {"hasCredits": False, "unlimited": False, "balance": "0"}
 
@@ -67,8 +67,7 @@ def failure(awaitable) -> ArogoError:
 
 
 def test_tool_call_runs_through_arogo(store, fake):
-    call = {"content": "", "tool_calls": [{"name": "add", "arguments": '{"a":2,"b":3}'}]}
-    fake.set(turns=[{"reply": call}, {"reply": {"content": "Five.", "tool_calls": []}}])
+    fake.set(turns=[{"calls": [("add", {"a": 2, "b": 3})]}, {"reply": "Five."}])
     providers = {"deterministic": DeterministicProvider(), "codex": fake.provider}
     engine = Engine(store, providers, default_registry())
     digest = engine.billing.digest(store.agent("pip"))
@@ -100,15 +99,17 @@ def test_tool_call_runs_through_arogo(store, fake):
 
 
 def test_restrictions_are_requested_and_mentions_escaped(fake):
-    asyncio.run(fake.provider.complete(request("Use $canary and @C:/private.txt")))
+    asyncio.run(fake.provider.complete(request("Use $canary and @C:/private.txt", ADD_TOOL)))
     sent = fake.requests()[0]
     thread = sent["thread"]
     assert (thread["approvalPolicy"], thread["sandbox"]) == ("never", "read-only")
+    assert [t["name"] for t in thread["dynamicTools"]] == ["add"]
     assert thread["environments"] == [] and thread["ephemeral"] is True
     text = sent["turn"]["input"][0]["text"]
     assert "$" not in text and "@" not in text
     assert json.loads(text)["content"] == "Use $canary and @C:/private.txt"
     assert "agents.enabled=false" in sent["argv"]
+    assert "include_permissions_instructions=false" in sent["argv"]
 
 
 @pytest.mark.parametrize(
@@ -116,6 +117,7 @@ def test_restrictions_are_requested_and_mentions_escaped(fake):
     [
         {"leaked_tools": ["spawn_agent"]},
         {"leaked_exec_tools": ["exec_command"]},
+        {"runs_tools_itself": True},
     ],
 )
 def test_unknown_visible_tool_fails_the_safety_check(fake, unsafe):
@@ -181,9 +183,11 @@ RETRY = {"method": "error", "params": {"error": {"message": "x"}, "willRetry": T
         ({"events": [REROUTE], "reply": REPLY}, "provider_policy"),
         ({"events": [RETRY], "reply": REPLY}, "provider_failed"),
         ({"events": [[]], "reply": REPLY}, "provider_protocol"),
-        ({"reply": "not json"}, "provider_protocol"),
-        ({"reply": '{"content":"a","content":"b"}'}, "provider_protocol"),
-        ({}, "provider_protocol"),
+        ({"calls": [("delete_everything", {})]}, "provider_protocol"),
+        ({"calls": [("add", "not an object")]}, "provider_protocol"),
+        ({"calls": [("add", {}), ("other", {})]}, "provider_protocol"),
+        ({}, "provider_failed"),
+        ({"lookups": 4, "reply": REPLY}, "provider_failed"),
         ({"error": "unauthorized"}, "provider_login"),
         ({"error": "usageLimitExceeded"}, "usage_limit"),
         ({"error": {"httpConnectionFailed": {}}}, "provider_failed"),
@@ -191,8 +195,22 @@ RETRY = {"method": "error", "params": {"error": {"message": "x"}, "willRetry": T
 )
 def test_bad_turns_are_refused_and_not_retried(fake, turn, code):
     fake.set(turns=[turn])
-    assert failure(fake.provider.complete(request())).code == code
+    assert failure(fake.provider.complete(request(tools=ADD_TOOL))).code == code
     assert len(fake.requests()) == 1
+
+
+def test_parallel_calls_are_returned_unanswered(fake):
+    calls = [("add", {"a": n}) for n in range(6)]
+    fake.set(turns=[{"lookups": 1, "calls": calls}])
+    response = asyncio.run(fake.provider.complete(request(tools=ADD_TOOL)))
+    assert [(c.name, c.arguments) for c in response.tool_calls] == calls
+    assert (response.finish_reason, response.usage.input_tokens) == ("tool_calls", 90)
+
+
+def test_oversized_tool_call_is_not_run(fake):
+    fake.set(turns=[{"calls": [("add", {"a": "x" * 9_000})]}])
+    response = asyncio.run(fake.provider.complete(request(tools=ADD_TOOL)))
+    assert (response.finish_reason, response.tool_calls) == ("length", ())
 
 
 def test_oversized_reply_is_interrupted(fake):

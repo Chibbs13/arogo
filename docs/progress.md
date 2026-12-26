@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #11. Updated 2026-12-23.
+`main` includes PR #13. Updated 2026-12-25.
 
 ## Direction (accepted 2026-12-21)
 
@@ -48,8 +48,10 @@ working software artifact on its own.
 ## Current milestone: cross-provider validation
 
 Ollama and Claude are validated live, including mixed setups:
-[providers-verification.md](providers-verification.md). **Codex has not answered a live request.**
-Claude requests used: 134 of 150.
+[providers-verification.md](providers-verification.md). Codex now passes the short live checks,
+after moving to native tool listing, and one short mixed run with Claude passed in both directions.
+Its engineering demonstrations have **not** run: about 149 of 150 Codex requests are used
+(139 of 150 for Claude).
 
 ## Roadmap order (operator decision, 2026-12-23)
 
@@ -65,9 +67,8 @@ Claude requests used: 134 of 150.
 
 ## Exact next actions, in order
 
-1. From 2026-12-26: operator connects ChatGPT in the Providers panel, then run
-   [codex-live-plan.md](codex-live-plan.md) (at most 150 requests).
-2. One mixed run with an agent on Claude beside one on Codex; finish the cross-provider table.
+1. Operator reviews the Codex change and decides on more Codex requests.
+2. With them, run steps 7 and 8 of [codex-live-plan.md](codex-live-plan.md).
 3. Operator decides that provider integration is stable; then implement
    [learning-plan.md](learning-plan.md) from step 2. Its decisions are made and its local
    feasibility experiment is done.
