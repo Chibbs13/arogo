@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #14. Updated 2026-12-26.
+`main` includes PR #15. Updated 2026-12-26.
 
 ## Direction (accepted 2026-12-21)
 
@@ -45,12 +45,14 @@ working software artifact on its own.
 - PR #9 (`2da3392`): provider configuration UI: Providers panel and one provider, model and
   consent control per agent.
 
-## Current milestone: cross-provider validation
+- PR #8 to #15: providers validated live (Ollama, Claude, Codex, mixed setups) and accepted by the
+  operator on 2026-12-26. See [providers-verification.md](providers-verification.md).
 
-Ollama, Claude and Codex are validated live, including the engineering demonstration on each and
-mixed setups: [providers-verification.md](providers-verification.md). PR #14 moved Codex to
-native tool listing. The safety check now also refuses a Codex version that stops sending the
-internal events Arogo relies on ([architecture.md](architecture.md)).
+## Current milestone: adaptive learning (branch `adaptive-learning`)
+
+Contract: [learning-plan.md](learning-plan.md). Implemented: migration 011, `read_run_evidence`,
+the lesson route and checks, the "Learn from this" control, and source, reach and results on skills.
+Checks, live results and limits: [learning-verification.md](learning-verification.md).
 
 ## Roadmap order (operator decision, 2026-12-23)
 
@@ -66,10 +68,9 @@ internal events Arogo relies on ([architecture.md](architecture.md)).
 
 ## Exact next actions, in order
 
-1. Operator reviews the final validation results and decides whether provider integration is
-   stable.
-2. Only then implement [learning-plan.md](learning-plan.md) from step 2. Its decisions are made
-   and its local feasibility experiment is done.
+1. Operator reviews and decides the adaptive learning pull request.
+2. After the merge, back up the real database and restart Arogo; it migrates from schema 10 to 11.
+3. The operator decides what comes next: the UI overhaul or delegation. Neither has started.
 
 The operator accepted the gaps listed in [providers-verification.md](providers-verification.md)
 on 2026-12-23. PR #11:

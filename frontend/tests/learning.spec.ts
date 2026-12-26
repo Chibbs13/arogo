@@ -71,5 +71,7 @@ test('sending another agent’s work to an external provider needs its own confi
     await page.getByRole('button', { name: 'Learn from this' }).click();
     await confirm.getByRole('button', { name: 'Send to Claude and learn' }).click();
     await expect.poll(() => sent).toEqual([{ share_with: 'claude' }]);
+    // The page may be refreshing its models; let that finish before the server stops.
+    await page.unrouteAll({ behavior: 'wait' });
   } finally { await server.close(); }
 });
