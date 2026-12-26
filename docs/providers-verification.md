@@ -54,6 +54,42 @@ In the real app, on a copy of a real database: Arogo used `sonnet`, then `haiku`
 `qwen3:4b` was moved to `sonnet`, kept it after a reload, and went back to its local model without
 changing Arogo's choice. Each reply's recorded provider and model matched the choice.
 
+## Live: Codex (`gpt-6-luna`, 2026-12-25)
+
+ChatGPT Plus, signed in through Codex's own browser page. API spending $0. Attempts were fixed
+beforehand; every attempt is listed.
+
+| Check | JSON reply | Native tools, first version | Native tools, final | Time |
+|---|---|---|---|---|
+| Conversation, two messages | 5/5 | 5/5 | not repeated | 6-8 s |
+| Tool call through the gateway | 5/5 | 2/5 | 5/5 | 6-7 s |
+| Arogo creates an agent | 3/5 | - | 5/5 | 14-15 s |
+| Create and edit a file | 0/3 | 1/3 | 3/3 | 16-18 s |
+| Outside the workspace is refused | 0/1 (never tried) | - | 1/1 | 7 s |
+| Stop during a reply, then next message | 1/1 | - | 1/1 | - |
+
+One smoke test (conversation) also passed first. In the "final" column only file work ran
+after the last change, which removed Codex's sandbox notes. The mixed run below repeated agent
+creation and a tool call once each after it.
+
+What failed, and why:
+
+- **JSON reply:** the model said its tools were unavailable, since Codex's own list omitted them.
+- **2/5 tool calls:** two replies were refused because Arogo ended the turn before Codex reported
+  usage; reproduced offline and fixed. In the third the model repeated the same call.
+- **1/3 file work:** the model ended its reply without the needed call. The likely cause is Codex's
+  "only permits reading files" note; without it 3/3 passed. The failed replies were not kept.
+- **Hidden requests:** Codex sometimes asked its model twice within one step, mostly to look up
+  its tools. About 149 requests were used: the part before counting was fixed is estimated from
+  token counts (104 steps, about 129 requests).
+
+**Mixed Claude and Codex**, one application, one short attempt each way (5 requests per provider):
+
+| Arogo | Specialist | Creates an agent | Tool call |
+|---|---|---|---|
+| Claude Haiku | Codex `gpt-6-luna` | pass, 9.5 s | pass, 6.5 s |
+| Codex `gpt-6-luna` | Claude Haiku | pass, 13.6 s | pass, 2.6 s |
+
 ## Real programs against a fake local model (no account or allowance used)
 
 - Safety check passed: Claude Code (Windows), Codex 0.179.0 (Windows) and 0.177.4 (Linux).
@@ -70,10 +106,11 @@ A copy of the real database migrated with every row unchanged.
 
 ## Not verified
 
-- Any live Codex request (see [codex-live-plan.md](codex-live-plan.md)). Its tool requests still use the JSON reply that failed on Claude.
+- The engineering demonstration with Codex, any Codex model except `gpt-6-luna`, and Codex live
+  on Linux.
 - Detecting paid extra usage on Claude: the field is not in the documentation, so keep extra usage
   turned off in the Claude account.
 - Claude Code on Linux, live quota exhaustion, a sign-in that expires while in use (a missing one is
-  tested), longer work on `opus`, and one agent on Claude beside another on Codex.
+  tested), longer work on `opus`.
 - `fable`: whether every plan includes it without usage credits could not be confirmed, so no
   request was sent.
