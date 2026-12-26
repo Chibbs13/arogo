@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #13. Updated 2026-12-25.
+`main` includes PR #14. Updated 2026-12-26.
 
 ## Direction (accepted 2026-12-21)
 
@@ -47,11 +47,10 @@ working software artifact on its own.
 
 ## Current milestone: cross-provider validation
 
-Ollama and Claude are validated live, including mixed setups:
-[providers-verification.md](providers-verification.md). Codex now passes the short live checks,
-after moving to native tool listing, and one short mixed run with Claude passed in both directions.
-Its engineering demonstrations have **not** run: about 149 of 150 Codex requests are used
-(139 of 150 for Claude).
+Ollama, Claude and Codex are validated live, including the engineering demonstration on each and
+mixed setups: [providers-verification.md](providers-verification.md). PR #14 moved Codex to
+native tool listing. The safety check now also refuses a Codex version that stops sending the
+internal events Arogo relies on ([architecture.md](architecture.md)).
 
 ## Roadmap order (operator decision, 2026-12-23)
 
@@ -67,14 +66,13 @@ Its engineering demonstrations have **not** run: about 149 of 150 Codex requests
 
 ## Exact next actions, in order
 
-1. Operator reviews the Codex change and decides on more Codex requests.
-2. With them, run steps 7 and 8 of [codex-live-plan.md](codex-live-plan.md).
-3. Operator decides that provider integration is stable; then implement
-   [learning-plan.md](learning-plan.md) from step 2. Its decisions are made and its local
-   feasibility experiment is done.
+1. Operator reviews the final validation results and decides whether provider integration is
+   stable.
+2. Only then implement [learning-plan.md](learning-plan.md) from step 2. Its decisions are made
+   and its local feasibility experiment is done.
 
 The operator accepted the gaps listed in [providers-verification.md](providers-verification.md)
-on 2026-12-23. The 16 remaining Claude requests are kept for the mixed run. PR #11:
+on 2026-12-23. PR #11:
 updating the launcher while Arogo runs can no longer start it twice, and a second start is refused
 before it opens a database.
 

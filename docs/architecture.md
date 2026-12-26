@@ -987,9 +987,22 @@ never repaired or retried.
   exist, so with the JSON reply `gpt-6-luna` often answered that its tools were unavailable.
   The agent's tools are now Codex `dynamicTools`, which only the host can run. Arogo never
   answers a call: once the reply has finished streaming it interrupts the turn and passes the
-  calls to the engine as data. Knowing that the reply has finished relies on
-  `experimentalRawEvents`, an app-server option OpenAI marks for internal use. If it goes away,
-  tool calls lose their usage report and are refused, not run.
+  calls to the engine as data.
+- **Internal Codex dependency.** Knowing that a reply has finished, and counting the requests
+  within a step, relies on `experimentalRawEvents`, an app-server option OpenAI marks "for
+  internal use only". It can change or go in any Codex release, and Codex updates itself outside
+  Arogo's control. Tested offline with the real program (2026-12-26):
+
+  | If a Codex version... | Then |
+  |---|---|
+  | rejects the option | the safety check fails; that version is disabled |
+  | accepts it but sends no raw events | same. Before 2026-12-26 this passed, silently losing the request bound |
+
+  Disabled means that no conversation is sent, agents set to ChatGPT get a clear error, and nothing falls
+  back to another provider. Agents, histories and other providers are unaffected. Recovery is
+  an adapter update, or an operator choosing another provider. The check repeats whenever the
+  program file changes and after each Arogo restart. It cannot notice a change that OpenAI makes
+  on its servers without a new program.
 - Codex's notes about its own sandbox are turned off, because "only permits reading files" made
   the model decline Arogo's file tools. The sandbox itself is unchanged and still checked. Codex
   may ask its model again within one step; Arogo stops a step after four such requests.

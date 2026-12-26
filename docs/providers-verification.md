@@ -90,6 +90,40 @@ What failed, and why:
 | Claude Haiku | Codex `gpt-6-luna` | pass, 9.5 s | pass, 6.5 s |
 | Codex `gpt-6-luna` | Claude Haiku | pass, 13.6 s | pass, 2.6 s |
 
+## Live: final Codex checks on merged `main` (`f6f3908`, 2026-12-26)
+
+Operator approved 60 more requests, internal ones included; 50 were used (one was internal). Every request
+was counted as Codex reported it, with a hard stop before the limit. No attempt failed or was
+repeated. API spending $0; the plan's weekly window went from 3% to 4%.
+
+| Check | Model | Passed | Time |
+|---|---|---|---|
+| Demonstration: local Arogo, Codex specialist | `gpt-6.2-sol` | 2/2 | build 46-48 s, resume 24-39 s |
+| Demonstration: Arogo on Codex, local specialist | `gpt-6-luna` | 1/1 | creation 13 s |
+| Conversation; agent creation; outside workspace refused | `gpt-6-luna` | 1/1 each | 8, 15, 6 s |
+| Tool call | `gpt-6-luna` | 3/3 | 7 s |
+| File create and edit | `gpt-6-luna` | 1/1 | 18 s |
+| Stop, then next message | `gpt-6-luna` | 1/1 | program ended at once |
+
+The demonstrations used 11, 9 and 3 Codex steps and ran in parallel, so times are approximate.
+File work, the last two tool calls, Stop and the table below ran with the stricter safety check
+described in [architecture.md](architecture.md); it does not change how a turn runs.
+
+**Mixed Claude and Codex, both directions** (`haiku` and `gpt-6-luna`, one attempt each way;
+7 requests per provider):
+
+| Check | Arogo on Claude | Arogo on Codex |
+|---|---|---|
+| Arogo creates a specialist, active only after approval | pass, 9.8 s | pass, 14.5 s |
+| It is refused the other provider until the operator consents, then works there | pass | pass |
+| A secret told to one agent never appears in requests to the other provider | pass | pass |
+| An agent without a workspace grant is shown no file tools | pass | pass |
+| The specialist is refused a path outside its workspace; nothing written | pass | pass |
+
+This is not agent-to-agent delegation, which does not exist yet (roadmap step 4).
+
+Totals: Codex about 199 of 210 approved requests, Claude 146 of 150.
+
 ## Real programs against a fake local model (no account or allowance used)
 
 - Safety check passed: Claude Code (Windows), Codex 0.179.0 (Windows) and 0.177.4 (Linux).
@@ -106,8 +140,8 @@ A copy of the real database migrated with every row unchanged.
 
 ## Not verified
 
-- The engineering demonstration with Codex, any Codex model except `gpt-6-luna`, and Codex live
-  on Linux.
+- Codex models other than `gpt-6-luna` and `gpt-6.2-sol`, Codex live on Linux, and work longer
+  than the demonstration.
 - Detecting paid extra usage on Claude: the field is not in the documentation, so keep extra usage
   turned off in the Claude account.
 - Claude Code on Linux, live quota exhaustion, a sign-in that expires while in use (a missing one is

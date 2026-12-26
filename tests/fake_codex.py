@@ -20,6 +20,8 @@ def emit(message):
 
 
 def note(method, **params):
+    if method.startswith("rawResponse") and state.get("no_raw_events"):
+        return
     emit({"method": method, "params": params})
 
 
@@ -74,7 +76,9 @@ def lockdown_turn(model, prompt):
     inner = json.dumps(["apply_patch", *listed, *state.get("leaked_exec_tools", [])])
     output = [{"text": "Output:\n"}, {"text": inner if "ALL_TOOLS" in first else "refused"}]
     result = {"type": "custom_tool_call_output", "output": output}
+    note("rawResponse/completed")
     model_request({"model": model, "input": [tools, result]})
+    note("rawResponse/completed")
     item("agentMessage", text="ok")
     return "completed"
 

@@ -118,9 +118,10 @@ def test_restrictions_are_requested_and_mentions_escaped(fake):
         {"leaked_tools": ["spawn_agent"]},
         {"leaked_exec_tools": ["exec_command"]},
         {"runs_tools_itself": True},
+        {"no_raw_events": True},  # Arogo could no longer count requests within a step.
     ],
 )
-def test_unknown_visible_tool_fails_the_safety_check(fake, unsafe):
+def test_unsafe_program_fails_the_safety_check(fake, unsafe):
     fake.set(**unsafe)
     assert failure(fake.provider.complete(request())).code == "provider_policy"
     assert fake.requests() == []
