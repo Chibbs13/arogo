@@ -167,6 +167,8 @@ class CodexCli(SubscriptionCli):
                 if (
                     # A sub-agent would add requests; a call to Arogo ends the turn at one.
                     len(bodies) != (1 if accepted else 2)
+                    # Without Codex's raw events, requests within a step cannot be bounded.
+                    or turn.replies != len(bodies)
                     or turn.texts != ([] if accepted else ["ok"])
                     or [(c.name, c.arguments) for c in turn.calls] != list(accepted)
                     or "CANARY-CONTENT" in json.dumps(bodies)
