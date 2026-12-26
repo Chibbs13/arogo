@@ -26,6 +26,10 @@ Steps 7 and 8 use `frontend/tests/workspace.live.spec.ts` with `AROGO_SUBSCRIPTI
 `AROGO_LIVE_SUBSCRIPTION=forge:codex:MAIN` or `arogo:codex:SMALL`, `AROGO_LIVE_LEDGER` and
 `AROGO_LIVE_MAX_REQUESTS=150`.
 
+**Outcome, 2026-12-25.** Steps 1 to 6 pass after the change below; steps 7 and 8 have not run,
+because the request cap was reached. See [providers-verification.md](providers-verification.md).
+The rule was applied at step 3, not step 2: step 2 passed 5 of 5, then the same method failed.
+
 **Decision rule.** Codex still requests tools through a JSON reply, the method that failed on
 Claude. If step 2 passes fewer than 5 of 5 because of the reply format, stop after step 2. Do not
 loosen validation or add retries: move Codex to native tool listing, pass the safety check

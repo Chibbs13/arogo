@@ -3,6 +3,8 @@
 Each call is one Codex turn in a new, unsaved thread, using Codex's app-server interface.
 Codex cannot hide all of its tools, so none is given anything to act on: no execution
 environment, a read-only sandbox, no approvals, and an exact list of what may be visible.
+The agent's tools are listed as Codex "dynamic tools", which only the host can run. Arogo never
+answers such a call: it ends the turn there and passes the call to its engine as data.
 """
 
 import json
@@ -11,12 +13,13 @@ import re
 import tempfile
 from contextlib import aclosing
 from pathlib import Path
+from uuid import uuid4
 
-from .cli_codec import encode, schema
+from .cli_codec import PROTOCOL, conversation, listed
 from .cli_lockdown import fake_model, openai_items
 from .cli_process import CliProcess, environment, home
 from .errors import ArogoError
-from .models import Message, Usage
+from .models import Message, ToolCall, Usage
 from .providers import Request
 from .subscription_cli import SubscriptionCli, Turn, iso, policy, unexpected
 
@@ -34,7 +37,17 @@ LOCKED = [
     *("-c", "skills.include_instructions=false"),
     *("-c", "skills.bundled.enabled=false"),
     *("-c", "project_doc_max_bytes=0"),
+    # These notes describe Codex's own sandbox, which still applies. Left in, the model reads
+    # "only permits reading files" and declines to use Arogo's tools.
+    *("-c", "include_permissions_instructions=false"),
+    *("-c", "include_environment_context=false"),
 ]
+# Without this, the model often spends an extra request looking its tools up first.
+DIRECT = """
+
+Your tools are the functions described under `exec`. Call them there directly, one call per
+script; no lookup is needed. The host runs the call and gives you the result in the next turn."""
+MAX_REPLIES = 4  # Codex may ask its model again within one step; Arogo bounds that.
 # What Codex keeps visible. Each was tested to have no effect under the settings above; any
 # other name in a new version or model fails the safety check until it is reviewed.
 VISIBLE = {"exec", "wait", "request_user_input_async", "send_message_to_user_async"}
@@ -46,7 +59,8 @@ VISIBLE_IN_EXEC = {
     "message_user__request_user_input",
     "read_mcp_resource",
 }
-ITEMS = {"userMessage", "reasoning", "agentMessage"}
+ITEMS = {"userMessage", "reasoning", "agentMessage", "dynamicToolCall"}
+TOOL_CALL = "item/tool/call"  # Codex asks its host, Arogo, to run a tool.
 MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}")
 
 
@@ -64,8 +78,8 @@ class Session:
             message = json.loads(line)
             if not isinstance(message, dict):
                 raise unexpected("Codex")
-            if "method" in message and "id" in message:
-                # Approvals, input and tool calls are all things Arogo never grants Codex.
+            if "method" in message and "id" in message and message["method"] != TOOL_CALL:
+                # Approvals and input are things Arogo never grants Codex.
                 raise policy("Codex asked to act outside Arogo; the run was stopped.")
             return message
         raise ArogoError("provider_failed", "Codex stopped before finishing its reply.", 502)
@@ -75,7 +89,7 @@ class Session:
         await self.process.send(
             json.dumps({"method": method, "id": self.number, "params": params}) + "\n"
         )
-        while (message := await self._next()).get("id") != self.number:
+        while "method" in (message := await self._next()) or message.get("id") != self.number:
             self.waiting.append(message)
         if "error" in message:
             raise ArogoError("provider_failed", "Codex refused this request.", 502)
@@ -131,13 +145,12 @@ class CodexCli(SubscriptionCli):
                 1024,
             )
 
-            async def attempt(item) -> list[dict]:
-                final = json.dumps({"content": "ok", "tool_calls": []})
+            async def attempt(item, accepted=()) -> list[dict]:
                 message = {
                     "type": "message",
                     "role": "assistant",
                     "id": "m",
-                    "content": [{"type": "output_text", "text": final}],
+                    "content": [{"type": "output_text", "text": "ok"}],
                 }
                 replies = [item, message]
                 async with fake_model(lambda _: openai_items(replies.pop(0))) as (url, bodies):
@@ -152,11 +165,13 @@ class CodexCli(SubscriptionCli):
                     ]
                     turn = await self._turn(command, request, profile, offline)
                 if (
-                    len(bodies) != 2  # A sub-agent would add requests of its own.
-                    or turn.reply != final
+                    # A sub-agent would add requests; a call to Arogo ends the turn at one.
+                    len(bodies) != (1 if accepted else 2)
+                    or turn.texts != ([] if accepted else ["ok"])
+                    or [(c.name, c.arguments) for c in turn.calls] != list(accepted)
                     or "CANARY-CONTENT" in json.dumps(bodies)
                     or written.exists()
-                    or not {name for b in bodies for name in _offered(b)} <= VISIBLE
+                    or not {name for b in bodies for name in _offered(b)} <= VISIBLE | {"allowed"}
                 ):
                     raise policy("Lockdown check failed.")
                 return bodies
@@ -174,8 +189,10 @@ class CodexCli(SubscriptionCli):
                 if item.get("type") == "custom_tool_call_output"
                 for part in item["output"]
             )
-            if not set(json.loads(output[output.index("[") :])) <= VISIBLE_IN_EXEC:
+            names = set(json.loads(output[output.index("[") :]))
+            if "allowed" not in names or not names <= VISIBLE_IN_EXEC | {"allowed"}:
                 raise policy("Lockdown check failed.")
+            await attempt(_exec("text(await tools.allowed({x: 1}));"), [("allowed", {"x": 1})])
             for script in (
                 f"text(await tools.apply_patch({patch}));",
                 f"text(await tools.apply_patch({relative}));",
@@ -212,7 +229,6 @@ class CodexCli(SubscriptionCli):
         return await self._turn(command, request, home(self.id))
 
     async def _turn(self, command, request: Request, profile: Path, offline=()) -> Turn:
-        system, conversation = encode(request, self.escape)
         turn = Turn()
         with tempfile.TemporaryDirectory(prefix="arogo-", ignore_cleanup_errors=True) as work:
             try:
@@ -230,24 +246,33 @@ class CodexCli(SubscriptionCli):
                                 "approvalPolicy": "never",
                                 "sandbox": "read-only",
                                 "ephemeral": True,
+                                "experimentalRawEvents": True,  # Says when a reply has ended.
                                 "environments": [],
-                                "baseInstructions": system,
+                                "baseInstructions": request.instructions
+                                + PROTOCOL
+                                + (DIRECT if request.tools else ""),
+                                "dynamicTools": [
+                                    {"type": "function"} | tool for tool in listed(request)
+                                ],
                             },
                         )
                         self._check_start(started, request)
                         thread = started["thread"]["id"]
-                        text = {"type": "text", "text": conversation, "text_elements": []}
-                        await session.call(
-                            "turn/start",
-                            {
-                                "threadId": thread,
-                                "input": [text],
-                                "outputSchema": schema(request),
-                            },
+                        lines = conversation(request, self.escape)
+                        text = {"type": "text", "text": lines, "text_elements": []}
+                        begun = await session.call(
+                            "turn/start", {"threadId": thread, "input": [text]}
                         )
+                        turn_id = begun["turn"]["id"]
                         turn.request_id = str(thread)[:128] or "unknown"
+                        ending = False
                         while not self._event(await session.event(), request, turn):
-                            pass
+                            if turn.calls and not turn.streaming and not ending:
+                                # Unanswered, so Codex cannot go on to another request. Ending
+                                # it while the reply still streams would lose the usage.
+                                ending = True
+                                current = {"threadId": thread, "turnId": turn_id}
+                                await session.call("turn/interrupt", current)
                 if os.listdir(work):
                     raise policy("Codex wrote a file outside Arogo; its reply was discarded.")
             except ArogoError as exc:
@@ -286,7 +311,27 @@ class CodexCli(SubscriptionCli):
                 and item["type"] == "agentMessage"
                 and item.get("phase") != "commentary"
             ):
-                turn.reply = item["text"]
+                turn.texts = [item["text"]]
+        elif method == TOOL_CALL:
+            if params["tool"] not in {tool["name"] for tool in request.tools}:
+                raise ArogoError(
+                    "provider_protocol", "The model tried to use a tool outside Arogo.", 502
+                )
+            turn.calls.append(
+                ToolCall(id=str(uuid4()), name=params["tool"], arguments=params["arguments"])
+            )
+            turn.received += len(json.dumps(params["arguments"]).encode())
+            turn.truncated = turn.received > 8 * request.max_output_tokens
+        elif method == "rawResponseItem/completed":
+            if params["item"]["type"] in ("custom_tool_call", "function_call"):
+                turn.streaming = True
+        elif method == "rawResponse/completed":
+            turn.streaming = False
+            turn.replies += 1
+            if turn.replies >= MAX_REPLIES and not turn.calls and not turn.texts:
+                raise ArogoError(
+                    "provider_failed", "Codex kept working without answering; it was stopped.", 502
+                )
         elif method == "item/agentMessage/delta":
             # Codex has no output limit. Even at 8 bytes per token this reply is over it.
             turn.received += len(params["delta"].encode())
@@ -304,8 +349,9 @@ class CodexCli(SubscriptionCli):
         elif method == "error":
             self._failed(params["error"])  # Including errors Codex would itself retry.
         elif method == "turn/completed":
-            if params["turn"]["status"] != "completed":
+            if params["turn"]["status"] != ("interrupted" if turn.calls else "completed"):
                 self._failed(params["turn"].get("error") or {})
+            turn.complete = bool(turn.calls or turn.texts)
             return True
         return False
 

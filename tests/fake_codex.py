@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -34,24 +35,54 @@ def model_request(body):
         return response.read().decode()
 
 
+def call_tools(calls):
+    """Ask the host to run tools while the reply is still arriving, as Codex does.
+
+    Returns whether the host let the reply finish; Codex reports no usage otherwise.
+    """
+    note("rawResponseItem/completed", item={"type": "custom_tool_call"})
+    for number, (tool, arguments) in enumerate(calls):
+        # Codex numbers its own requests from 0, so they can equal the host's numbers.
+        params = {"threadId": "t1", "turnId": "u1", "callId": "c", "tool": tool}
+        emit(
+            {"method": "item/tool/call", "id": number, "params": params | {"arguments": arguments}}
+        )
+    lines = []
+    reader = threading.Thread(target=lambda: lines.append(sys.stdin.readline()))
+    reader.start()
+    reader.join(0.2)
+    finished = not lines
+    if finished:
+        note("rawResponse/completed")
+    reader.join()
+    message = json.loads(lines[0])
+    assert message["method"] == "turn/interrupt" and message["params"]["turnId"] == "u1"
+    emit({"id": message["id"], "result": {}})
+    return finished
+
+
 def lockdown_turn(model, prompt):
     names = ["exec", "wait", *state.get("leaked_tools", [])]
     tools = {"type": "additional_tools", "tools": [{"name": n} for n in names]}
     if state.get("expands_skills") and "$canary" in prompt:
         prompt += "CANARY-CONTENT"
     first = model_request({"model": model, "input": [tools, {"text": prompt}]})
-    inner = json.dumps(["apply_patch", *state.get("leaked_exec_tools", [])])
+    if "tools.allowed(" in first and not state.get("runs_tools_itself"):
+        call_tools([("allowed", {"x": 1})])
+        return "interrupted"
+    listed = [t["name"] for t in thread["dynamicTools"]]
+    inner = json.dumps(["apply_patch", *listed, *state.get("leaked_exec_tools", [])])
     output = [{"text": "Output:\n"}, {"text": inner if "ALL_TOOLS" in first else "refused"}]
     result = {"type": "custom_tool_call_output", "output": output}
     model_request({"model": model, "input": [tools, result]})
-    item("agentMessage", text=json.dumps({"content": "ok", "tool_calls": []}))
+    item("agentMessage", text="ok")
+    return "completed"
 
 
 def turn(params):
     text = params["input"][0]["text"]
     if offline:
-        lockdown_turn(thread["model"], text)
-        note("turn/completed", turn={"status": "completed"})
+        note("turn/completed", turn={"status": lockdown_turn(thread["model"], text)})
         return
     with (HERE / "requests.jsonl").open("a") as log:
         log.write(json.dumps({"thread": thread, "turn": params, "argv": sys.argv[1:]}) + "\n")
@@ -61,13 +92,18 @@ def turn(params):
         time.sleep(60)
     for extra in step.get("events", []):
         emit(extra)
+    for _ in range(step.get("lookups", 0)):
+        note("rawResponseItem/completed", item={"type": "custom_tool_call"})
+        note("rawResponse/completed")
     counts = {"inputTokens": 90, "cachedInputTokens": 30, "outputTokens": 9}
-    note("thread/tokenUsage/updated", tokenUsage={"total": counts | {"reasoningOutputTokens": 2}})
+    counts |= {"reasoningOutputTokens": 2}
+    if "calls" not in step or call_tools(step["calls"]):
+        note("thread/tokenUsage/updated", tokenUsage={"total": counts})
     if "reply" in step:
-        reply = step["reply"]
-        item("agentMessage", text=reply if isinstance(reply, str) else json.dumps(reply))
+        item("agentMessage", text=step["reply"])
     error = {"message": "x", "codexErrorInfo": step["error"]} if "error" in step else None
-    note("turn/completed", turn={"status": "failed" if error else "completed", "error": error})
+    status = "failed" if error else "interrupted" if "calls" in step else "completed"
+    note("turn/completed", turn={"status": status, "error": error})
 
 
 for line in sys.stdin:
@@ -98,6 +134,8 @@ for line in sys.stdin:
             "sandbox": {"type": "readOnly", "networkAccess": False},
             "instructionSources": [],
         } | ({} if offline else state.get("started", {}))
+    elif method == "turn/start":
+        result = {"turn": {"id": "u1"}}
     emit({"id": message["id"], "result": result})
     if method == "account/login/start":
         time.sleep(0.3)

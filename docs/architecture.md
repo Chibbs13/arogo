@@ -982,10 +982,20 @@ never repaired or retried.
   agent's tools with their schemas. Claude Code is denied permission to run them, the turn ends
   after one model request, and Arogo reads the requested call as data. The first design asked
   for calls inside a JSON reply; live, Claude Haiku ignored that in 12 of 13 requests and called
-  the tool directly with untyped arguments. Codex still uses the JSON reply, untested live.
+  the tool directly with untyped arguments.
+- **Codex tool requests are native too** (2026-12-25). Codex tells its model exactly which tools
+  exist, so with the JSON reply `gpt-6-luna` often answered that its tools were unavailable.
+  The agent's tools are now Codex `dynamicTools`, which only the host can run. Arogo never
+  answers a call: once the reply has finished streaming it interrupts the turn and passes the
+  calls to the engine as data. Knowing that the reply has finished relies on
+  `experimentalRawEvents`, an app-server option OpenAI marks for internal use. If it goes away,
+  tool calls lose their usage report and are refused, not run.
+- Codex's notes about its own sandbox are turned off, because "only permits reading files" made
+  the model decline Arogo's file tools. The sandbox itself is unchanged and still checked. Codex
+  may ask its model again within one step; Arogo stops a step after four such requests.
 - `cli_process.py` runs the child: allowlisted environment (no API keys reach it), empty
   working folder, bounded output, and a Windows job or Linux process group so that stop,
-  timeout and exit end every descendant. `cli_codec.py` converts conversation and reply.
+  timeout and exit end every descendant. `cli_codec.py` writes the conversation and tool list.
 - **Safety check.** Each installed program file must first pass `cli_lockdown.py`: a fake model
   on loopback asks it to run commands, write a file, start a sub-agent and open a mentioned
   file; canary `CLAUDE.md` and `AGENTS.md` files must not be loaded. A changed file is checked again; a failure disables the provider.

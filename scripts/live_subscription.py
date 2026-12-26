@@ -16,6 +16,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from arogo.api import create_app
+from arogo.codex_cli import CodexCli
 from arogo.errors import ArogoError
 from arogo.models import AgentConfig, Limits
 
@@ -159,6 +160,7 @@ def main():
         sys.exit("Set AROGO_OLLAMA_MODEL: Arogo is seeded on the local model.")
     demo = AgentConfig.model_validate_json(files("arogo").joinpath("demo.json").read_text())
     demo = demo.model_copy(update={"limits": Limits()})
+    count_hidden_requests(args.ledger)
     failures = 0
     for name in args.scenarios:
         for number in range(1, args.attempts + 1):
@@ -217,6 +219,21 @@ def capped(billing, ledger: Path, maximum: int):
         return attempt
 
     billing.reserve_subscription = limited
+
+
+def count_hidden_requests(ledger: Path):
+    """Codex can make several model requests within one step; each one counts toward the cap."""
+    apply = CodexCli._event
+
+    def counted(self, message, request, turn):
+        before = turn.replies
+        try:
+            return apply(self, message, request, turn)
+        finally:
+            if turn.replies > max(before, 1) and self.checked.get(request.model, (0, 0))[1]:
+                ledger.write_text(str(used(ledger) + 1))
+
+    CodexCli._event = counted
 
 
 if __name__ == "__main__":
