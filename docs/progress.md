@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #15. Updated 2026-12-26.
+`main` includes PR #16. Updated 2026-12-26.
 
 ## Direction (accepted 2026-12-21)
 
@@ -48,7 +48,7 @@ working software artifact on its own.
 - PR #8 to #15: providers validated live (Ollama, Claude, Codex, mixed setups) and accepted by the
   operator on 2026-12-26. See [providers-verification.md](providers-verification.md).
 
-## Current milestone: adaptive learning (branch `adaptive-learning`)
+## Current milestone: adaptive learning (merged in PR #16, `e3efca2`)
 
 Contract: [learning-plan.md](learning-plan.md). Implemented: migration 011, `read_run_evidence`,
 the lesson route and checks, the "Learn from this" control, and source, reach and results on skills.
@@ -68,9 +68,11 @@ Checks, live results and limits: [learning-verification.md](learning-verificatio
 
 ## Exact next actions, in order
 
-1. Operator reviews and decides the adaptive learning pull request.
-2. After the merge, back up the real database and restart Arogo; it migrates from schema 10 to 11.
-3. The operator decides what comes next: the UI overhaul or delegation. Neither has started.
+1. Operator decides the learned-skill description fix (branch `learned-skill-privacy`).
+2. Before external beta: the focused keyword check in
+   [learning-verification.md](learning-verification.md), once approved.
+3. The operator reviews the next phase: agent-to-agent delegation or the UI overhaul. Neither has
+   started. Delegation needs its own contract and approval first; no agent can hand work to another today.
 
 The operator accepted the gaps listed in [providers-verification.md](providers-verification.md)
 on 2026-12-23. PR #11:
@@ -80,5 +82,5 @@ before it opens a database.
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 10; its pre-migration backup is in `.local/benchmark/backup/`.
+database is at schema 11; its pre-migration backup is in `.local/backup/before-learning-schema-10/`.
 WSL Chromium needs `libnspr4` before WSL browser tests can run.

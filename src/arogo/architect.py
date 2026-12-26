@@ -212,6 +212,9 @@ class Architect:
             if not args.query or args.query.casefold() in (t.name + " " + t.description).casefold()
         ]
         resources = [r for r in self.engine.store.resources() if r["active"]]
+        # A learned skill's description was written from another agent's work, whose sharing
+        # was confirmed for one lesson only, so it is not repeated in later conversations.
+        learned = self.engine.store.skill_sources()
         return Catalog(
             data={
                 "agents": [
@@ -256,9 +259,11 @@ class Architect:
                 ],
                 "stored_skills": [
                     {
-                        "ref": f"{row['skill_id']}@{row['revision']}",
+                        "ref": (ref := f"{row['skill_id']}@{row['revision']}"),
                         "status": row["status"],
-                        "description": SkillDraft.model_validate_json(row["draft"]).description,
+                        "description": "Learned from a verified reply."
+                        if ref in learned
+                        else SkillDraft.model_validate_json(row["draft"]).description,
                     }
                     for row in self.engine.store.skill_revisions()[:20]
                     if row["status"] != "rejected"
