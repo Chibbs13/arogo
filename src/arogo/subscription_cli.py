@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .cli_codec import decode, encode, schema
+from .cli_codec import PROTOCOL, conversation, listed
 from .cli_process import find, home
 from .errors import ArogoError
 from .models import ProviderResponse, Usage
@@ -24,8 +24,7 @@ LOGIN_SECONDS = 600
 class Turn:
     """What one program run reported."""
 
-    reply: str | None = None  # One strict JSON reply (Codex).
-    texts: list[str] = field(default_factory=list)  # Native replies (Claude).
+    texts: list[str] = field(default_factory=list)
     calls: list = field(default_factory=list)
     complete: bool = False
     usage: Usage | None = None
@@ -164,12 +163,13 @@ class SubscriptionCli:
         ]
 
     def count_input_tokens(self, request: Request) -> int:
-        system, conversation = encode(request, self.escape)
-        size = len((system + conversation + json.dumps(schema(request))).encode())
-        return size + self.overhead_tokens
+        text = request.instructions + PROTOCOL + conversation(request, self.escape)
+        return len((text + json.dumps(listed(request))).encode()) + self.overhead_tokens
 
-    def _reply(self, turn: Turn, request: Request) -> tuple[str, tuple]:
-        return decode(turn.reply, request)
+    def _reply(self, turn: Turn) -> tuple[str, tuple]:
+        if not turn.complete:
+            raise ArogoError("provider_failed", f"{self.service} did not finish its reply.", 502)
+        return "\n".join(turn.texts), tuple(turn.calls)
 
     async def complete(self, request: Request) -> ProviderResponse:
         self.model_capabilities(request.model)
@@ -200,7 +200,7 @@ class SubscriptionCli:
                 raise ArogoError("provider_protocol", f"{self.name} reported no usage.", 502)
             if turn.truncated:
                 return turn.response(finish="length")
-            content, calls = self._reply(turn, request)
+            content, calls = self._reply(turn)
             return turn.response(content, calls, "tool_calls" if calls else "stop")
         except ArogoError as exc:
             exc.metered = turn.metered()
