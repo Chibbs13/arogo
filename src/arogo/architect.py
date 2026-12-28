@@ -361,6 +361,7 @@ class Architect:
             result = handoff["run"]
             source = result["run_id"]
             extra = {
+                "workspace": handoff["workspace"],
                 "expected_result": handoff["expected_result"][:1_000],
                 "result": result["status"],
                 "operator_check": result["check"],

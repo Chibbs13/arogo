@@ -768,7 +768,8 @@ def test_a_review_reads_only_the_chosen_run_and_injected_text_starts_nothing(api
     api.post(f"/handoffs/{handoff['id']}/changes", json={"note": "x"}).raise_for_status()
     denied, read = (m.messages[-1].content for m in api.cast.of("Arogo")[-3:-1])
     assert "Private ledger notes" not in denied and "resource_denied" in denied
-    assert injected in read and json.loads(read)["data"]["untrusted"] is True
+    data = json.loads(read)["data"]
+    assert injected in read and data["untrusted"] is True and data["workspace"] == "work"
     assert api.store.agents() == before and len(runs_of(api)) == 1
     assert [h["status"] for h in api.get("/handoffs").json()] == ["pending", "approved"]
 
