@@ -134,7 +134,7 @@ test('the task’s workspace, wider access and an external provider are shown ap
       const rows = await response.json() as Record<string, unknown>[];
       await route.fulfill({ response, json: rows.map(row => ({ ...row, provider: 'claude', model: 'sonnet', external: true, workspace: 'shop',
         workspaces: { notes: { access: ['read'] }, shop: { access: ['read', 'write', 'run programs'] } },
-        verification: { workspace: 'notes', command: 'python3 check.py' } })) });
+        check_covers_task: false, verification: { workspace: 'notes', command: 'python3 check.py' } })) });
     });
     const sent: unknown[] = [];
     await page.route('**/decision', async route => { sent.push(route.request().postDataJSON()); await route.abort(); });
@@ -161,7 +161,8 @@ test('a pass after the agent changed the tests is not shown as verified', async 
   const server = await startServer();
   try {
     // test_handoffs.py proves the backend state; this covers how the card and the chat show it.
-    const verification = { command: 'python3 -m unittest', passed: true, current: true, return_code: 0, output: 'OK', altered: ['work/test_app.py'] };
+    const verification = { command: 'python3 -m unittest', workspace: 'work', passed: true, verdict: 'altered', return_code: 0, output: 'OK',
+      altered: ['work/test_app.py'], unchecked: [] };
     await page.route('**/handoffs', async route => {
       const response = await route.fetch();
       const rows = await response.json() as { run: { evidence: object } | null }[];
@@ -188,6 +189,49 @@ test('a pass after the agent changed the tests is not shown as verified', async 
     await expect(page.locator('.evidence-note').first()).toContainText('Not independently verified.');
     await expect(page.locator('.evidence-note.passed')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Learn from this' })).toHaveCount(0);
+    await page.unrouteAll({ behavior: 'wait' });
+  } finally { await server.close(); }
+});
+
+for (const [verdict, cardText, chatText] of [
+  ['unchecked', 'Your check passed in work, but it did not look at the changes in extra. Not verified.', 'files also changed where it did not look: extra. Not verified.'],
+  ['outside', 'Your check passed in work, but the task named shop. Not verified for this task.', 'files changed outside the workspace this task named: extra. Not verified for this task.'],
+]) test(`a pass that is ${verdict} is explained and can still be accepted`, async ({ page }) => {
+  const server = await startServer();
+  try {
+    // test_handoffs.py proves the verdicts; here every file listed is in place, so only the backend's answer can warn.
+    const files = Array.from({ length: 20 }, (_, i) => ({ workspace: 'shop', path: `n${i}.txt` }));
+    const evidence = { changed_files: true, executed_after_change: true, files, omitted_files: 1, changed_workspaces: ['shop', 'extra'], outside: ['extra'],
+      verification: { command: 'python3 check.py', workspace: 'work', passed: true, verdict, return_code: 0, output: 'OK',
+        altered: [], unchecked: verdict === 'unchecked' ? ['extra'] : [] } };
+    await page.route('**/handoffs', async route => {
+      const response = await route.fetch();
+      const rows = await response.json() as { run: object | null }[];
+      await route.fulfill({ response, json: rows.map(row => ({ ...row, workspace: 'shop', run: row.run && { ...row.run, check: verdict, evidence } })) });
+    });
+    await page.route('**/agents/pip/messages*', async route => {
+      const response = await route.fetch();
+      const rows = await response.json() as object[];
+      await route.fulfill({ response, json: rows.map(row => ({ ...row, run_evidence: evidence })) });
+    });
+    await page.goto(server.url);
+    await ask(page);
+    await card(page).getByRole('button', { name: 'Approve' }).click();
+    const note = card(page).locator('.evidence-note');
+    await expect(note).toHaveText(cardText);
+    await expect(note).not.toHaveClass(/passed/);
+    await expect(card(page).getByRole('alert')).toContainText('an earlier one: extra');
+    await expect(card(page)).toContainText('Showing 20 of 21 files.');
+    await mkdir(shots, { recursive: true });
+    await page.screenshot({ path: path.join(shots, `${verdict}.png`), fullPage: true, animations: 'disabled' });
+    await card(page).getByRole('button', { name: 'Open Pip' }).click();
+    await expect(page.locator('.evidence-note summary').first()).toContainText(chatText);
+    await expect(page.locator('.evidence-note.passed')).toHaveCount(0);
+    await expect(page.getByText('and 1 more')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Learn from this' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Chat with Arogo', exact: true }).click();
+    await card(page).getByRole('button', { name: 'Accept anyway' }).click();
+    await expect(card(page).locator('.eyebrow')).toHaveText('Result accepted');
     await page.unrouteAll({ behavior: 'wait' });
   } finally { await server.close(); }
 });

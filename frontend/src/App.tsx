@@ -482,10 +482,11 @@ export default function App() {
                     {row.run_evidence && <EvidenceNote evidence={row.run_evidence} />}
                     {(row.left_out ?? 0) > 0 && <p className="context-note">Sent without the {row.left_out} oldest earlier
                       message{row.left_out === 1 ? '' : 's'} to fit its context; they stay here.</p>}
-                    {(row.run_evidence?.files?.length ?? 0) > 0 && <div className="changed-files" aria-label="Files changed in this reply">
-                      <span>Files changed:</span>{row.run_evidence.files!.map(f => <button key={`${f.workspace}:${f.path}`} className="file-chip"
+                    {(row.run_evidence?.files.length ?? 0) > 0 && <div className="changed-files" aria-label="Files changed in this reply">
+                      <span>Files changed:</span>{row.run_evidence.files.map(f => <button key={`${f.workspace}:${f.path}`} className="file-chip"
                         disabled={!f.workspace || !workspaces.includes(f.workspace)}
-                        onClick={() => { setPanelHidden(old => ({ ...old, [activeId]: false })); setFocus({ workspace: f.workspace!, path: f.path, tab: 'files', nonce: Date.now() }); }}>{f.path}</button>)}</div>}
+                        onClick={() => { setPanelHidden(old => ({ ...old, [activeId]: false })); setFocus({ workspace: f.workspace!, path: f.path, tab: 'files', nonce: Date.now() }); }}>{f.path}</button>)}
+                      {row.run_evidence.omitted_files > 0 && <span>and {row.run_evidence.omitted_files} more</span>}</div>}
                     <RunDetails row={row} />
                     {row.run_skills.length > 0 && <span className="skill-note">Used skill: {row.run_skills.map(ref =>
                       ref.replace(/@(\d+)$/, ' (revision $1)')).join(', ')}</span>}

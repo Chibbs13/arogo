@@ -193,6 +193,13 @@ class Handoffs:
                 "AND status IN ('running','succeeded')",
                 (row["id"],),
             ).fetchone()
+        covers = None  # Whether the operator's check will run in the workspace the task names.
+        if (check := agent.get("verification")) and row["workspace"]:
+            checked, named = (
+                shown["workspaces"].get(name, {}).get("digest", name)
+                for name in (check["workspace"], row["workspace"])
+            )
+            covers = checked == named
         result = None
         if linked:
             run = store.run(linked["id"])
@@ -206,7 +213,7 @@ class Handoffs:
                 "started_at": run["started_at"],
                 "finished_at": run["finished_at"],
                 "evidence": run["evidence"],
-                "check": check_state(run["evidence"], agent.get("verification"), row["workspace"]),
+                "check": check_state(run["evidence"], agent.get("verification")),
                 "uncertain": any(r["status"] == "uncertain" for r in run["tool_receipts"]),
                 "reply": reply[:REPLY_LIMIT],
                 "reply_cut": len(reply) > REPLY_LIMIT,
@@ -219,6 +226,7 @@ class Handoffs:
             "tools": agent["allowed_tools"],
             "timeout_seconds": agent["limits"]["timeout_seconds"],
             "verification": agent.get("verification"),
+            "check_covers_task": covers,
             "source_run": row["source_run"],
             "status": row["status"],
             "digest": digest,
@@ -360,19 +368,8 @@ def decided() -> ArogoError:
     return ArogoError("handoff_decided", "This handoff was already decided.", 409)
 
 
-def check_state(evidence: dict, verification: dict | None, workspace: str | None) -> str:
-    """The operator's check for this task, from receipts; never from the agent's reply."""
-    check = evidence["verification"]
-    if check is None:
-        return "not_run" if verification else "none"
-    if check["return_code"] is None:
-        return "not_run"
-    if not check["passed"]:
-        return "failed"
-    if not check["current"]:
-        return "outdated"
-    if workspace and verification and verification["workspace"] != workspace:
-        return "elsewhere"
-    if check["altered"]:
-        return "altered"  # It did pass, but the agent changed what decides that.
-    return "passed"
+def check_state(evidence: dict, verification: dict | None) -> str:
+    """The backend's verdict on this task, or why there is none."""
+    if check := evidence["verification"]:
+        return check["verdict"]
+    return "not_run" if verification else "none"

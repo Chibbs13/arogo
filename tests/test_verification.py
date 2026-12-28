@@ -127,6 +127,9 @@ def test_no_change_means_no_verification(engine, store):
         "executed_after_change": False,
         "verification": None,
         "files": [],
+        "omitted_files": 0,
+        "changed_workspaces": [],
+        "outside": [],
     }
 
 
@@ -184,6 +187,9 @@ def test_unverified_changes_are_reported_from_receipts(engine, store):
         "executed_after_change": False,
         "verification": None,
         "files": [],
+        "omitted_files": 0,
+        "changed_workspaces": ["unknown"],  # This stand-in tool does not say where it wrote.
+        "outside": [],
     }
     row = store.history("pip")[-1]
     assert row["run_evidence"] == result["run"]["evidence"]
@@ -299,6 +305,9 @@ def test_files_published_by_an_execution_count_as_unchecked_changes():
         "executed_after_change": False,
         "verification": None,
         "files": [{"workspace": None, "path": "a.py"}],
+        "omitted_files": 0,
+        "changed_workspaces": ["unknown"],
+        "outside": [],
     }
     assert evidence([wrote, tested])["executed_after_change"]
     # The operator's own check never invalidates itself, even if it wrote files.
@@ -422,3 +431,76 @@ def test_every_way_of_changing_a_check_file_counts():
     assert altered(ran | {"status": "uncertain", "result": "Interrupted."}) == [
         "unlisted changes by execution_run"
     ]
+
+
+def checked(*receipts, after=(), earlier=(), code=0, outcome=None):
+    """Evidence of these receipts, then the operator's check in `work`, then `after`."""
+    from arogo.runs import evidence
+
+    status = outcome or ("succeeded" if code == 0 else "failed")
+    check = receipt("verify-1", "execute", {"status": status, "return_code": code})
+    check["arguments"] = json.dumps({"workspace": "work", "program": "python3 check.py"})
+    return evidence([*receipts, check, *after], earlier)
+
+
+def test_each_verdict_keeps_the_commands_own_result():
+    def verdict(*receipts, **options):
+        found = checked(*receipts, **options)["verification"]
+        return found["verdict"], found["passed"], found["conclusive"]
+
+    app = written("app.py")
+    assert verdict(app) == ("passed", True, True)
+    assert verdict(app, code=1) == ("failed", False, True)
+    assert verdict(app, outcome="failed") == ("failed", False, True)  # Exit 0, untrusted.
+    assert verdict(app, code=None) == ("not_run", False, False)
+    assert verdict(app, after=(app,)) == ("outdated", True, False)
+    assert verdict(written("test_a.py")) == ("altered", True, False)
+    assert verdict(written("app.py", workspace="other")) == ("unchecked", True, False)
+    # A failure is reported as one, but it says nothing about work it did not cover.
+    assert verdict(written("app.py", workspace="other"), code=1) == ("failed", False, False)
+    assert verdict(app, earlier=(written("b.py", workspace="other"),))[0] == "unchecked"
+
+
+def test_changes_at_an_unknown_place_are_never_covered():
+    app = written("app.py")
+    ran = receipt("c1", "execute", {"return_code": 0, "changed_files": [{"path": "a.py"}]})
+    ran["arguments"] = json.dumps({"workspace": "other", "program": "make"})
+    for change, names in (
+        # A connected tool's own "workspace" argument is not one of the approved folders.
+        (written("x", tool="mcp_files_write"), ["unknown"]),
+        (ran | {"status": "uncertain", "result": "Interrupted."}, ["other"]),
+        (written("a.py", "uncertain", workspace="other"), ["other"]),
+        (ran, ["other"]),
+    ):
+        found = checked(app, change)["verification"]
+        assert (found["verdict"], found["unchecked"]) == ("unchecked", names)
+    # Two unknown places are not the same place.
+    from arogo.runs import evidence
+
+    unplaced = receipt("verify-1", "execute", {"status": "succeeded", "return_code": 0})
+    found = evidence([written("x", tool="mcp_files_write"), unplaced])["verification"]
+    assert (found["verdict"], found["unchecked"]) == ("unchecked", ["unknown"])
+    for harmless in (
+        written("a.py", "failed", workspace="other"),
+        ran | {"result": json.dumps({"data": {"return_code": 0, "changed_files": []}})},
+    ):
+        assert checked(app, harmless)["verification"]["verdict"] == "passed"
+
+
+def test_notes_and_external_actions_are_not_file_changes():
+    from arogo.runs import evidence
+
+    note = written("x", tool="memory_put")
+    sent = written("x", tool="http_request") | {"effects": "external_write"}
+    found = evidence([note, sent])
+    assert not found["changed_files"] and found["changed_workspaces"] == []
+    after = checked(written("app.py"), after=(note, sent))["verification"]
+    assert (after["verdict"], after["current"]) == ("passed", True)
+
+
+def test_every_changed_file_is_counted_when_the_list_is_shortened():
+    from arogo.runs import evidence
+
+    paths = [{"path": f"f{n}.txt"} for n in range(60)]
+    found = evidence([receipt("c1", "execute", {"return_code": 0, "changed_files": paths})])
+    assert (len(found["files"]), found["omitted_files"]) == (20, 40)

@@ -63,11 +63,14 @@ export interface HistoryRow {
   run_evidence: RunEvidence;
 }
 // Derived by the backend from tool receipts only, never from the model's text.
+// `passed` is only the command's own result. `verdict` is the backend's one answer to whether it verifies the work.
+export type Verdict = 'passed' | 'failed' | 'outdated' | 'not_run' | 'unchecked' | 'outside' | 'altered';
 export interface RunEvidence {
   changed_files: boolean; executed_after_change: boolean;
-  verification: { command: string | null; passed: boolean; current: boolean; return_code: number | null; output: string;
-    altered: string[] } | null;  // Changes that may decide the check itself: a pass is then not independent.
-  files?: { workspace: string | null; path: string }[];
+  verification: { command: string | null; workspace: string | null; passed: boolean; return_code: number | null; output: string;
+    verdict: Verdict; altered: string[]; unchecked: string[] } | null;
+  files: { workspace: string | null; path: string }[]; omitted_files: number;
+  changed_workspaces: string[]; outside: string[];
 }
 export interface Proposal {
   id: string; agent_id: string; created_by: string; config: Agent;
@@ -78,12 +81,13 @@ export interface Handoff {
   provider: string; model: string; external: boolean; tools: string[]; timeout_seconds: number;
   workspaces: Record<string, { access: string[] }>;  // Everything the agent is authorized to use.
   verification: { workspace: string; command: string } | null | undefined;
+  check_covers_task: boolean | null;
   source_run: string; status: 'pending' | 'approved' | 'declined'; digest: string;
   created_at: string; accepted_at: string | null; review_status: 'running' | 'succeeded' | null;
   run: {
     run_id: string; status: HistoryRow['run_status']; error_code: string | null; error_message: string | null;
     evidence: RunEvidence; uncertain: boolean; reply: string; reply_cut: boolean; tokens: number;
-    check: 'passed' | 'failed' | 'outdated' | 'not_run' | 'elsewhere' | 'altered' | 'none';
+    check: Verdict | 'none';
   } | null;
 }
 export type Decision = 'pending' | 'approved' | 'rejected';

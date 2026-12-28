@@ -9,7 +9,7 @@ from .errors import ArogoError
 from .models import AgentConfig, Message, ProviderResponse, SendMessage, Skill, ToolCall
 from .providers import Provider, Request
 from .routing import assess, escalate, select
-from .runs import VERIFY, evidence
+from .runs import VERIFY
 from .skills import active, split_ref
 from .store import Store
 from .tools import ToolRegistry
@@ -405,7 +405,7 @@ class Engine:
                 raise
             if response.finish_reason == "stop":
                 check = agent.verification
-                found = evidence(self.store.run(run_id)["tool_receipts"]) if check else None
+                found = self.store.run(run_id)["evidence"] if check else None
                 if (
                     found
                     and verifications < 3
@@ -450,8 +450,8 @@ class Engine:
                         run_id,
                         Message(role="tool", content=result, tool_call_id=call.id),
                     )
-                    verdict = evidence(self.store.run(run_id)["tool_receipts"])["verification"]
-                    if verdict["passed"] or verdict["return_code"] is None:
+                    checked = self.store.run(run_id)["evidence"]["verification"]
+                    if checked["passed"] or checked["return_code"] is None:
                         return response.content  # Passed, or could not run: evidence shows it.
                     continue
                 self.store.append(

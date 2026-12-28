@@ -19,6 +19,16 @@ PROPOSALS = {
     "propose_skill_assignment",
     "propose_handoff",
 }
+NOT_FILES = PROPOSALS | {"memory_put"}
+
+
+def decoded(receipt, column) -> dict:
+    """A receipt's stored JSON object; empty when it was never recorded."""
+    try:
+        value = json.loads(dict(receipt).get(column) or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def published_files(receipt) -> list[str]:
@@ -75,14 +85,11 @@ def altered_checks(receipts, command: str) -> list[str]:
     found = {}
     for receipt in receipts:
         tool = receipt["tool"]
-        if receipt["status"] not in {"succeeded", "uncertain"} or tool in PROPOSALS:
+        if receipt["status"] not in {"succeeded", "uncertain"} or tool in NOT_FILES:
             continue
-        if receipt["call_id"].startswith(VERIFY) or tool == "memory_put":
-            continue  # The check publishes nothing; a memory note is not a file.
-        try:
-            arguments = json.loads(receipt["arguments"] or "{}")
-        except (TypeError, ValueError):
-            arguments = {}
+        if receipt["call_id"].startswith(VERIFY):
+            continue  # The check publishes nothing.
+        arguments = decoded(receipt, "arguments")
         paths = published_files(receipt) if receipt["effects"] == "execute" else []
         if tool in FILE_WRITERS and isinstance(arguments.get("path"), str):
             paths = [arguments["path"]]
@@ -96,24 +103,65 @@ def altered_checks(receipts, command: str) -> list[str]:
     return list(found)[:20]
 
 
-def evidence(receipts, earlier=()) -> dict:
+def folder(receipt):
+    """The folder a file or program call used, by its approval digest at the time. The digest
+    holds the folder's path, identity and access, so two names for one folder agree. Calls
+    without a recorded approval match by name only."""
+    name = decoded(receipt, "arguments").get("workspace")
+    return decoded(receipt, "resources").get(name, name)
+
+
+def touched(receipts) -> dict:
+    """Folder -> name of every place whose files changed, or may have. None is a tool that
+    does not say where it wrote, which no check covers."""
+    found = {}
+    for receipt in receipts:
+        tool, effects = receipt["tool"], receipt["effects"]
+        if receipt["status"] not in {"succeeded", "uncertain"} or tool in NOT_FILES:
+            continue
+        if receipt["call_id"].startswith(VERIFY) or effects not in {"local_write", "execute"}:
+            continue
+        if effects == "execute" and receipt["status"] == "succeeded":
+            if not published_files(receipt):
+                continue
+        known = tool in FILE_WRITERS or effects == "execute"
+        name = decoded(receipt, "arguments").get("workspace") if known else None
+        found.setdefault(folder(receipt) if known else None, name or "unknown")
+    return found
+
+
+def verdict(check: dict, outside: list) -> str:
+    """The one answer to whether the operator's check verifies the work; the first problem
+    found, or "passed". It never says that the work itself is correct."""
+    if check["return_code"] is None:
+        return "not_run"
+    if not check["passed"]:
+        return "failed"
+    if not check["current"]:
+        return "outdated"
+    if check["unchecked"]:
+        return "unchecked"
+    if outside:
+        return "outside"  # Checked, but not the workspace the task named.
+    return "altered" if check["altered"] else "passed"
+
+
+def evidence(receipts, earlier=(), task=None) -> dict:
     """What a run actually did, from its receipts in order; never from the model's text.
-    `earlier` holds the receipts of the attempts it revises: their test changes remain."""
+    `earlier` holds the receipts of the attempts it revises: their changes remain.
+    `task` is the approval digest of the workspace its task named, if any."""
     changed = executed = False
-    verification = None
+    verification = checked = None
     files = {}  # Changed workspace files, in order, for the operator to review.
     for receipt in receipts:
         if receipt["status"] != "succeeded" and not receipt["call_id"].startswith(VERIFY):
             continue
-        if receipt["tool"] in PROPOSALS:
+        if receipt["tool"] in NOT_FILES:
             continue
-        try:
-            arguments = json.loads(receipt["arguments"] or "{}")
-        except (TypeError, ValueError):
-            arguments = {}
+        arguments = decoded(receipt, "arguments")
         if receipt["tool"] in FILE_WRITERS and isinstance(arguments.get("path"), str):
             files[(arguments.get("workspace"), arguments["path"])] = None
-        if receipt["effects"] in {"local_write", "external_write"}:
+        if receipt["effects"] == "local_write":
             changed, executed = True, False
             if verification:
                 verification["current"] = False  # Files changed after the last check.
@@ -131,8 +179,10 @@ def evidence(receipts, earlier=()) -> dict:
                 code = data["return_code"]
             except (TypeError, ValueError, KeyError):
                 data, code = {}, None
+            checked = folder(receipt)
             verification = {
                 "command": arguments.get("program"),
+                "workspace": arguments.get("workspace"),
                 # The execution's own outcome too: exit code 0 with nothing trusted or
                 # published (a reported limit) is not a pass.
                 "passed": receipt["status"] == "succeeded"
@@ -142,15 +192,27 @@ def evidence(receipts, earlier=()) -> dict:
                 "return_code": code,
                 "output": str(data.get("output", receipt["result"] or ""))[:1_500],
             }
+    places = touched([*earlier, *receipts])
+    outside = [name for place, name in places.items() if task and place != task]
     if verification:
         verification["altered"] = altered_checks(
             [*earlier, *receipts], str(verification["command"] or "")
         )
+        verification["unchecked"] = [
+            name for place, name in places.items() if place is None or place != checked
+        ]
+        verification["verdict"] = verdict(verification, outside)
+        # Whether its result, pass or fail, speaks for all of this work and nothing else.
+        verification["conclusive"] = verdict(verification | {"passed": True}, outside) == "passed"
     return {
         "changed_files": changed,
         "executed_after_change": executed,
         "verification": verification,
+        # A shortened list for display; everything above and below used every receipt.
         "files": [{"workspace": w, "path": p} for w, p in list(files)[:20]],
+        "omitted_files": max(0, len(files) - 20),
+        "changed_workspaces": list(places.values()),
+        "outside": outside,
     }
 
 
@@ -160,10 +222,7 @@ def summary(receipts, request: str, skills: list[dict], limit: int) -> dict:
     steps = []
     for receipt in receipts:
         check = receipt["call_id"].startswith(VERIFY)
-        try:
-            arguments = json.loads(receipt["arguments"] or "{}")
-        except (TypeError, ValueError):
-            arguments = {}
+        arguments = decoded(receipt, "arguments")
         step = {"tool": "operator check" if check else receipt["tool"], "status": receipt["status"]}
         if target := arguments.get("path") or arguments.get("program"):
             step["target"] = str(target)

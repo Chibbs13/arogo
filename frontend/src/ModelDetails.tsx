@@ -11,11 +11,17 @@ const gigabytes = (bytes: number | null) => bytes == null ? 'unknown' : `${(byte
 export function EvidenceNote({ evidence }: { evidence: HistoryRow['run_evidence'] }) {
   const check = evidence.verification;
   if (check) {
-    const exit = check.return_code == null ? 'could not run' : `exit ${check.return_code}`;
-    const text = !check.current ? `Files changed after the last check (${check.command}, ${exit}); not verified.` :
-      check.passed && check.altered.length ? `Check ${check.command} passed, but its own tests or setup changed: ${check.altered.join(', ')}. Not independently verified.` :
-      check.passed ? `Checked with ${check.command}: passed.` : `Check ${check.command} failed (${exit}). Claims in this reply are not verified.`;
-    return <details className={`evidence-note${check.passed && check.current && !check.altered.length ? ' passed' : ''}`}><summary>{text}</summary>
+    const failed = check.return_code == null ? 'could not run' : `failed (exit ${check.return_code})`;
+    const text = {
+      passed: `Checked with ${check.command}: passed.`,
+      failed: `Check ${check.command} ${failed}. Claims in this reply are not verified.`,
+      not_run: `Check ${check.command} ${failed}. Claims in this reply are not verified.`,
+      outdated: `Files changed after the last check (${check.command}, ${check.passed ? 'passed' : failed}); not verified.`,
+      unchecked: `Check ${check.command} passed in ${check.workspace}, but files also changed where it did not look: ${check.unchecked.join(', ')}. Not verified.`,
+      outside: `Check ${check.command} passed, but files changed outside the workspace this task named: ${evidence.outside.join(', ')}. Not verified for this task.`,
+      altered: `Check ${check.command} passed, but its own tests or setup changed: ${check.altered.join(', ')}. Not independently verified.`,
+    }[check.verdict];
+    return <details className={`evidence-note${check.verdict === 'passed' ? ' passed' : ''}`}><summary>{text}</summary>
       <pre>{check.output}</pre></details>;
   }
   if (evidence.changed_files && !evidence.executed_after_change)

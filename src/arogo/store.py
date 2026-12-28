@@ -252,10 +252,10 @@ class Store:
                 "ORDER BY id",
                 run_ids,
             ).fetchall()
-        by_run = {run_id: [] for run_id in run_ids}
-        for receipt in receipts:
-            by_run[receipt["run_id"]].append(receipt)
-        evidences = {i: evidence(items, self.earlier_receipts(i)) for i, items in by_run.items()}
+            by_run = {run_id: [] for run_id in run_ids}
+            for receipt in receipts:
+                by_run[receipt["run_id"]].append(receipt)
+            evidences = self.evidence(db, by_run)
         if descending:
             rows.reverse()
         result = []
@@ -480,13 +480,14 @@ class Store:
             tools = db.execute(
                 "SELECT * FROM tool_receipts WHERE run_id=? ORDER BY id", (run_id,)
             ).fetchall()
+            found = self.evidence(db, {run_id: tools})[run_id]
         return {
             **dict(row),
             "skills": json.loads(row["skills"] or "[]"),
             "selection": json.loads(row["selection"] or "null"),
             "provider_calls": [{**dict(r), "cost_usd": usd(r["cost_nanos"])} for r in usage],
             "tool_receipts": [dict(r) for r in tools],
-            "evidence": evidence(tools, self.earlier_receipts(run_id)),
+            "evidence": found,
             "cloud_attempts": self.attempts(run_id),
         }
 
@@ -516,20 +517,39 @@ class Store:
                 (run_id,),
             ).fetchone()[0]
 
-    def earlier_receipts(self, run_id: str) -> list:
-        """Receipts of the handoff attempts this run revises; empty for any other run."""
-        with self.connect() as db:
-            return db.execute(
-                """WITH RECURSIVE attempt(id) AS (
-                       VALUES (?) UNION
-                       SELECT earlier.id FROM attempt JOIN runs r ON r.id=attempt.id
-                       JOIN handoffs h ON h.id=r.handoff_id
-                       JOIN runs review ON review.id=h.source_run
-                       JOIN runs earlier ON earlier.handoff_id=review.reviews_handoff)
-                   SELECT * FROM tool_receipts WHERE run_id<>? AND run_id IN attempt
-                   ORDER BY id""",
-                (run_id, run_id),
-            ).fetchall()
+    def evidence(self, db, by_run: dict[str, list]) -> dict[str, dict]:
+        """The evidence of each run from its receipts, with the task it was given and the
+        attempts it revises. Every reader of a run's result uses this one answer."""
+        found = {}
+        for run_id, receipts in by_run.items():
+            handoff = db.execute(
+                "SELECT h.workspace, h.approved FROM runs r JOIN handoffs h ON h.id=r.handoff_id "
+                "WHERE r.id=?",
+                (run_id,),
+            ).fetchone()
+            earlier, task = (), None
+            if handoff:
+                earlier = self.earlier_receipts(db, run_id)
+                if name := handoff["workspace"]:
+                    approved = json.loads(handoff["approved"])["workspaces"]
+                    task = approved.get(name, {}).get("digest", name)
+            found[run_id] = evidence(receipts, earlier, task)
+        return found
+
+    @staticmethod
+    def earlier_receipts(db, run_id: str) -> list:
+        """Receipts of the handoff attempts this run revises."""
+        return db.execute(
+            """WITH RECURSIVE attempt(id) AS (
+                   VALUES (?) UNION
+                   SELECT earlier.id FROM attempt JOIN runs r ON r.id=attempt.id
+                   JOIN handoffs h ON h.id=r.handoff_id
+                   JOIN runs review ON review.id=h.source_run
+                   JOIN runs earlier ON earlier.handoff_id=review.reviews_handoff)
+               SELECT * FROM tool_receipts WHERE run_id<>? AND run_id IN attempt
+               ORDER BY id""",
+            (run_id, run_id),
+        ).fetchall()
 
     def skill_sources(self) -> dict[str, dict]:
         """Which finished run each learned skill revision came from, from lesson receipts."""
@@ -546,8 +566,8 @@ class Store:
 
     def skill_results(self) -> dict[str, dict]:
         """Per skill revision, among the latest 200 runs that loaded any: how many loaded it,
-        ended with a current operator check that it left alone, and passed it. Counts, not
-        proof of cause."""
+        ended with a check whose result speaks for all of its work, and passed it. Counts,
+        not proof of cause."""
         with self.connect() as db:
             runs = db.execute(
                 "SELECT id, skills FROM runs WHERE skills IS NOT NULL ORDER BY rowid DESC LIMIT 200"
@@ -557,17 +577,17 @@ class Store:
                 f"({','.join('?' * len(runs))}) ORDER BY id",
                 [r["id"] for r in runs],
             ).fetchall()
-        by_run = {}
-        for receipt in receipts:
-            by_run.setdefault(receipt["run_id"], []).append(receipt)
+            by_run = {run["id"]: [] for run in runs}
+            for receipt in receipts:
+                by_run[receipt["run_id"]].append(receipt)
+            evidences = self.evidence(db, by_run)
         results = {}
         for run in runs:
-            found = evidence(by_run.get(run["id"], []), self.earlier_receipts(run["id"]))
-            check = found["verification"]
+            check = evidences[run["id"]]["verification"]
             for ref in json.loads(run["skills"]):
                 counts = results.setdefault(ref, {"loaded": 0, "checked": 0, "passed": 0})
                 counts["loaded"] += 1
-                if check and check["current"] and not check["altered"]:
+                if check and check["conclusive"]:
                     counts["checked"] += 1
                     counts["passed"] += check["passed"]
         return results

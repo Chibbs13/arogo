@@ -15,14 +15,13 @@ function Actions({ status, pending, blocked, approveText, onDecide }: {
   </div>;
 }
 
-// Learning starts only here: one finished reply that currently passes an operator's check it left alone.
+// Learning starts only here: one finished reply that the backend's verdict calls verified.
 export function LearnControl({ row, agentName, sendsTo, busy, onLearn }: {
   row: HistoryRow; agentName: string; sendsTo: { id: string; name: string } | null; busy: boolean;
   onLearn: (shareWith: string | null) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
-  const check = row.run_evidence?.verification;
-  if (!check?.passed || !check.current || check.altered.length) return null;
+  if (row.run_evidence?.verification?.verdict !== 'passed') return null;
   if (row.lesson_status) return <span className="skill-note">{row.lesson_status === 'running' ?
     'Arogo is looking for a lesson in this reply.' : 'Arogo has looked for a lesson in this reply.'}</span>;
   if (confirming && sendsTo) return <div className="learn-confirm" role="group" aria-label={`Confirm sending to ${sendsTo.name}`}>
