@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #17 (`639884b`). Updated 2026-12-27.
+`main` includes PR #18 (`85332e6`). Updated 2026-12-27.
 
 ## Direction (accepted 2026-12-21)
 
@@ -55,7 +55,7 @@ working software artifact on its own.
   skill's description out of later context. Contract: [learning-plan.md](learning-plan.md).
   Checks, live results and limits: [learning-verification.md](learning-verification.md).
 
-## Current milestone: approved handoffs (branch `approved-handoffs`)
+## Latest milestone: approved handoffs (PR #18, merged 2026-12-27)
 
 Contract: [handoff-plan.md](handoff-plan.md), approved 2026-12-27. Arogo proposes one task for one
 existing agent, the operator approves it, and the result returns with evidence. Checks, live results
@@ -70,7 +70,7 @@ agent changed itself, and kept memory notes and other agents' skills from crossi
 2. Live cross-provider validation.
 3. Adaptive learning, once provider integration is stable. Decisions are recorded in
    [learning-plan.md](learning-plan.md).
-4. Multi-agent delegation and swarms. The first step is the current milestone; chains,
+4. Multi-agent delegation and swarms. The first step, approved handoffs, is merged; chains,
    parallel work and teams each need their own contract. Design reference: the task-management mockup,
    which is not in this repository; the operator supplies it for the UI overhaul. Reuse
    the engine, identities, workspaces, permissions, verification and receipts; no second
@@ -78,8 +78,7 @@ agent changed itself, and kept memory notes and other agents' skills from crossi
 
 ## Exact next actions, in order
 
-1. The operator decides the approved-handoffs pull request. After the merge: back up the real database
-   (schema 11 to 12), restart Arogo, and approve Claude for Arogo again under About.
+1. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
 2. Before external beta: the focused keyword check in
    [learning-verification.md](learning-verification.md), once approved.
 3. The operator chooses the next phase: sequential handoffs or the UI overhaul. Neither has started.
@@ -99,8 +98,8 @@ migration 011. All suites were rerun on PR #17: Windows 646 passed, 15 skipped; 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 11. Backups: `.local/backup/after-pr17-merge/` (current) and
-`.local/backup/before-learning-schema-10/`. Develop branches in a separate Git worktree: the running
+database is at schema 12. Backups: `.local/backup/before-handoffs-schema-11/` (current),
+`.local/backup/after-pr17-merge/` and `.local/backup/before-learning-schema-10/`. Develop branches in a separate Git worktree: the running
 app serves its interface from this checkout, and restarting it from a branch would migrate the real
 database.
 WSL Chromium needs `libnspr4` before WSL browser tests can run.

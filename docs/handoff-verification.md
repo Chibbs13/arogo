@@ -91,7 +91,36 @@ In the first round, two flagged tasks had asked for new tests. The third asked o
 the script did not record which file caused the flag, so that one is unexplained. The second round added
 that record.
 
+## After the merge (2026-12-27, `85332e6`)
+
+The real database was backed up, then upgraded from schema 11 to 12. Integrity and foreign keys are clean.
+Compared with the backup, only Arogo's profile changed: the new tool and the one delegation sentence.
+
+The merged code was tested on temporary data with the local model, not in the signed-in live app:
+
+| Case | Result |
+|---|---|
+| Handoff approved, checked and accepted | 2/2, and 1/1 in a real browser |
+| Ask for changes, then the revision passes its check | 2/2 |
+| Task that adds a test: allowed and flagged | 1/1 |
+| Memory note refused; stop; server killed mid-task | 1/1 each |
+
+On a copy of the real database with subscriptions off, all agents loaded with their history. Pip completed a
+handoff. Senior Software Engineer's handoff ended with a timeout: its limit is 10 seconds.
+
+One flagged revision looked wrong at first. The agent had added a new file, `test_negative.py`, which the
+script's comparison did not look at, so the flag was correct. New test files are flagged as well as edited
+ones. This may also explain the unexplained flag above.
+
 ## Limits
+
+What a check result does and does not show:
+
+- **"Your check passed"** means the operator's command succeeded on the final files, and no file that
+  Arogo recognizes as part of the check was changed in this task or the attempts it revises. It does not
+  prove the tests are good, or that they cover the task.
+- **"Not independently verified"** does not mean the work is wrong. Adding a useful test causes it too.
+- Arogo does not compare tests with a trusted earlier version, so the operator judges flagged changes.
 
 - **The flag goes by file names.** It does not detect a changed helper or data file with an ordinary name
   that the tests use, tested code that tampers with the test process, or tests changed in an earlier
