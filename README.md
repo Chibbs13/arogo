@@ -4,17 +4,17 @@ Arogo is an original, local-first platform for persistent AI agents. One bounded
 Python engine serves every agent, with SQLite profiles and histories, typed tools,
 explicit permissions, and a small local FastAPI interface.
 
-Phase 3.1 refines the messaging application and adds optional offline dictation
-and installed local voices. It keeps the original robot characters, light and
-dark themes, and a compact agent sidebar. **Arogo**, the conversational master,
-proposes specialist agents.
+The messaging application has optional offline dictation and installed local voices,
+light and dark themes, and a compact agent sidebar. **Arogo**, the conversational
+master, proposes specialist agents and can propose handing one task to an existing one.
 A user reviews and approves the exact proposal before an agent or permission is
 activated. Specialists share the same engine and have independent persistent chats.
-Local Ollama inference remains the default. Optional OpenAI and Anthropic inference
-requires host configuration, explicit context authorization, a cumulative budget,
+Local Ollama inference remains the default. An agent can instead use a Claude or ChatGPT
+subscription through the official Claude Code or Codex program, connected under
+**Providers** and approved per agent. Optional OpenAI and Anthropic API inference requires host configuration, explicit context authorization, a cumulative budget,
 a per-run limit and explicit model selection. Both spending limits default to **$0**.
 Pip's deterministic offline demonstration remains available without a model.
-Automatic selection stays local. There is no scheduling, delegation or desktop packaging.
+Automatic selection stays local. There are no agent teams, task chains, scheduling or desktop packaging.
 
 ## Start the existing Windows installation
 
@@ -268,6 +268,19 @@ skills to itself.
 Arogo then reads a bounded summary of that run and may propose one skill for that agent, or none.
 Nothing is learned automatically, and both approvals above still apply. If Arogo uses a
 subscription or cloud provider, each lesson asks before sending the other agent's work there.
+
+## Handing a task to another agent
+
+Ask Arogo to have an existing agent do something. Arogo proposes one task, and a card in its
+conversation shows the exact text, the agent's provider and model, the workspace the task asks for, and
+separately everything that agent is already authorized to use. Nothing runs until you approve it, and
+approval adds no access.
+
+The agent then does the task once, with its own tools, limits and verification command. The card
+shows progress, a Stop button, changed files and whether your check passed. You can accept the
+result or ask for changes, which lets Arogo propose one revised task. Handoffs are never retried on their
+own, and neither agent carries the task into later conversation. Agents cannot hand work to each
+other. See the [contract](docs/handoff-plan.md) and [verification](docs/handoff-verification.md).
 
 ## Local model selection
 

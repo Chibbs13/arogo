@@ -1,7 +1,7 @@
 # Adaptive learning: review and proposed contract
 
-Status: implemented on `adaptive-learning` after the operator accepted provider validation on
-2026-12-26. Results and limits: [learning-verification.md](learning-verification.md). Decisions made
+Status: implemented after the operator accepted provider validation on 2026-12-26 and merged in
+PR #16; PR #17 fixed a description leak. Results and limits: [learning-verification.md](learning-verification.md). Decisions made
 while building: [architecture.md](architecture.md), "Adaptive learning".
 
 ## What Hermes Agent does (documentation read 2026-12-22)

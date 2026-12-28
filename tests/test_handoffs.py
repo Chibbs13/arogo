@@ -19,6 +19,7 @@ from arogo.architect import (
     DELEGATION,
     EVIDENCE,
     HANDOFF,
+    MANAGEMENT_TOOLS,
     NO_DELEGATION,
     SOLO_MASTER_TOOLS,
     master_config,
@@ -231,7 +232,7 @@ def test_one_handoff_per_reply(api):
 
 def test_only_arogo_can_hold_the_tool(api):
     catalog = {t["name"]: t for t in api.get("/tools").json()["tools"]}
-    assert catalog[HANDOFF]["assignable"] is False
+    assert HANDOFF in MANAGEMENT_TOOLS and catalog[HANDOFF]["assignable"] is False
     api.cast.steps["Bob"] = [[call(HANDOFF, **TASK | {"agent_id": "eve", "workspace": None})]]
     assert code(api.post("/agents/bob/messages", json={"content": "Pass it on"})) == (
         403,
@@ -368,6 +369,16 @@ def test_a_grant_revoked_while_working_stops_the_next_write(api):
         resume.set()
         done = waiting.result(10).json()
     assert done["run"]["status"] == "failed" and not list(api.work.iterdir())
+
+
+def test_the_card_keeps_what_was_approved_when_the_agent_later_changes(api):
+    handoff = propose(api)
+    decide(api, handoff).raise_for_status()
+    revoke_resource(api.store, "work")
+    switch_model(api)
+    kept = current(api, handoff)
+    for key in ("workspaces", "model", "provider", "digest"):
+        assert kept[key] == handoff[key]
 
 
 def test_declining_is_final(api):

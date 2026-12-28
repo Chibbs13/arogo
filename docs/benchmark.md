@@ -1,6 +1,7 @@
 # Capability benchmark
 
-`scripts/benchmark_tools.py` runs the eleven Phase 5A acceptance tasks through the
+`scripts/benchmark_tools.py` runs 14 tasks (the eleven original Phase 5A acceptance
+tasks, plus `long_conversation`, `multi_file_repair` and `verified_repair`) through the
 normal application, authenticated API, engine and tool gateway, using an installed
 local Ollama model and disposable data. Checks are independent of model claims
 (files on disk, tool receipts, isolated execution output). Paid inference is never
@@ -17,6 +18,8 @@ failed task (error code, else the failed checks). The report records the commit 
 whether the tree was clean.
 
 ## Baseline: merged architecture, `qwen3:4b` (2026-12-22)
+
+This first baseline had the original eleven tasks.
 
 Commit `67a843a` (clean; engine identical to `main` `55b5d09`), native Windows,
 RTX 4070 SUPER, Ollama `qwen3:4b` fully on GPU, 10 runs, $0. Report:

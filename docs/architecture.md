@@ -1,6 +1,6 @@
-# Phase 1 architecture
+# Arogo architecture
 
-This records the original foundation and subsequent additions below.
+This records the original Phase 1 foundation and subsequent additions below.
 Historical exclusions describe their original phase, not later authorized work.
 
 ## Decision: one Python engine with a thin FastAPI boundary
@@ -784,14 +784,12 @@ Browser verification also exposed a voice GET/save race: per-agent save revision
 now stop delayed reads from replacing a just-saved voice, and default selection
 checks the current preference reference before issuing another write.
 
-### Phase 5B integration boundary (not implemented)
+### Delegation boundary
 
-Reuse `Engine.send`, application-owned task lifetimes, durable run/tool/execution IDs,
-scoped grants and the same billing reservations. Later parent-child run records can
-intersect inherited grants with narrower workspaces and aggregate resource limits
-under the existing application spending ceiling. Parent cancellation can traverse
-those relationships and signal this task owner; receipts expose activity. No worker
-loop, delegation tool, scheduler, swarm or automatic tool generation is implemented.
+One approved handoff at a time is implemented; see "Approved handoffs" below. It reuses
+`Engine.send`, application-owned task lifetimes, durable run IDs, scoped grants and
+billing. No nested runs, narrowed or inherited grants, parallel fan-out, worker loop,
+scheduler, swarm or automatic tool generation is implemented.
 Stateful MCP connections, if justified later, belong in its adapter, not another engine.
 
 See [tool setup and limits](phase5a-tools.md) and
@@ -1070,3 +1068,30 @@ route; the contract is in [learning-plan.md](learning-plan.md).
   loaded it and passed their check. These are counts over the latest 200 runs, not proof of cause.
 - **Upgrade.** An existing Arogo profile gains only the new tool; edited instructions are kept.
   This changes its profile, so an Arogo on a subscription asks for consent once more.
+
+## Approved handoffs (operator-approved, 2026-12-27)
+
+Arogo proposes one task for one existing agent; the operator approves it; the agent does it in one
+ordinary run. The contract is in [handoff-plan.md](handoff-plan.md). It adds one table, two columns
+on `runs`, one management tool and four routes, and no second engine or run manager.
+
+- **Nothing waits.** `propose_handoff` stores text and Arogo's run ends, so there is no parent run
+  holding a timeout or a lock while another agent works.
+- **Approval and start are one transaction.** `Store.start` takes a `claim` that runs inside the
+  transaction inserting the run. It compares a digest of the text, the receiver's whole profile, its
+  model choice and its workspaces with what the card showed, then marks the handoff approved. A
+  refusal, crash or busy agent leaves it pending with no run.
+- **Status is derived.** A handoff stores only pending, approved or declined, and when it was accepted.
+  Working, failed, stopped and interrupted come from its run, so they cannot disagree.
+- **Context stays apart.** Handoff and review runs follow the lesson rule: they start without earlier
+  messages and never enter a later context. Files and memory notes the receiver saves with its own
+  tools do remain, as in any run.
+- **Requested and authorized workspaces are separate.** The task names at most one workspace. That is
+  an instruction; the agent's existing grants are unchanged and the card lists all of them. The result
+  names any known file changed outside the requested workspace.
+- **Results come from receipts.** A passing check counts only if it is current and covers the task's
+  workspace.
+- **Review.** Asking for changes starts one Arogo run that reads the result through
+  `read_run_evidence`, with the same named confirmation as lessons when Arogo is external.
+- **Upgrade.** An existing Arogo gains the tool, and only the exact sentence that ruled out delegation is
+  replaced. This changes its profile, so an Arogo on a subscription asks for consent once more.

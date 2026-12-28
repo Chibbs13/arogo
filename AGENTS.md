@@ -6,13 +6,12 @@ Prefer small, deterministic implementations; use inference only for language and
 Start with `skills/platform-build/SKILL.md`. Load companion skills only as needed:
 
 - `agent-runtime`: engine, providers, persistence, tools, permissions and budgets.
-- `agent-architect`: master agent, agent design and delegation.
+- `agent-architect`: master agent, agent design and handoffs.
 - `author-skills`: skill creation, sourcing and evaluation.
 - `build-chat-ui`: messaging interface and interaction design.
 - `verify-build`: tests, debugging, review and evidence for completion claims.
 
-Current work and its order are in `docs/progress.md`: close Phase 5A, then the
-hybrid-architecture roadmap. Merges and major architectural changes need operator
+Current work and its order are in `docs/progress.md`. Merges and major architectural changes need operator
 approval. Billing, model routing and token calibration are frozen (maintain, do not
 extend). Local remains the default; application and run spending limits default to $0.
 Model selection never grants tools, skills or permissions. Keep provider

@@ -53,7 +53,7 @@ Treat these as provisional choices. Inspect the target project and verify depend
 | 2. Architect | User asks for a bot; the master proposes a valid profile and creates the bot through a controlled tool. It appears in the registry, can chat independently, and receives only its assigned tools. |
 | 3. Messaging UI | Create and chat with two distinct characters. Switch between conversations. Show real activity and errors. Restart and recover both chats. |
 | 4. Skills and model choice | Attach an approved skill, load it only for relevant work, and select among enabled providers with a documented reason, limits, usage accounting, and an offline/local fallback where supported. |
-| 5. Routines and delegation | Schedule one real task, deduplicate the trigger, let an authorized bot delegate one task, and recover from failure or cancellation without repeating side effects. |
+| 5. Handoffs | Let the master propose one task for an existing agent, run it only after approval, and recover from failure or cancellation without repeating side effects. Scheduled routines are separate and not on the current roadmap. |
 | 6. Evaluation and hardening | Compare a skill revision with a baseline, reject an unauthorized tool action, reject over-budget work, and verify the real UI and recovery path. |
 
 For each slice, record purpose, smallest test, affected boundaries, observed result, and follow-up. Do not add later-slice infrastructure merely because it might be useful. The first useful product is a master that creates a bot you can talk to, not a complete automation framework.
