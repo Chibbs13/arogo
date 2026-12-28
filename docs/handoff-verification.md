@@ -119,6 +119,11 @@ What a check result does and does not show:
 - **"Your check passed"** means the operator's command succeeded on the final files, and no file that
   Arogo recognizes as part of the check was changed in this task or the attempts it revises. It does not
   prove the tests are good, or that they cover the task.
+- **A pass covers only the check's configured workspace.** The command runs on a copy of that one
+  workspace, and it may not exercise every file there. Files the agent changed in another workspace were
+  not checked at all. The card says so when the task named a different workspace from the check's, and
+  lists files changed outside a named workspace. If the task named no workspace, the card can show a plain
+  pass although files elsewhere changed. The chat reply and "Learn from this" never compare workspaces.
 - **"Not independently verified"** does not mean the work is wrong. Adding a useful test causes it too.
 - Arogo does not compare tests with a trusted earlier version, so the operator judges flagged changes.
 
