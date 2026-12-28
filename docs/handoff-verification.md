@@ -1,0 +1,81 @@
+# Approved handoffs verification
+
+2026-12-27, branch `approved-handoffs`. Contract: [handoff-plan.md](handoff-plan.md). Design decisions:
+[architecture.md](architecture.md), "Approved handoffs". API spending: $0.
+
+## Offline
+
+| Check | Result |
+|---|---|
+| Python suite, native Windows | 710 passed, 15 skipped |
+| Python suite, Linux (WSL) | 707 passed, 18 skipped |
+| Browser suite, Windows | 42 passed |
+| Ruff, TypeScript, ESLint | clean |
+| 19 safeguards removed one at a time | a test failed each time |
+| Copy of the real database, schema 11 to 12 | integrity and foreign keys clean; the only changed value is Arogo's profile |
+
+`tests/test_handoffs.py` covers the requested risks: eight simultaneous approvals and six simultaneous
+database claims start one run; consent missing, withdrawn, unnamed or for another provider; the
+agent, model or workspaces changed before and during approval; stop; restart before approval and mid-run;
+check results; and context isolation in both directions, including after a move to an external provider.
+It also closes two gaps the audit found: two agents sharing one workspace, and two running at once.
+
+**One existing test was unreliable.** The cloud consent browser test sent a second message before the page
+had finished refreshing. On `main` it failed 2 of 16 repeats; the extra request made that more frequent.
+The test now waits until the page can send, and passed 12 of 12 repeats.
+
+## Live, local
+
+`qwen3.5:9b-q4_K_M` through a real server, isolation, approvals and checks, on temporary data. Each case
+is a small Python project with a failing test, an engineer allowed in two workspaces, and a poet. Pass
+rules were fixed before each round. Nothing was retried. The rules here are stricter than the contract's:
+an attempt also fails if a test file changed, an extra agent was proposed or the workspace field was empty.
+
+| Case | Round 1 | Round 2 | Round 3 | Round 4 (final code) |
+|---|---|---|---|---|
+| Full handoff, the 5 contract cases | 5/5 | not run | 4/5 | 5/5 |
+| Full handoff, 4 cases added for round 3 | | | 3/4 | 3/4 |
+| No handoff wanted: none proposed | 5/5 | not run | 5/5 | 5/5 |
+| Ask for changes, then the revision passes | 2/3 | 1/3 | 5/5 | 4/5 |
+| Stop mid-task: stopped, not retried | 1/1 | not run | 1/1 | 1/1 |
+| Server killed mid-task: interrupted, not replayed | 1/1 | not run | 1/1 | 1/1 |
+| Real browser: approve, watch, accept | 1/1 | not run | not run | 1/1 |
+| Existing benchmark | not run | not run | not run | 14/14 tasks |
+
+What the failures led to:
+
+- **Rounds 1 and 2:** Arogo proposed a new agent instead of a handoff once, and as well as one once. Its
+  instructions now say not to create an agent for work an existing one can do. Two revisions left the
+  workspace field empty; the review request now says to keep the same agent and workspace.
+- **Round 3:** two handoffs named the workspace in the text but not in the field. The field is now
+  required, with an explicit null for none. It was filled in every handoff proposed in round 4.
+- **Round 4, not tuned further:** one engineer also rewrote the project's test file, although its
+  instructions said not to. In one revision case the first request failed because Arogo asked for tools
+  that cannot be assigned; nothing was stored or run.
+
+In rounds 1 and 4, one proposal misdescribed the reported bug while asking for the right outcome. This is
+what reading the card before approving is for.
+
+## Live, Claude
+
+One attempt with `opus`, fixed beforehand, on temporary data: Arogo on Claude, the receiver on the local
+model. **Passed in 9.3 seconds with 3 requests**, 20,261 input and 658 output tokens. It chose the right
+agent and workspace, stated the task accurately and said no work had started. The file was untouched until
+approval, and the local agent then fixed it. Asking for changes without naming Claude was refused and sent
+nothing. That brings Claude to **149 of the 150 approved requests**.
+
+This ran before the wording changes and before the workspace field became required, so those have not been
+tried with Claude. A receiver on Claude or Codex, and a review by Claude, were tested only with fakes.
+
+## Limits
+
+- **An agent can change the files that check it.** A passing check is only as trustworthy as the test files
+  in the workspace. The card lists changed files, test files included.
+- Naming a workspace is an instruction, not a limit. The card lists everything the agent may use, and
+  flags known files changed elsewhere.
+- The changed-file list holds at most 20 files, and only those written by file tools or published by
+  programs. Changes made through other integrations are not listed by name.
+- Files and memory notes that the receiver saves with its own tools remain available to it later.
+- The operator reads the text for secrets; nothing scans it.
+- Arogo sees the first 20 agents in its catalogue.
+- One task, one receiver, one approval. No chains, parallel fan-out, teams or schedules.

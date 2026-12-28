@@ -1,6 +1,7 @@
 # Approved handoffs: proposed contract
 
-Status: approved by the operator 2026-12-27; being implemented on `approved-handoffs`.
+Status: approved by the operator 2026-12-27; implemented on `approved-handoffs`.
+Results and limits: [handoff-verification.md](handoff-verification.md).
 Based on the read-only audit of `main` at `639884b`.
 
 ## Goal

@@ -122,7 +122,7 @@ described in [architecture.md](architecture.md); it does not change how a turn r
 
 This is not agent-to-agent delegation. Handoffs came later: [handoff-verification.md](handoff-verification.md).
 
-Totals: Codex about 199 of 210 approved requests, Claude 146 of 150.
+Totals: Codex about 199 of 210 approved requests, Claude 149 of 150 (3 used by the handoff check).
 
 ## Real programs against a fake local model (no account or allowance used)
 
