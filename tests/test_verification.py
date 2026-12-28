@@ -474,6 +474,12 @@ def test_changes_at_an_unknown_place_are_never_covered():
     ):
         found = checked(app, change)["verification"]
         assert (found["verdict"], found["unchecked"]) == ("unchecked", names)
+    # Two unknown places are not the same place.
+    from arogo.runs import evidence
+
+    unplaced = receipt("verify-1", "execute", {"status": "succeeded", "return_code": 0})
+    found = evidence([written("x", tool="mcp_files_write"), unplaced])["verification"]
+    assert (found["verdict"], found["unchecked"]) == ("unchecked", ["unknown"])
     for harmless in (
         written("a.py", "failed", workspace="other"),
         ran | {"result": json.dumps({"data": {"return_code": 0, "changed_files": []}})},
