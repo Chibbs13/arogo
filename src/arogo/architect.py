@@ -28,9 +28,9 @@ UNTAUGHT_MASTER_TOOLS = (*PREVIOUS_MASTER_TOOLS, "propose_tools")
 SOLO_MASTER_TOOLS = (*UNTAUGHT_MASTER_TOOLS, EVIDENCE)
 NO_DELEGATION = "Do not attempt scheduling, delegation or independent authority changes."
 DELEGATION = (
-    "When the user wants an existing agent to do some work, use read_catalog to find that agent "
-    "and its workspaces, then call propose_handoff once. It only creates a proposal: the work "
-    "starts if the operator approves it, so never say it has started or finished. "
+    "When the user wants work done that an existing agent can do, do not create an agent. Use "
+    "read_catalog to find that agent and its workspaces, then call propose_handoff once. It only "
+    "creates a proposal: the work starts if the operator approves it, so never say it has started or finished. "
     "Do not attempt scheduling or independent authority changes."
 )
 

@@ -193,6 +193,8 @@ def test_a_proposal_starts_nothing_and_shows_the_exact_task(api):
     )
     assert handoff["workspaces"]["work"]["access"] == ["read", "write"]
     assert not runs_of(api) and not list(api.work.iterdir()) and not api.cast.of("Bob")
+    # A stored proposal is not a changed file, so Arogo's reply carries no warning about one.
+    assert api.get("/agents/arogo/messages").json()[-1]["run_evidence"]["changed_files"] is False
 
 
 @pytest.mark.parametrize(

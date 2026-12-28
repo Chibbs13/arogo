@@ -9,6 +9,14 @@ VERIFY = "verify-"  # Call ID prefix of engine-run verification, never a model's
 
 
 FILE_WRITERS = {"file_create", "file_edit"}
+# Arogo's proposals write a row for the operator to decide, never a workspace file.
+PROPOSALS = {
+    "create_agent",
+    "propose_tools",
+    "propose_skill",
+    "propose_skill_assignment",
+    "propose_handoff",
+}
 
 
 def published_files(receipt) -> list[str]:
@@ -26,6 +34,8 @@ def evidence(receipts) -> dict:
     files = {}  # Changed workspace files, in order, for the operator to review.
     for receipt in receipts:
         if receipt["status"] != "succeeded" and not receipt["call_id"].startswith(VERIFY):
+            continue
+        if receipt["tool"] in PROPOSALS:
             continue
         try:
             arguments = json.loads(receipt["arguments"] or "{}")
