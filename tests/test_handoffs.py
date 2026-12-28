@@ -735,25 +735,10 @@ def test_a_pass_after_editing_the_tests_is_flagged_even_in_a_revision(api):
     api.post(f"/handoffs/{second['id']}/accept", json={}).raise_for_status()
 
 
-def evidence(**changes):
-    base = {"command": "c", "passed": True, "current": True, "return_code": 0, "output": ""}
-    base["altered"] = []
-    return {"verification": base | changes}
-
-
-def test_check_states():
+def test_no_check_and_a_check_that_did_not_run_are_told_apart():
     verify = {"workspace": "work", "command": "c"}
-    assert check_state({"verification": None}, None, "work") == "none"
-    assert check_state({"verification": None}, verify, "work") == "not_run"
-    assert check_state(evidence(passed=False, return_code=None), verify, "work") == "not_run"
-    assert check_state(evidence(passed=False, return_code=1), verify, "work") == "failed"
-    assert check_state(evidence(passed=False), verify, "work") == "failed"  # Exit 0, untrusted.
-    assert check_state(evidence(current=False), verify, "work") == "outdated"
-    assert check_state(evidence(), verify, "other") == "elsewhere"
-    assert check_state(evidence(), verify, None) == "passed"
-    changed = {"altered": ["work/test_a.py"]}
-    assert check_state(evidence(**changed), verify, "work") == "altered"
-    assert check_state(evidence(**changed, passed=False), verify, "work") == "failed"
+    assert check_state({"verification": None}, None) == "none"
+    assert check_state({"verification": None}, verify) == "not_run"
 
 
 def test_requested_and_authorized_workspaces_are_separate(api):
@@ -772,6 +757,207 @@ def test_read_only_workspaces_are_shown_as_read_only(api):
     grant(api.engine, "file_create", quiet, "eve")
     handoff = propose(api, agent_id="eve", workspace="quiet")
     assert handoff["workspaces"]["quiet"]["access"] == ["read"]
+
+
+# One verdict: what the check covered, everywhere it is shown or used
+
+
+def add_second(api, check, *codes, directory=None, read_only=False):
+    """Bob may also use `extra`, which can be a second name for the same folder."""
+    path = directory or api.work.parent / "extra"
+    path.mkdir(exist_ok=True)
+    approval = WorkspaceApproval(id="extra", path=str(path), read_only=read_only, approve=True)
+    extra = approve_workspace(api.store, approval)
+    bob = api.store.agent("bob")
+    grants = tuple(
+        g.model_copy(update={"resources": g.resources | {"extra": extra["digest"]}})
+        for g in bob.tool_grants
+    )
+    api.store.upgrade_agent(bob, bob.model_copy(update={"tool_grants": grants}))
+    add_check(api, *(codes or (0,)), workspace=check)
+
+
+def write(where, path="notes.txt"):
+    return call("file_create", **WRITE | {"workspace": where, "path": path})
+
+
+def handed(api, where, named="work"):
+    handoff = propose(api, workspace=named)
+    api.cast.steps["Bob"] = [[write(w, f"n{i}.txt") for i, w in enumerate(where)], "Done."]
+    return handoff, decide(api, handoff).json()["run"]
+
+
+def chat(api, run_id):
+    rows = api.get("/agents/bob/messages").json()
+    return next(r for r in reversed(rows) if r["run_id"] == run_id)["run_evidence"]
+
+
+def learnable(api, run_id):
+    """Whether learning is accepted; a refusal must come before any model request."""
+    before = len(api.cast.requests)
+    reply = api.post(f"/runs/{run_id}/learn", json={"share_with": None})
+    if reply.status_code == 200:
+        return True
+    assert code(reply) == (409, "not_learnable") and len(api.cast.requests) == before
+    return False
+
+
+@pytest.mark.parametrize(
+    ("check", "named", "where", "verdict", "unchecked", "outside"),
+    [
+        ("work", "work", ["work"], "passed", [], []),
+        ("work", None, ["work"], "passed", [], []),
+        ("extra", "work", ["work"], "unchecked", ["work"], []),
+        ("work", "work", ["extra"], "unchecked", ["extra"], ["extra"]),
+        ("work", None, ["extra"], "unchecked", ["extra"], []),
+        ("work", "work", ["work", "extra"], "unchecked", ["extra"], ["extra"]),
+        ("work", None, ["work", "extra"], "unchecked", ["extra"], []),
+        # The check did cover this, but it is not the work that was asked for.
+        ("extra", "work", ["extra"], "outside", [], ["extra"]),
+    ],
+)
+def test_one_verdict_covers_every_changed_workspace(
+    api, check, named, where, verdict, unchecked, outside
+):
+    add_second(api, check)
+    handoff, run = handed(api, where, named)
+    result = run["evidence"]["verification"]
+    assert (result["passed"], result["return_code"]) == (True, 0)  # The command did succeed.
+    assert (run["check"], result["verdict"], result["workspace"]) == (verdict, verdict, check)
+    assert (result["unchecked"], run["evidence"]["outside"]) == (unchecked, outside)
+    assert run["evidence"]["changed_workspaces"] == where
+    assert chat(api, run["run_id"]) == run["evidence"]
+    assert learnable(api, run["run_id"]) == (verdict == "passed")
+    accepted = api.post(f"/handoffs/{handoff['id']}/accept", json={})
+    assert accepted.status_code == 200  # The operator may still accept it.
+
+
+def test_ordinary_chat_changes_outside_the_check_are_not_verified(api):
+    add_second(api, "work", 0, 0)
+    for where, verdict in (("extra", "unchecked"), ("work", "passed")):
+        api.cast.steps["Bob"] = [[write(where)], "Done."]
+        run = api.post("/agents/bob/messages", json={"content": "Go"}).json()["run"]
+        assert run["evidence"]["verification"]["verdict"] == verdict
+        assert learnable(api, run["id"]) == (verdict == "passed")
+
+
+@pytest.mark.parametrize(
+    ("check", "first", "named", "then", "verdict"),
+    [
+        ("work", ["extra"], "work", ["work"], "unchecked"),  # The first change is still unchecked.
+        ("extra", ["extra"], "extra", ["extra"], "passed"),  # The new task names that workspace.
+        ("extra", ["extra"], "work", ["extra"], "outside"),
+        ("work", ["work"], "work", ["work"], "passed"),
+    ],
+)
+def test_a_revision_answers_for_the_attempts_before_it(api, check, first, named, then, verdict):
+    add_second(api, check, 0, 0)
+    original, _ = handed(api, first)
+    api.cast.steps["Arogo"] = [[call(HANDOFF, **TASK | {"workspace": named})]]
+    api.post(f"/handoffs/{original['id']}/changes", json={"note": "Again"}).raise_for_status()
+    api.cast.steps["Bob"] = [[write(w, "z.txt") for w in then], "Done."]
+    run = decide(api, api.get("/handoffs").json()[0]).json()["run"]
+    assert run["check"] == verdict and chat(api, run["run_id"]) == run["evidence"]
+    assert learnable(api, run["run_id"]) == (verdict == "passed")
+
+
+def test_two_names_for_one_folder_are_one_workspace(api):
+    """Both names were approved for the same folder; each keeps only its own approval."""
+    add_second(api, "extra", directory=api.work)
+    granted = api.store.agent("bob").tool_grants
+    handoff = propose(api)
+    assert handoff["check_covers_task"] is True
+    api.cast.steps["Bob"] = [[write("work")], "Done."]
+    run = decide(api, handoff).json()["run"]
+    assert (run["check"], run["evidence"]["outside"]) == ("passed", [])
+    assert learnable(api, run["run_id"]) and api.store.agent("bob").tool_grants == granted
+    revoke_resource(api.store, "extra")
+    assert current(api, handoff)["run"]["check"] == "passed"  # A record of then, not of now.
+    api.cast.steps["Bob"] = [[write("extra", "more.txt")]]
+    denied = api.post("/agents/bob/messages", json={"content": "Go"})
+    assert denied.status_code == 403 and not (api.work / "more.txt").exists()
+
+
+def test_a_read_only_name_does_not_gain_access_from_its_twin(api):
+    add_second(api, "extra", directory=api.work, read_only=True)
+    _, run = handed(api, ["work"])
+    assert run["check"] == "not_run"  # Programs may not run under the read-only name.
+    api.cast.steps["Bob"] = [[write("extra", "more.txt")]]
+    assert api.post("/agents/bob/messages", json={"content": "Go"}).status_code == 403
+    assert not (api.work / "more.txt").exists()
+
+
+def test_a_folder_replaced_at_the_same_path_is_a_different_workspace(api):
+    """Approving the new folder does not let its check vouch for the old one."""
+    add_second(api, "work", 0)
+    _, run = handed(api, ["work"])
+    api.work.rename(api.work.parent / "old")
+    api.work.mkdir()
+    changed = approve_workspace(
+        api.store,
+        WorkspaceApproval(
+            id="work",
+            path=str(api.work),
+            read_only=False,
+            approve=True,
+            expected_digest=api.resource["digest"],
+        ),
+    )
+    with api.store.connect() as db:
+        db.execute(
+            "UPDATE tool_receipts SET resources=? WHERE run_id=? AND call_id LIKE 'verify-%'",
+            (json.dumps({"work": changed["digest"]}), run["run_id"]),
+        )
+    assert api.store.run(run["run_id"])["evidence"]["verification"]["verdict"] == "unchecked"
+
+
+def test_the_card_says_beforehand_when_the_check_does_not_cover_the_task(api):
+    assert propose(api)["check_covers_task"] is None  # No check is set.
+    add_second(api, "extra")
+    assert propose(api)["check_covers_task"] is False
+    assert propose(api, workspace="extra")["check_covers_task"] is True
+    assert propose(api, workspace=None)["check_covers_task"] is None
+
+
+def test_skill_results_count_only_checks_of_the_skills_own_work(api):
+    add_second(api, "work", 0, 0, 1, 1, 1)
+    outcomes = {"extra": (1, 0, 0), "work": (2, 1, 1)}
+    for where, counts in outcomes.items():
+        api.cast.steps["Bob"] = [[write(where)], "Done."]
+        run = api.post("/agents/bob/messages", json={"content": "Go"}).json()["run"]
+        api.store.record_run_skills(run["id"], ["ready@1"])
+        result = api.store.skill_results()["ready@1"]
+        assert tuple(result.values()) == counts
+    # A failed check of the skill's own work still counts against it.
+    api.cast.steps["Bob"] = [[write("work", "x.txt")], "Done.", "I could not fix it."]
+    run = api.post("/agents/bob/messages", json={"content": "Go"}).json()["run"]
+    api.store.record_run_skills(run["id"], ["ready@1"])
+    assert tuple(api.store.skill_results()["ready@1"].values()) == (3, 2, 1)
+
+
+def test_a_change_beyond_the_listed_files_still_decides(api):
+    add_second(api, "work")
+    bob = api.store.agent("bob")
+    api.store.upgrade_agent(bob, bob.model_copy(update={"limits": Limits(max_tool_calls=100)}))
+    handoff = propose(api)
+    batches = [[write("work", f"n{i}-{j}.txt") for j in range(5)] for i in range(4)]
+    api.cast.steps["Bob"] = [*batches, [write("extra")], "Done."]
+    run = decide(api, handoff).json()["run"]
+    evidence = run["evidence"]
+    assert (len(evidence["files"]), evidence["omitted_files"]) == (20, 1)
+    assert run["check"] == "unchecked" and evidence["outside"] == ["extra"]
+    assert not learnable(api, run["run_id"])
+
+
+def test_a_memory_note_does_not_run_the_check(api):
+    grant(api.engine, "memory_put", agent_id="bob")
+    add_check(api, 1, 1, 1)
+    note = call("memory_put", key="k", content="c", source="chat", expected_revision=0)
+    api.cast.steps["Bob"] = [[note], "Noted."]
+    run = api.post("/agents/bob/messages", json={"content": "Remember"}).json()["run"]
+    assert [(r["tool"], r["status"]) for r in run["tool_receipts"]] == [("memory_put", "succeeded")]
+    assert run["evidence"]["changed_files"] is False and run["evidence"]["verification"] is None
+    assert len(api.cast.of("Bob")) == 2 and not learnable(api, run["id"])
 
 
 # Accepting and asking for changes

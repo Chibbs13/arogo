@@ -49,7 +49,8 @@ archiving, prompt-snapshot memory files, a second skill store.
 ## Contract for the first milestone
 
 1. **Trigger.** "Learn from this" appears on a finished reply whose operator verification passed
-   and is still current, as computed by `evidence()`. The host checks this again; a model's claim
+   and is still current, as computed by `evidence()`. (Since tightened: its one verdict must be `passed`;
+   see "One verdict" in [architecture.md](architecture.md).) The host checks this again; a model's claim
    never counts. It is refused while Arogo is busy, for Arogo's own runs, and when that run
    already has a lesson run that is active or succeeded. Agents without a verification command
    cannot be learned from yet.

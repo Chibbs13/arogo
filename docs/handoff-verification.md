@@ -112,6 +112,27 @@ One flagged revision looked wrong at first. The agent had added a new file, `tes
 script's comparison did not look at, so the flag was correct. New test files are flagged as well as edited
 ones. This may also explain the unexplained flag above.
 
+## One verdict (2026-12-28)
+
+An external audit found passes shown for work the check never looked at. All of its verification findings
+were reproduced on `510b54c`, then fixed by letting the backend decide once; see "One verdict" in
+[architecture.md](architecture.md). Regressions were written first. Scripted agents and temporary data
+only; no model was contacted.
+
+| Case | Before | Now |
+|---|---|---|
+| Task in A, check in B | Card "elsewhere"; chat passed; learnable | Not verified everywhere |
+| Changed B, check in A (task named A, or nothing; or ordinary chat) | Passed; learnable | Not verified, names B |
+| Changed A and B, check in A | Passed; learnable | Not verified, names B |
+| Task named A, changed B, check in B | Card "elsewhere"; chat passed; learnable | Not verified for this task |
+| Earlier attempt changed B, the revision only A | Passed; learnable | Not verified, names B |
+| 21st file outside the task's workspace | Passed, no warning | Not verified; warning; "20 of 21" |
+| One folder approved under two names | "elsewhere" | Passed |
+| Only a memory note saved | Check ran; learnable | Check does not run |
+
+The operator can still accept every one of these. Older replies are judged by the same rules, because
+the verdict comes from their receipts.
+
 ## Limits
 
 What a check result does and does not show:
@@ -120,10 +141,10 @@ What a check result does and does not show:
   Arogo recognizes as part of the check was changed in this task or the attempts it revises. It does not
   prove the tests are good, or that they cover the task.
 - **A pass covers only the check's configured workspace.** The command runs on a copy of that one
-  workspace, and it may not exercise every file there. Files the agent changed in another workspace were
-  not checked at all. The card says so when the task named a different workspace from the check's, and
-  lists files changed outside a named workspace. If the task named no workspace, the card can show a plain
-  pass although files elsewhere changed. The chat reply and "Learn from this" never compare workspaces.
+  workspace, and it may not exercise every file there. If anything changed in another workspace, or at a
+  place a tool does not name, the result is "Not verified" on the card and in the chat.
+- **An agent has one check in one workspace**, so work across two workspaces can be accepted but never verified.
+  A check in a parent folder is not credited with changes in a separately approved folder inside it.
 - **"Not independently verified"** does not mean the work is wrong. Adding a useful test causes it too.
 - Arogo does not compare tests with a trusted earlier version, so the operator judges flagged changes.
 
@@ -132,8 +153,8 @@ What a check result does and does not show:
   ordinary chat. The card still lists changed files. A file such as `queue.py` in the workspace root is
   flagged even when harmless, because it would replace a standard module.
 - Naming a workspace is an instruction, not a limit. The card lists everything the agent may use, and
-  flags known files changed elsewhere.
-- The changed-file list holds at most 20 files, and only those written by file tools or published by
+  names the workspaces changed outside it.
+- The changed-file list shows at most 20 files and counts the rest. It holds only those written by file tools or published by
   programs. Changes made through other integrations are not listed by name.
 - Files that the receiver writes remain available to it later, whatever provider it uses then.
 - The operator reads the text for secrets; nothing scans it.

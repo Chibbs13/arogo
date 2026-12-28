@@ -19,14 +19,17 @@ function status(handoff: Handoff) {
 
 function checkText(handoff: Handoff) {
   const check = handoff.verification;
+  const evidence = handoff.run?.evidence;
+  const result = evidence?.verification;
   switch (handoff.run?.check) {
     case 'passed': return `Your check passed: ${check?.command}`;
     case 'failed': return `Your check failed: ${check?.command}. The claims below are not verified.`;
     case 'outdated': return 'Files changed after your check last ran. Not verified.';
     case 'not_run': return 'Your check did not run. Not verified.';
     case 'altered': return `Your check passed, but files that decide its result changed during this task or an attempt it revises: ${
-      handoff.run.evidence.verification?.altered.join(', ')}. Review those changes before relying on it. Not independently verified.`;
-    case 'elsewhere': return `Your check passed, but it covers workspace ${check?.workspace}, not this task’s. Not verified.`;
+      result?.altered.join(', ')}. Review those changes before relying on it. Not independently verified.`;
+    case 'unchecked': return `Your check passed in ${result?.workspace}, but it did not look at the changes in ${result?.unchecked.join(', ')}. Not verified.`;
+    case 'outside': return `Your check passed in ${result?.workspace}, but the task named ${handoff.workspace}. Not verified for this task.`;
     default: return `No check is set for ${handoff.name}. Not verified.`;
   }
 }
@@ -48,7 +51,8 @@ export default function HandoffCard({ handoff, sendsTo, arogoBusy, pending, erro
   const names = Object.keys(workspaces);
   const others = names.filter(item => item !== handoff.workspace);
   const files = run?.evidence.files ?? [];
-  const outside = handoff.workspace ? files.filter(file => file.workspace !== handoff.workspace) : [];
+  const omitted = run?.evidence.omitted_files ?? 0;
+  const outside = run?.evidence.outside ?? [];
   const place = (file: { workspace: string | null; path: string }) => `${file.workspace ?? 'unknown'}/${file.path}`;
   const access = <div className="handoff-scope">
     <h4>Workspace for this task</h4>
@@ -70,7 +74,7 @@ export default function HandoffCard({ handoff, sendsTo, arogoBusy, pending, erro
       <div><dt>Provider and model</dt><dd>{target} / {handoff.model}</dd></div>
       <div><dt>Time limit</dt><dd>{handoff.timeout_seconds} seconds</dd></div>
       <div><dt>Your check</dt><dd>{check ? `${check.command} in ${check.workspace}` : 'No check set'}
-        {check && handoff.workspace && check.workspace !== handoff.workspace && '. It does not cover this task’s workspace.'}</dd></div>
+        {handoff.check_covers_task === false && '. It does not cover this task’s workspace.'}</dd></div>
       <div><dt>Runs</dt><dd>Once. It is never retried on its own.</dd></div>
     </dl>}
     {!waiting && <details className="configuration"><summary>What you {handoff.status === 'declined' ? 'declined' : 'approved'}</summary>
@@ -83,7 +87,8 @@ export default function HandoffCard({ handoff, sendsTo, arogoBusy, pending, erro
       <p className={`evidence-note${run.check === 'passed' ? ' passed' : ''}`}>{checkText(handoff)}</p>
       <h4>Files changed</h4>
       <p className="handoff-text">{files.map(place).join('\n') || (run.evidence.changed_files ? 'Changes were recorded without file names.' : 'None')}</p>
-      {outside.length > 0 && <p className="inline-error" role="alert">Changed outside this task’s workspace: {outside.map(place).join(', ')}</p>}
+      {omitted > 0 && <p>Showing {files.length} of {files.length + omitted} files. Open {name} and the details under its reply for every step.</p>}
+      {outside.length > 0 && <p className="inline-error" role="alert">Changed outside this task’s workspace, in this attempt or an earlier one: {outside.join(', ')}</p>}
       {run.reply && <><h4>{name}’s own words</h4><p className="handoff-text">{run.reply}{run.reply_cut && '… (shortened)'}</p></>}
     </div>}
     {error && <p className="inline-error" role="alert">{error}</p>}

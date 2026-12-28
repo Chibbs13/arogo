@@ -868,6 +868,21 @@ test run). The answer is evidence, not text analysis.
   whether anything executed after the last change, and the last verification result
   (marked stale if files changed afterwards). `GET /runs/{id}` and history rows carry
   it; the UI shows it beside the answer.
+- **One verdict.** `verification.passed` is only the command's own result. `verification.verdict` is
+  the single answer to whether it verifies the work: `passed`, or the first problem found among
+  `not_run`, `failed`, `outdated`, `unchecked` (files changed in a workspace the check did not
+  cover), `outside` (checked, but not the workspace the task named) and `altered` (the check's own
+  files changed). The card, the chat, learning and skill results all read it; none decides again.
+  It never says the work itself is correct. `conclusive` says whether the result, pass or fail,
+  speaks for exactly this work; only those count in skill results.
+- **Coverage.** `Store.evidence` supplies the attempts a run revises and the workspace its task named.
+  Workspaces are compared by the approval digest in each receipt, which holds the folder's path,
+  identity and access. Two usable names for one folder therefore agree, without a live lookup and
+  without changing either grant. A read-only name can neither write nor run a check. Nested folders
+  count as different. A local tool that does not say where it wrote is `unknown` and never covered.
+- **What is a file change.** Memory notes and external actions are not, so they neither start the check
+  nor make a result stale. Their receipts are kept. `files` lists at most 20 for display, with
+  `omitted_files`; every decision uses all receipts.
 - `AgentConfig.verification` (`workspace`, `command`) is set by the operator in the
   agent's settings, only for a workspace its own `execution_run` grant covers. When a
   reply changed files and the model tries to finish, the engine calls `execution_run`
@@ -1042,7 +1057,7 @@ revisions, both approvals and keyword activation. It adds one column, one read-o
 route; the contract is in [learning-plan.md](learning-plan.md).
 
 - **Start.** Only `POST /runs/{id}/learn`, the operator's click. The host requires a succeeded
-  specialist run whose operator check passes and is still current. `runs.learned_from` links the
+  specialist run whose verdict is `passed`. `runs.learned_from` links the
   lesson to its source, and a unique index allows one active or succeeded lesson per source. A
   failed, stopped or interrupted lesson can be started again.
 - **Evidence.** The lesson request is fixed host text. Everything from the other agent arrives
@@ -1092,8 +1107,9 @@ on `runs`, one management tool and four routes, and no second engine or run mana
 - **Requested and authorized workspaces are separate.** The task names at most one workspace. That is
   an instruction; the agent's existing grants are unchanged and the card lists all of them. The result
   names any known file changed outside the requested workspace.
-- **Results come from receipts.** A passing check counts only if it is current and covers the task's
-  workspace.
+- **Results come from receipts.** A passing check counts only if it is current, covers every workspace
+  the task or an attempt it revises changed, and those are the workspace the task named, if any. The
+  operator can accept any finished result; learning needs a `passed` verdict.
 - **A check its own subject changed is flagged, not blocked.** `verification.altered` lists changes to
   files that decide the check by name: tests and fixtures, test setup, a file the command names, or a
   root module that would replace a standard one. Earlier attempts at the same handoff count, as do

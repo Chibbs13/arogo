@@ -326,19 +326,16 @@ class Architect:
         check = source["evidence"]["verification"]
         if source["agent_id"] == "arogo":
             raise ArogoError("not_learnable", "Arogo's own replies cannot be learned from.", 409)
-        if source["status"] != "succeeded" or not (check and check["passed"] and check["current"]):
-            raise ArogoError(
-                "not_learnable",
-                "Only a finished reply that currently passes the operator's check qualifies.",
-                409,
-            )
-        if check["altered"]:
-            raise ArogoError(
-                "not_learnable",
-                "This reply changed files that decide its own check, so its pass is not "
-                "independent evidence.",
-                409,
-            )
+        verdict = check["verdict"] if check and source["status"] == "succeeded" else None
+        if verdict != "passed":
+            why = {
+                "unchecked": "The check did not cover every workspace this work changed.",
+                "outside": "The agent worked outside the workspace its task named.",
+                "altered": "This reply changed files that decide its own check, so its pass is "
+                "not independent evidence.",
+            }
+            usual = "Only a finished reply that currently passes the operator's check qualifies."
+            raise ArogoError("not_learnable", why.get(verdict, usual), 409)
         master = store.agent("arogo")
         provider_id = store.model_preference("arogo").provider or master.provider
         if (
@@ -373,6 +370,8 @@ class Architect:
                 "expected_result": handoff["expected_result"][:1_000],
                 "result": result["status"],
                 "operator_check": result["check"],
+                "unchecked_workspaces": check["unchecked"][:5] if check else [],
+                "changed_outside_workspace": result["evidence"]["outside"][:5],
                 "check_files_changed": [
                     path[:100] for path in (check["altered"][:5] if check else ())
                 ],

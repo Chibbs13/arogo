@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #18 (`85332e6`). Updated 2026-12-27.
+`main` includes PR #19 (`510b54c`). Updated 2026-12-28.
 
 ## Direction (accepted 2026-12-21)
 
@@ -62,6 +62,16 @@ existing agent, the operator approves it, and the result returns with evidence. 
 and limits: [handoff-verification.md](handoff-verification.md). A hardening pass then flagged checks an
 agent changed itself, and kept memory notes and other agents' skills from crossing between providers.
 
+## In review: one verification verdict (PR A, branch `verification-verdict`)
+
+An external audit of `main` was validated on 2026-12-28; every finding was confirmed. The operator approved
+three fixes in order. **PR A** (this branch): the backend decides once whether a check verifies the work, and
+the card, chat, learning and skill results use that answer. Results: "One verdict" in
+[handoff-verification.md](handoff-verification.md). **PR B** (not started): unresolved handoffs stay listed,
+failed and stopped tasks move to history, a review without a successor can be accepted or returned again,
+declined cards keep their settings, and fewer database connections. Its migration plan needs approval before
+any upgrade. **PR C** (not started): Arogo finds any agent by ID or name.
+
 ## Roadmap order (operator decision, 2026-12-23)
 
 1. **Provider integration and authentication**: local, subscriptions through the official
@@ -81,7 +91,7 @@ agent changed itself, and kept memory notes and other agents' skills from crossi
 1. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
 2. Before external beta: the focused keyword check in
    [learning-verification.md](learning-verification.md), once approved.
-3. The operator chooses the next phase: sequential handoffs or the UI overhaul. Neither has started.
+3. The operator reviews PR A, then PR B and PR C. Sequential handoffs and the UI overhaul wait for them.
 4. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
    model's load time. The operator can raise it to 120 seconds in that agent's settings.
 

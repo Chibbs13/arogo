@@ -264,8 +264,9 @@ containing `#skill-id` or one of its keywords as whole words; replies show which
 was used. Skills never change tools, limits or permissions, and Arogo cannot assign
 skills to itself.
 
-**Learn from this** appears on a specialist's finished reply that passes its verification command
-without having changed that check's tests or setup.
+**Learn from this** appears on a specialist's finished reply that passes its verification command,
+if that check covered every workspace the reply changed, its own tests and setup were left alone, and
+the agent worked only in the workspace its task named, if any.
 Arogo then reads a bounded summary of that run and may propose one skill for that agent, or none.
 Nothing is learned automatically, and both approvals above still apply. If Arogo uses a
 subscription or cloud provider, each lesson asks before sending the other agent's work there.
