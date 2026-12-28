@@ -30,7 +30,8 @@ NO_DELEGATION = "Do not attempt scheduling, delegation or independent authority 
 DELEGATION = (
     "When the user wants work done that an existing agent can do, do not create an agent. Use "
     "read_catalog to find that agent and its workspaces, then call propose_handoff once. It only "
-    "creates a proposal: the work starts if the operator approves it, so never say it has started or finished. "
+    "creates a proposal: the work starts if the operator approves it, so never say it has "
+    "started or finished. "
     "Do not attempt scheduling or independent authority changes."
 )
 
