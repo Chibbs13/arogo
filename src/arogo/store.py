@@ -41,6 +41,7 @@ class Store:
                 "010_subscriptions.sql",
                 "011_learning.sql",
                 "012_handoffs.sql",
+                "013_repeated_reviews.sql",
             )
             if version > len(migrations):
                 raise ArogoError(
@@ -516,6 +517,45 @@ class Store:
                 "FROM runs WHERE id=?",
                 (run_id,),
             ).fetchone()[0]
+
+    def handoff_runs(self, handoff_ids: list[str]) -> dict[str, dict]:
+        """The run that carried out each handoff, with its evidence, tokens and last reply."""
+        with self.connect() as db:
+            runs = db.execute(
+                f"SELECT * FROM runs WHERE handoff_id IN ({','.join('?' * len(handoff_ids))})",
+                handoff_ids,
+            ).fetchall()
+            run_ids = [run["id"] for run in runs]
+            marks = ",".join("?" * len(run_ids))
+            by_run = {run_id: [] for run_id in run_ids}
+            for receipt in db.execute(
+                f"SELECT * FROM tool_receipts WHERE run_id IN ({marks}) ORDER BY id", run_ids
+            ):
+                by_run[receipt["run_id"]].append(receipt)
+            evidences = self.evidence(db, by_run)
+            tokens = db.execute(
+                "SELECT run_id, sum(input_tokens + output_tokens) AS tokens FROM provider_calls "
+                f"WHERE run_id IN ({marks}) GROUP BY run_id",
+                run_ids,
+            ).fetchall()
+            # With max(), SQLite takes the other columns from that same newest row.
+            replies = db.execute(
+                f"SELECT run_id, payload, max(id) FROM messages WHERE run_id IN ({marks}) "
+                "AND json_extract(payload, '$.role')='assistant' GROUP BY run_id",
+                run_ids,
+            ).fetchall()
+        used = {row["run_id"]: row["tokens"] for row in tokens}
+        said = {r["run_id"]: Message.model_validate_json(r["payload"]).content for r in replies}
+        return {
+            run["handoff_id"]: dict(run)
+            | {
+                "evidence": evidences[run["id"]],
+                "uncertain": any(r["status"] == "uncertain" for r in by_run[run["id"]]),
+                "tokens": used.get(run["id"], 0),
+                "reply": said.get(run["id"], ""),
+            }
+            for run in runs
+        }
 
     def evidence(self, db, by_run: dict[str, list]) -> dict[str, dict]:
         """The evidence of each run from its receipts, with the task it was given and the

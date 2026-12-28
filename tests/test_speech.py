@@ -184,7 +184,7 @@ def test_voice_migration_preserves_existing_identities_and_history(tmp_path):
         connection.execute("DROP TABLE skill_assignments")
         connection.execute("DROP TABLE skill_revisions")
         connection.execute("DROP INDEX one_run_per_handoff")
-        connection.execute("DROP INDEX one_review_per_handoff")
+        connection.execute("DROP INDEX reviews_by_handoff")
         connection.execute("ALTER TABLE runs DROP COLUMN handoff_id")
         connection.execute("ALTER TABLE runs DROP COLUMN reviews_handoff")
         connection.execute("DROP TABLE handoffs")

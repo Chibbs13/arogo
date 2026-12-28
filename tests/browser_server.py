@@ -79,6 +79,8 @@ class BrowserProvider(DeterministicProvider):
         arogo = request.instructions.startswith("Arogo\n")
         if arogo and result.get("handoff_id"):
             text = "The task has started."  # False on purpose; only the backend state counts.
+        elif arogo and "Leave it as it is" in asked:
+            text = "No change is needed."
         elif arogo and (asked.startswith("/handoff") or "wants changes to the task" in asked):
             goal = "Add 2 and 3 again." if "changes" in asked else "Add 2 and 3."
             place = "work" if asked.endswith("work") else None

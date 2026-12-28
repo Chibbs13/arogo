@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #19 (`510b54c`). Updated 2026-12-28.
+`main` includes PR #20 (`e9babeb`). Updated 2026-12-28.
 
 ## Direction (accepted 2026-12-21)
 
@@ -62,15 +62,23 @@ existing agent, the operator approves it, and the result returns with evidence. 
 and limits: [handoff-verification.md](handoff-verification.md). A hardening pass then flagged checks an
 agent changed itself, and kept memory notes and other agents' skills from crossing between providers.
 
-## In review: one verification verdict (PR A, branch `verification-verdict`)
+## One verification verdict (PR #20, merged 2026-12-28, `e9babeb`)
 
-An external audit of `main` was validated on 2026-12-28; every finding was confirmed. The operator approved
-three fixes in order. **PR A** (this branch): the backend decides once whether a check verifies the work, and
-the card, chat, learning and skill results use that answer. Results: "One verdict" in
-[handoff-verification.md](handoff-verification.md). **PR B** (not started): unresolved handoffs stay listed,
-failed and stopped tasks move to history, a review without a successor can be accepted or returned again,
-declined cards keep their settings, and fewer database connections. Its migration plan needs approval before
-any upgrade. **PR C** (not started): Arogo finds any agent by ID or name.
+The first of three fixes from an external audit that was validated on 2026-12-28. The backend decides once whether
+a check verifies the work; the card, chat, learning and skill results use that answer. Results: "One verdict"
+in [handoff-verification.md](handoff-verification.md). The real database was backed up to
+`.local/backup/after-pr19-schema-12/` and is unchanged; no schema change was needed.
+
+## In review: task lifecycle and speed (PR B, branch `handoff-lifecycle`)
+
+Open handoffs stay listed, failed and stopped tasks move to Past tasks, a review without a live revision
+leaves the result open, declined cards keep their settings, and listing uses a few connections at any size.
+Results: "Finding, returning and recording tasks" in [handoff-verification.md](handoff-verification.md).
+**It contains migration 013. The real database stays at schema 12 until the operator approves that upgrade**:
+stop Arogo, back up, start the merged version, compare. Older versions refuse schema 13, so going back
+means restoring the backup.
+
+**PR C** (not started): Arogo finds any agent by ID or name.
 
 ## Roadmap order (operator decision, 2026-12-23)
 
@@ -91,8 +99,11 @@ any upgrade. **PR C** (not started): Arogo finds any agent by ID or name.
 1. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
 2. Before external beta: the focused keyword check in
    [learning-verification.md](learning-verification.md), once approved.
-3. The operator reviews PR A, then PR B and PR C. Sequential handoffs and the UI overhaul wait for them.
-4. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
+3. The operator reviews PR B and its migration, then PR C. Sequential handoffs and the UI overhaul wait.
+4. Follow-up, not started: for an agent without a check, "Changed files were not run or tested" disappears as
+   soon as any program runs afterwards, even one in another workspace. `executed_after_change` in
+   `runs.evidence` does not compare workspaces.
+5. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
    model's load time. The operator can raise it to 120 seconds in that agent's settings.
 
 The operator accepted the gaps listed in [providers-verification.md](providers-verification.md)

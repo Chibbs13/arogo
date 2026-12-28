@@ -9,7 +9,7 @@ from uuid import uuid4
 from pydantic import Field
 
 from .errors import ArogoError
-from .models import Identifier, Model
+from .models import Identifier, Model, ModelPreference
 from .tools import ToolContext
 
 TASK = (
@@ -31,6 +31,26 @@ REVIEW = (
 # Characters a reader cannot see, beyond the control and format categories.
 BLANKS = {"\u115f", "\u1160", "\u3164", "\uffa0"}
 REPLY_LIMIT = 2_000
+PAGE = 50  # Settled handoffs listed at a time.
+
+# Each handoff with its derived state. `review` is what its latest review led to: "running",
+# "replaced" by a revision the operator has not declined, "declined", or "no_task" when Arogo
+# proposed none; a review that failed without a task led to nothing. `settled_at` is null while
+# something can still happen or is waiting for the operator.
+TASKS = """SELECT *, CASE WHEN status='pending' OR (status='approved' AND accepted_at IS NULL AND (
+        run_status='running' OR review='running'
+        OR (run_status='succeeded' AND review IS NOT 'replaced')))
+    THEN NULL ELSE max(COALESCE(decided_at, ''), COALESCE(finished_at, ''),
+        COALESCE(accepted_at, ''), COALESCE(reviewed_at, '')) END AS settled_at
+    FROM (SELECT h.*, h.rowid AS position, r.status AS run_status, r.finished_at,
+        (SELECT max(v.started_at) FROM runs v WHERE v.reviews_handoff=h.id) AS reviewed_at,
+        (SELECT CASE WHEN v.status='running' THEN 'running' WHEN n.id IS NULL THEN 'no_task'
+            WHEN n.status='declined' THEN 'declined' ELSE 'replaced' END
+            FROM runs v LEFT JOIN handoffs n ON n.source_run=v.id
+            WHERE v.reviews_handoff=h.id
+            AND (v.status IN ('running', 'succeeded') OR n.id IS NOT NULL)
+            ORDER BY v.rowid DESC LIMIT 1) AS review
+        FROM handoffs h LEFT JOIN runs r ON r.handoff_id=h.id)"""
 
 
 class HandoffRequest(Model):
@@ -90,10 +110,11 @@ class Handoffs:
         self.engine = engine
         self.sharing = sharing  # Run -> the provider its evidence may go to, during a review.
 
-    def workspaces(self, agent) -> dict[str, dict]:
+    def workspaces(self, agent, resources: list | None = None) -> dict[str, dict]:
         """Every active workspace the agent is authorized for, and what it may do there."""
         found = {}
-        resources = {r["id"]: r for r in self.engine.store.resources() if r["active"]}
+        resources = self.engine.store.resources() if resources is None else resources
+        resources = {r["id"]: r for r in resources if r["active"]}
         for grant in agent.tool_grants:
             tool = self.engine.tools.tools.get(grant.tool)
             if tool is None or tool.resource_kind != "workspace" or grant.digest != tool.digest():
@@ -155,44 +176,58 @@ class Handoffs:
 
     def row(self, handoff_id: str) -> dict:
         with self.engine.store.connect() as db:
-            row = db.execute("SELECT * FROM handoffs WHERE id=?", (handoff_id,)).fetchone()
+            row = db.execute(f"SELECT * FROM ({TASKS}) WHERE id=?", (handoff_id,)).fetchone()
         if row is None:
             raise ArogoError("handoff_not_found", "Handoff does not exist; check its ID.", 404)
         return dict(row)
 
-    def review(self, row: dict) -> tuple[dict, str]:
-        """What the operator approves: the exact text and the receiver as it is now."""
+    def receivers(self) -> dict[str, dict]:
+        """Every agent as it is now: what a handoff to it would run with."""
         store = self.engine.store
-        agent = store.agent(row["agent_id"])
-        preference = store.model_preference(agent.id)
-        provider = preference.provider or agent.provider
-        shown = {k: row[k] for k in ("id", "agent_id", "goal", "expected_result", "workspace")} | {
-            "agent": agent.model_dump(mode="json"),
-            "provider": provider,
-            "model": "automatic"
-            if preference.mode == "auto"
-            else preference.model
-            if preference.mode == "model"
-            else agent.model,
-            "external": self.external(agent, provider),
-            "workspaces": self.workspaces(agent),
-        }
+        agents, preferences, resources = (
+            store.agents(),
+            store.model_preferences(),
+            store.resources(),
+        )
+        found = {}
+        for agent in agents:
+            preference = preferences.get(agent.id) or ModelPreference()
+            provider = preference.provider or agent.provider
+            found[agent.id] = {
+                "agent": agent.model_dump(mode="json"),
+                "provider": provider,
+                "model": "automatic"
+                if preference.mode == "auto"
+                else preference.model
+                if preference.mode == "model"
+                else agent.model,
+                "external": self.external(agent, provider),
+                "workspaces": self.workspaces(agent, resources),
+            }
+        return found
+
+    def review(self, row: dict, receivers: dict | None = None) -> tuple[dict, str]:
+        """What the operator decides on: the exact text and the receiver as it is now."""
+        shown = {k: row[k] for k in ("id", "agent_id", "goal", "expected_result", "workspace")}
+        shown |= (receivers or self.receivers())[row["agent_id"]]
         return shown, hashlib.sha256(json.dumps(shown, sort_keys=True).encode()).hexdigest()
 
     def public(self, row: dict) -> dict:
-        store = self.engine.store
-        if row["status"] == "approved":  # What was approved, even if the agent changed since.
+        return self.public_all([row])[0]
+
+    def public_all(self, rows: list[dict]) -> list[dict]:
+        """What the operator sees, from one read of each table however many rows there are."""
+        runs = self.engine.store.handoff_runs([row["id"] for row in rows])
+        # A decided handoff shows what was recorded then, even if the agent changed since.
+        receivers = None if all(row["approved"] for row in rows) else self.receivers()
+        return [self._public(row, runs.get(row["id"]), receivers) for row in rows]
+
+    def _public(self, row: dict, run: dict | None, receivers: dict | None) -> dict:
+        if row["approved"]:
             shown, digest = json.loads(row["approved"]), row["digest"]
         else:
-            shown, digest = self.review(row)
+            shown, digest = self.review(row, receivers)
         agent = shown.pop("agent")
-        with store.connect() as db:
-            linked = db.execute("SELECT id FROM runs WHERE handoff_id=?", (row["id"],)).fetchone()
-            reviewed = db.execute(
-                "SELECT status FROM runs WHERE reviews_handoff=? "
-                "AND status IN ('running','succeeded')",
-                (row["id"],),
-            ).fetchone()
         covers = None  # Whether the operator's check will run in the workspace the task names.
         if (check := agent.get("verification")) and row["workspace"]:
             checked, named = (
@@ -201,10 +236,8 @@ class Handoffs:
             )
             covers = checked == named
         result = None
-        if linked:
-            run = store.run(linked["id"])
-            replies = [m.content for m in store.run_messages(run["id"]) if m.role == "assistant"]
-            reply = replies[-1] if replies and run["status"] == "succeeded" else ""
+        if run:
+            reply = run["reply"] if run["status"] == "succeeded" else ""
             result = {
                 "run_id": run["id"],
                 "status": run["status"],
@@ -214,12 +247,10 @@ class Handoffs:
                 "finished_at": run["finished_at"],
                 "evidence": run["evidence"],
                 "check": check_state(run["evidence"], agent.get("verification")),
-                "uncertain": any(r["status"] == "uncertain" for r in run["tool_receipts"]),
+                "uncertain": run["uncertain"],
                 "reply": reply[:REPLY_LIMIT],
                 "reply_cut": len(reply) > REPLY_LIMIT,
-                "tokens": sum(
-                    c["input_tokens"] + c["output_tokens"] for c in run["provider_calls"]
-                ),
+                "tokens": run["tokens"],
             }
         return shown | {
             "name": agent["name"],
@@ -230,16 +261,31 @@ class Handoffs:
             "source_run": row["source_run"],
             "status": row["status"],
             "digest": digest,
+            # Older declined handoffs kept no settings, so the agent's current ones are shown.
+            "settings_recorded": row["status"] != "declined" or bool(row["approved"]),
             "created_at": row["created_at"],
             "accepted_at": row["accepted_at"],
-            "review_status": reviewed["status"] if reviewed else None,
+            "settled_at": row["settled_at"],
+            "review_status": row["review"],
             "run": result,
         }
 
-    def list(self) -> list[dict]:
+    def list(self, before: str | None = None) -> list[dict]:
+        """Every open handoff and the newest settled ones; or the settled ones before that."""
+        cursor = self.row(before) if before else None
+        edge = "AND (settled_at, position) < (?, ?) " if cursor else ""
+        args = (cursor["settled_at"], cursor["position"]) if cursor else ()
         with self.engine.store.connect() as db:
-            rows = db.execute("SELECT * FROM handoffs ORDER BY rowid DESC LIMIT 50").fetchall()
-        return [self.public(dict(row)) for row in rows]
+            waiting = db.execute(
+                f"SELECT * FROM ({TASKS}) WHERE settled_at IS NULL ORDER BY position DESC"
+            )
+            rows = [] if cursor else waiting.fetchall()
+            rows += db.execute(
+                f"SELECT * FROM ({TASKS}) WHERE settled_at IS NOT NULL {edge}"
+                "ORDER BY settled_at DESC, position DESC LIMIT ?",
+                (*args, PAGE),
+            ).fetchall()
+        return self.public_all([dict(row) for row in rows])
 
     def confirm_sharing(self, agent, provider_id: str, share_with: str | None) -> None:
         if self.external(agent, provider_id) and share_with != provider_id:
@@ -254,9 +300,10 @@ class Handoffs:
         store = self.engine.store
         row = self.row(handoff_id)
         if not decision.approve:
+            shown, digest = self.review(row)  # Kept, so the record does not change later.
             with store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                self._settle(db, handoff_id, "declined")
+                self._settle(db, handoff_id, "declined", json.dumps(shown), digest)
             return self.public(self.row(handoff_id))
         if row["status"] != "pending":
             raise decided()
@@ -298,7 +345,8 @@ class Handoffs:
         return self.public(self.row(handoff_id))
 
     @staticmethod
-    def _settle(db, handoff_id, status, approved=None, digest=None):
+    def _settle(db, handoff_id, status, shown, digest):
+        """`approved` holds what was decided on, for a declined handoff too."""
         current = db.execute("SELECT status FROM handoffs WHERE id=?", (handoff_id,)).fetchone()[0]
         if current == status == "declined":
             return
@@ -307,7 +355,7 @@ class Handoffs:
         db.execute(
             "UPDATE handoffs SET status=?, approved=?, digest=?, "
             "decided_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id=?",
-            (status, approved, digest, handoff_id),
+            (status, shown, digest, handoff_id),
         )
 
     @staticmethod
@@ -316,10 +364,8 @@ class Handoffs:
         run = db.execute("SELECT * FROM runs WHERE handoff_id=?", (handoff_id,)).fetchone()
         if run is None or run["status"] == "running":
             raise ArogoError("handoff_unfinished", "This handoff has no finished result.", 409)
-        if db.execute(
-            "SELECT 1 FROM runs WHERE reviews_handoff=? AND status IN ('running','succeeded')",
-            (handoff_id,),
-        ).fetchone():
+        task = db.execute(f"SELECT review FROM ({TASKS}) WHERE id=?", (handoff_id,)).fetchone()
+        if task["review"] in ("running", "replaced"):
             raise ArogoError("handoff_returned", "Changes were already requested.", 409)
         return run
 

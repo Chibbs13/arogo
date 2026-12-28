@@ -1118,6 +1118,19 @@ on `runs`, one management tool and four routes, and no second engine or run mana
   count it. Names cannot prove more: a helper the tests import, or tested code that tampers with the
   test process, is not detected. A baseline of trusted tests would need the operator to maintain one.
 - **Review.** Asking for changes starts one Arogo run that reads the result through
-  `read_run_evidence`, with the same named confirmation as lessons when Arogo is external.
+  `read_run_evidence`, with the same named confirmation as lessons when Arogo is external. If it leads to
+  no live revision, because Arogo proposed none or the operator declined it, the original can be
+  accepted or returned again. While a review runs, or its revision is pending or approved, it cannot.
+  `Handoffs._open` decides this inside the transaction that starts the review or records acceptance.
+  Migration 013 drops the unique index that allowed one succeeded review ever and adds a plain
+  index for lookups; `one_running_per_agent` still allows one review at a time.
+- **Open work and history.** One query (`TASKS`) derives `settled_at`: null while a handoff is pending,
+  running, under review, or finished and undecided. `GET /handoffs` returns every open handoff and the
+  50 most recently settled; `?before=<id>` returns the next 50. Failed and stopped tasks are settled,
+  because there is nothing to accept, but can still be returned.
+- **Decided settings are kept.** Declining stores what was decided on in the same `approved` and `digest`
+  columns that approval uses. Declined handoffs from before this show current settings, labelled so.
+- **Listing cost.** Listing opened four connections per handoff. It now reads each table once, so the number
+  of connections does not grow. SQLite was not the limit.
 - **Upgrade.** An existing Arogo gains the tool, and only the exact sentence that ruled out delegation is
   replaced. This changes its profile, so an Arogo on a subscription asks for consent once more.

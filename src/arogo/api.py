@@ -763,8 +763,8 @@ def create_app(
         return await state.architect.learn(state.runs, run_id, value.share_with)
 
     @app.get("/handoffs")
-    async def handoffs(request: Request):
-        return request.app.state.architect.handoffs.list()
+    async def handoffs(request: Request, before: str | None = None):
+        return request.app.state.architect.handoffs.list(before)
 
     @app.post("/handoffs/{handoff_id}/decision")
     async def decide_handoff(handoff_id: str, value: HandoffDecision, request: Request):

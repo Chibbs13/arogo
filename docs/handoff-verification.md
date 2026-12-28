@@ -133,6 +133,33 @@ only; no model was contacted.
 The operator can still accept every one of these. Older replies are judged by the same rules, because
 the verdict comes from their receipts.
 
+## Finding, returning and recording tasks (2026-12-28)
+
+Audit findings 5, 6 and 8, and the slow list. Regressions were written first; scripted agents and
+temporary data only.
+
+| Case | Before | Now |
+|---|---|---|
+| Open task with 50 or more newer ones | Missing from the list | Always listed, also after a reload |
+| Failed or stopped task | Listed with open work until pushed out | In Past tasks, and can still be returned |
+| Review proposed nothing, or its revision was declined | Accept and Ask for changes both refused | Both available |
+| Failed review that had already proposed a task | Original could be accepted as well | Refused until that task is declined |
+| Agent changed after its task was declined | The old card changed too | Card keeps what was declined |
+
+`GET /handoffs`, median of 7 on one Windows computer, `main` and this change measured in the same session:
+
+| Handoffs | Connections | Time |
+|---|---|---|
+| 50 declined | 201, now 5 | 882 ms, now 34 ms |
+| 50 accepted | 201, now 2 | 738 ms, now 47 ms |
+| 500 declined | 201, now 5 | 887 ms, now 43 ms |
+| 500 accepted | 201, now 2 | 792 ms, now 54 ms |
+
+Polling now waits for one answer before asking again.
+
+Migration 013 was applied to a copy of the real database, not to the real one: every row was unchanged and
+integrity and foreign keys were clean.
+
 ## Limits
 
 What a check result does and does not show:

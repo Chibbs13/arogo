@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
+import type { ReactNode } from 'react';
 import { ApiError, errorText } from './api';
 import type { Handoff } from './api';
 import { RunProgress } from './ModelDetails';
@@ -6,13 +7,16 @@ import { isSubscription, services } from './Providers';
 
 const providerName = (id: string) => isSubscription(id) ? services[id].name : id;
 
+// Being reviewed, or replaced by a revised task: neither can be accepted or returned again.
+const isReturned = (handoff: Handoff) => handoff.review_status === 'running' || handoff.review_status === 'replaced';
+
 function status(handoff: Handoff) {
   const run = handoff.run;
   if (handoff.status === 'pending') return 'A task to approve';
   if (handoff.status === 'declined') return 'Task declined';
   if (handoff.accepted_at) return 'Result accepted';
   if (!run || run.status === 'running') return 'Working';
-  if (handoff.review_status) return 'Changes requested';
+  if (isReturned(handoff)) return 'Changes requested';
   if (run.status === 'succeeded') return 'Finished, waiting for you';
   return run.status === 'cancelled' ? 'Stopped' : run.error_code === 'interrupted' ? 'Interrupted' : 'Failed';
 }
@@ -41,11 +45,12 @@ export default function HandoffCard({ handoff, sendsTo, arogoBusy, pending, erro
 }) {
   const [changing, setChanging] = useState(false);
   const [note, setNote] = useState('');
+  const noteId = useId();  // The same task can be open here and in Past tasks.
   const { run, workspaces, name } = handoff;
   const waiting = handoff.status === 'pending';
   const running = run?.status === 'running';
   const ended = run && !running;
-  const open = ended && !handoff.accepted_at && !handoff.review_status;
+  const open = ended && !handoff.accepted_at && !isReturned(handoff);
   const target = providerName(handoff.provider);
   const check = handoff.verification;
   const names = Object.keys(workspaces);
@@ -78,7 +83,8 @@ export default function HandoffCard({ handoff, sendsTo, arogoBusy, pending, erro
       <div><dt>Runs</dt><dd>Once. It is never retried on its own.</dd></div>
     </dl>}
     {!waiting && <details className="configuration"><summary>What you {handoff.status === 'declined' ? 'declined' : 'approved'}</summary>
-      {access}<p>{target} / {handoff.model}, {handoff.timeout_seconds} second limit.</p></details>}
+      {access}<p>{target} / {handoff.model}, {handoff.timeout_seconds} second limit.</p>
+      {!handoff.settings_recorded && <p>These are {name}’s current settings. The ones at the time you declined were not recorded.</p>}</details>}
     {running && run && <RunProgress runId={run.run_id} name={name} />}
     {ended && <div className="handoff-result">
       {run.status !== 'succeeded' && <p className="inline-error">{errorText(new ApiError(run.error_code ?? 'request_failed',
@@ -91,13 +97,16 @@ export default function HandoffCard({ handoff, sendsTo, arogoBusy, pending, erro
       {outside.length > 0 && <p className="inline-error" role="alert">Changed outside this task’s workspace, in this attempt or an earlier one: {outside.join(', ')}</p>}
       {run.reply && <><h4>{name}’s own words</h4><p className="handoff-text">{run.reply}{run.reply_cut && '… (shortened)'}</p></>}
     </div>}
+    {open && (handoff.review_status === 'no_task' || handoff.review_status === 'declined') && <p className="handoff-text">{handoff.review_status === 'declined' ?
+      'You declined the revised task.' : 'Arogo looked at your request and proposed no revised task. Its reply says why.'} You can {
+      run.status === 'succeeded' ? 'accept this result or ask again' : 'ask again'}.</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {open && changing && <form className="handoff-changes" onSubmit={event => {
       event.preventDefault();
       void onAction('changes', { note: note.trim(), share_with: sendsTo?.id ?? null }).then(done => { if (done) setChanging(false); });
     }}>
-      <label htmlFor={`changes-${handoff.id}`}>What should change?</label>
-      <textarea id={`changes-${handoff.id}`} autoFocus rows={3} maxLength={2000} value={note} onChange={event => setNote(event.target.value)} />
+      <label htmlFor={noteId}>What should change?</label>
+      <textarea id={noteId} autoFocus rows={3} maxLength={2000} value={note} onChange={event => setNote(event.target.value)} />
       <p>{sendsTo ? `Arogo uses ${sendsTo.name}. This sends it ${name}’s task, reply, steps, errors and edit excerpts, and counts against your ${sendsTo.name} usage. ` : ''}
         Arogo may propose one revised task, which needs your approval.</p>
       <div className="proposal-actions">
@@ -122,4 +131,21 @@ export default function HandoffCard({ handoff, sendsTo, arogoBusy, pending, erro
       {ended && <span className="spending">{run.tokens.toLocaleString()} tokens</span>}
     </div>
   </section>;
+}
+
+// Settled tasks, newest first. Each opens to its full card, where a failed one can still be returned.
+export function PastTasks({ tasks, hasOlder, loading, error, onOlder, card }: {
+  tasks: Handoff[]; hasOlder: boolean; loading: boolean; error?: string; onOlder: () => void; card: (task: Handoff) => ReactNode;
+}) {
+  return <details className="profile" name="header-panel"><summary>Past tasks</summary><div className="profile-panel past-tasks">
+    {tasks.map(task => <PastTask key={task.id} task={task} card={card} />)}
+    {hasOlder && <button className="quiet" disabled={loading} onClick={onOlder}>{loading ? 'Loading…' : 'Older tasks'}</button>}
+    {error && <p className="inline-error" role="alert">{error}</p>}
+  </div></details>;
+}
+
+function PastTask({ task, card }: { task: Handoff; card: (task: Handoff) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{task.name}: {status(task)}<span>{task.goal}</span></summary>{open && card(task)}</details>;
 }
