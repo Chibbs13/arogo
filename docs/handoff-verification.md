@@ -185,5 +185,6 @@ What a check result does and does not show:
   programs. Changes made through other integrations are not listed by name.
 - Files that the receiver writes remain available to it later, whatever provider it uses then.
 - The operator reads the text for secrets; nothing scans it.
-- Arogo sees the first 20 agents in its catalogue.
+- Arogo's catalogue lists 20 agents at a time. It finds others by ID, by words in the name, or by paging,
+  not by purpose.
 - One task, one receiver, one approval. No chains, parallel fan-out, teams or schedules.

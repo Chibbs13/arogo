@@ -22,6 +22,7 @@ from arogo.architect import (
     MANAGEMENT_TOOLS,
     NO_DELEGATION,
     SOLO_MASTER_TOOLS,
+    Empty,
     master_config,
 )
 from arogo.errors import ArogoError
@@ -264,6 +265,121 @@ def test_the_catalog_pairs_agents_with_their_workspaces(api):
     data = json.loads(api.cast.of("Arogo")[1].messages[-1].content)["data"]
     assert {a["id"]: a["workspaces"] for a in data["agents"]}["bob"] == ["work"]
     assert {a["id"]: a["workspaces"] for a in data["agents"]}["eve"] == []
+
+
+def many_agents(api, config, count):
+    """This many agents in all; the ones added sort between Arogo and Zed."""
+    zed = {"id": "zed-7", "name": "Zoë Über Reviewer"}
+    api.store.seed(config.model_copy(update=zed))
+    for i in range(len(api.store.agents()), count):
+        maker = {"id": f"maker-{i:03}", "name": f"Maker {i}", "purpose": "p" * 160}
+        api.store.seed(config.model_copy(update=maker))
+    assert len(api.store.agents()) == count
+
+
+def catalog(api, **args):
+    """What Arogo's model actually receives for this call."""
+    ask(api, [call("read_catalog", **args)]).raise_for_status()
+    return json.loads(api.cast.of("Arogo")[-1].messages[-1].content)["data"]
+
+
+def ids(data):
+    return [a["id"] for a in data["agents"]]
+
+
+@pytest.mark.parametrize(
+    "query", ["zed-7", "ZED-7", "Zoë Über Reviewer", "zoë über", "reviewer zoë", " zed ", "über"]
+)
+def test_an_agent_is_found_by_id_or_name_wherever_it_sorts(api, config, query):
+    many_agents(api, config, 45)
+    assert "zed-7" not in ids(catalog(api))
+    data = catalog(api, query=query)
+    assert ids(data)[0] == "zed-7"
+    assert (data["agent_matches"], data["agent_count"], len(data["agents"])) == (1, 45, 20)
+    assert propose(api, agent_id=ids(data)[0], workspace=None)["agent_id"] == "zed-7"
+
+
+def test_an_exact_id_or_name_comes_before_partial_matches(api, config):
+    many_agents(api, config, 45)
+    api.store.seed(config.model_copy(update={"id": "a-maker-010-copy", "name": "Copy"}))
+    assert ids(catalog(api, query="maker-010"))[:2] == ["maker-010", "a-maker-010-copy"]
+    data = catalog(api, query="Maker 10")
+    assert ids(data)[0] == "maker-010" and data["agent_matches"] == 2  # And its copy's id.
+    data = catalog(api, query="1 maker")  # Every word, in any order: also Maker 11 to 19 and more.
+    assert data["agent_matches"] > 10
+
+
+def test_agent_pages_reach_everyone_once(api, config):
+    many_agents(api, config, 45)
+    for query in ("", "maker"):
+        seen, offset, pages = [], 0, 0
+        while offset is not None:
+            data = catalog(api, offset=offset, query=query)
+            assert data["agent_count"] == 45 and len(data["agents"]) <= 20
+            assert data["more_agents"] == (data["agent_catalog_next_offset"] is not None)
+            seen, offset = seen + ids(data), data["agent_catalog_next_offset"]
+            pages += 1
+        assert pages == 3 and sorted(seen) == [a.id for a in api.store.agents()]
+    assert data["agent_matches"] == sum("maker" in i for i in seen) > 20
+    assert ids(catalog(api, offset=60)) == []
+
+
+@pytest.mark.parametrize("count", [6, 20, 21])
+def test_page_edges_have_exact_counts(api, config, count):
+    many_agents(api, config, count)
+    data = catalog(api)
+    assert (data["agent_count"], len(data["agents"])) == (count, min(count, 20))
+    assert data["agent_catalog_next_offset"] == (20 if count == 21 else None)
+    assert bool(data["finding_agents"]) == (count == 21)  # The model is told how to search.
+    assert data["agent_matches"] is None  # Nothing was searched for.
+
+
+def test_looking_for_a_tool_still_lists_the_agents(api, config):
+    """Without them Arogo could take existing agents for missing ones and create doubles."""
+    everyone = [a.id for a in api.store.agents()]
+    for args in ({"query": "memory"}, {"offset": 8}, {"offset": 24, "query": "file"}):
+        data = catalog(api, **args)
+        assert ids(data) == everyone and data["more_agents"] is False
+    assert data["agent_matches"] == 0
+    many_agents(api, config, 45)
+    first = ids(catalog(api))
+    for offset in (8, 16):  # Tool pages, which are shorter, do not skip any agents.
+        assert ids(catalog(api, offset=offset)) == first
+    tools = catalog(api, query="memory")
+    assert {"memory_put", "memory_search"} <= {t["name"] for t in tools["tools"]}
+
+
+def test_a_large_catalog_stays_small_and_reads_the_database_a_fixed_number_of_times(
+    api, config, monkeypatch
+):
+    def cost():
+        opened, original = [], sqlite3.connect
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", lambda *a, **k: opened.append(1) or original(*a, **k))
+            data = asyncio.run(api.app.state.architect.catalog(Empty(query="maker"))).data
+        return len(opened), len(json.dumps(data))
+
+    many_agents(api, config, 30)
+    connections, size = cost()
+    many_agents(api, config, 300)
+    assert cost()[0] == connections <= 6
+    assert abs(cost()[1] - size) < 100 and size < 16_384
+
+
+def test_the_catalog_tool_itself_is_unchanged(api):
+    """A subscription's consent is bound to the exact tool definitions Arogo sends."""
+    schema = next(
+        s for s in api.engine.tools.schemas(api.store.agent("arogo")) if s["name"] == "read_catalog"
+    )
+    assert schema["description"] == "Inspect agents, assignable tools, skills, models and limits."
+    assert set(schema["parameters"]["properties"]) == {"query", "offset", "limit"}
+
+
+def test_an_unknown_agent_id_says_how_to_find_the_right_one(api):
+    api.cast.steps["Arogo"] = [[call(HANDOFF, **TASK | {"agent_id": "bobby"})]]
+    api.post("/agents/arogo/messages", json={"content": "Go"}).raise_for_status()
+    told = api.cast.of("Arogo")[-1].messages[-1].content
+    assert "No such agent" in told and "query" in told and api.get("/handoffs").json() == []
 
 
 # Approving
