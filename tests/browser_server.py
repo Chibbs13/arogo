@@ -76,7 +76,28 @@ class BrowserProvider(DeterministicProvider):
         calls = ()
         result = json.loads(last.content) if last.role == "tool" else {}
         asked = next((m.content for m in reversed(request.messages) if m.role == "user"), "")
-        if asked == "/build" and last.role == "tool":
+        arogo = request.instructions.startswith("Arogo\n")
+        if arogo and result.get("handoff_id"):
+            text = "The task has started."  # False on purpose; only the backend state counts.
+        elif arogo and (asked.startswith("/handoff") or "wants changes to the task" in asked):
+            goal = "Add 2 and 3 again." if "changes" in asked else "Add 2 and 3."
+            place = "work" if asked.endswith("work") else None
+            calls = (
+                ToolCall(
+                    id=str(uuid4()),
+                    name="propose_handoff",
+                    arguments={
+                        "agent_id": "pip",
+                        "goal": goal,
+                        "expected_result": "The sum.",
+                        "workspace": place,
+                    },
+                ),
+            )
+            text = ""
+        elif asked.startswith("Task from Arogo"):
+            text = "The sum is 5."
+        elif asked == "/build" and last.role == "tool":
             text = "I built a small habit page in work."
         elif asked == "/build":
             calls = tuple(
@@ -350,6 +371,7 @@ def main():
             AgentConfig.model_validate_json(files("arogo").joinpath("demo.json").read_text())
         )
         verify = {"workspace": "work", "kind": "terminal", "program": "python3 -m unittest"}
+        edit = {"workspace": "work", "path": "area.py", "old": "a", "new": "b", "sha256": "0" * 64}
         for agent, claim, calls in (
             ("arogo", "All tests pass.", (("edit-1", "file_edit", "local_write", None),)),
             *(
@@ -366,6 +388,7 @@ def main():
         ):
             run = store.start(agent, "Fix the geometry bug")
             for call_id, tool, effects, code in calls:
+                arguments = edit if code is None else verify
                 result = (
                     json.dumps(
                         {
@@ -385,7 +408,7 @@ def main():
                     Message(
                         role="assistant",
                         content=claim if call_id.startswith("verify-") else "",
-                        tool_calls=(ToolCall(id=call_id, name=tool, arguments=verify),),
+                        tool_calls=(ToolCall(id=call_id, name=tool, arguments=arguments),),
                     ),
                 )
                 store.append(agent, run, Message(role="tool", content=result, tool_call_id=call_id))
@@ -394,7 +417,7 @@ def main():
                         "INSERT INTO tool_receipts"
                         "(run_id,call_id,tool,status,result,effects,arguments)"
                         " VALUES (?,?,?,?,?,?,?)",
-                        (run, call_id, tool, "succeeded", result, effects, json.dumps(verify)),
+                        (run, call_id, tool, "succeeded", result, effects, json.dumps(arguments)),
                     )
             if not calls[-1][0].startswith("verify-"):
                 store.append(agent, run, Message(role="assistant", content=claim))

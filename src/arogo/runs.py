@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import re
+import sys
 
 from .errors import ArogoError
 
@@ -9,6 +11,14 @@ VERIFY = "verify-"  # Call ID prefix of engine-run verification, never a model's
 
 
 FILE_WRITERS = {"file_create", "file_edit"}
+# Arogo's proposals write a row for the operator to decide, never a workspace file.
+PROPOSALS = {
+    "create_agent",
+    "propose_tools",
+    "propose_skill",
+    "propose_skill_assignment",
+    "propose_handoff",
+}
 
 
 def published_files(receipt) -> list[str]:
@@ -19,13 +29,83 @@ def published_files(receipt) -> list[str]:
         return []
 
 
-def evidence(receipts) -> dict:
-    """What a run actually did, from its receipts in order; never from the model's text."""
+# Files that set up a test run, whatever the project calls its tests.
+CHECK_SETUP = {
+    "conftest.py",
+    "makefile",
+    "noxfile.py",
+    "package.json",
+    "pyproject.toml",
+    "pytest.ini",
+    "setup.cfg",
+    "sitecustomize.py",
+    "tox.ini",
+    "usercustomize.py",
+}
+# A workspace module with one of these names is imported instead of the real one.
+SHADOWED = {name.casefold() for name in sys.stdlib_module_names} | {"pytest", "_pytest", "pluggy"}
+
+
+def decides_check(path: str, command: str) -> bool:
+    """Whether a file is, by name, part of what the check runs rather than what it checks."""
+    split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", path)  # AppTest.java names a test too.
+    names = [set(re.findall(r"[a-z0-9]+", part.casefold())) for part in split.split("/")]
+    path = path.casefold()
+    folder, _, name = path.rpartition("/")
+    if any(words & {"test", "tests", "spec", "specs", "fixtures", "testdata"} for words in names):
+        return True
+    if name in CHECK_SETUP or ".config." in name or re.fullmatch(r"test.*\.py", name):
+        return True
+    if (name.endswith(".py") and not folder and name[:-3] in SHADOWED) or (
+        name == "__init__.py" and folder in SHADOWED
+    ):
+        return True
+    command = command.casefold()
+    named = {word.removeprefix("./") for word in re.findall(r"[\w./@+-]+", command)}
+    for module in re.findall(r"-m\s+([\w.]+)", command):
+        base = module.replace(".", "/")
+        named |= {f"{base}.py", f"{base}/__main__.py", f"{base}/__init__.py"}
+    return any(path == word or path.endswith("/" + word) for word in named)
+
+
+def altered_checks(receipts, command: str) -> list[str]:
+    """Changes that may decide the check's own result, so a pass is not independent. Every
+    workspace counts, because two can name one folder, and so does a write whose outcome is
+    unknown. Changes a tool does not list are reported as such."""
+    found = {}
+    for receipt in receipts:
+        tool = receipt["tool"]
+        if receipt["status"] not in {"succeeded", "uncertain"} or tool in PROPOSALS:
+            continue
+        if receipt["call_id"].startswith(VERIFY) or tool == "memory_put":
+            continue  # The check publishes nothing; a memory note is not a file.
+        try:
+            arguments = json.loads(receipt["arguments"] or "{}")
+        except (TypeError, ValueError):
+            arguments = {}
+        paths = published_files(receipt) if receipt["effects"] == "execute" else []
+        if tool in FILE_WRITERS and isinstance(arguments.get("path"), str):
+            paths = [arguments["path"]]
+        elif receipt["effects"] == "local_write" or (
+            receipt["effects"] == "execute" and receipt["status"] == "uncertain"
+        ):
+            found[f"unlisted changes by {tool}"] = None
+        for path in paths:
+            if decides_check(path, command):
+                found[f"{arguments.get('workspace') or 'unknown'}/{path}"] = None
+    return list(found)[:20]
+
+
+def evidence(receipts, earlier=()) -> dict:
+    """What a run actually did, from its receipts in order; never from the model's text.
+    `earlier` holds the receipts of the attempts it revises: their test changes remain."""
     changed = executed = False
     verification = None
     files = {}  # Changed workspace files, in order, for the operator to review.
     for receipt in receipts:
         if receipt["status"] != "succeeded" and not receipt["call_id"].startswith(VERIFY):
+            continue
+        if receipt["tool"] in PROPOSALS:
             continue
         try:
             arguments = json.loads(receipt["arguments"] or "{}")
@@ -62,6 +142,10 @@ def evidence(receipts) -> dict:
                 "return_code": code,
                 "output": str(data.get("output", receipt["result"] or ""))[:1_500],
             }
+    if verification:
+        verification["altered"] = altered_checks(
+            [*earlier, *receipts], str(verification["command"] or "")
+        )
     return {
         "changed_files": changed,
         "executed_after_change": executed,
@@ -132,10 +216,10 @@ class RunManager:
         self.active = {}
         self.stopping = set()
 
-    async def send(self, agent_id, content, learned_from=None):
+    async def send(self, agent_id, content, learned_from=None, **link):
         if agent_id in self.active:
             raise ArogoError("agent_busy", "This agent has a reply in progress.", 409)
-        task = asyncio.create_task(self.engine.send(agent_id, content, learned_from))
+        task = asyncio.create_task(self.engine.send(agent_id, content, learned_from, **link))
         self.active[agent_id] = task
         try:
             return await task

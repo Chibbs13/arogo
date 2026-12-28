@@ -13,8 +13,9 @@ export function EvidenceNote({ evidence }: { evidence: HistoryRow['run_evidence'
   if (check) {
     const exit = check.return_code == null ? 'could not run' : `exit ${check.return_code}`;
     const text = !check.current ? `Files changed after the last check (${check.command}, ${exit}); not verified.` :
+      check.passed && check.altered.length ? `Check ${check.command} passed, but its own tests or setup changed: ${check.altered.join(', ')}. Not independently verified.` :
       check.passed ? `Checked with ${check.command}: passed.` : `Check ${check.command} failed (${exit}). Claims in this reply are not verified.`;
-    return <details className={`evidence-note${check.passed && check.current ? ' passed' : ''}`}><summary>{text}</summary>
+    return <details className={`evidence-note${check.passed && check.current && !check.altered.length ? ' passed' : ''}`}><summary>{text}</summary>
       <pre>{check.output}</pre></details>;
   }
   if (evidence.changed_files && !evidence.executed_after_change)

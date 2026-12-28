@@ -1,6 +1,6 @@
 # Adaptive learning verification
 
-2026-12-26, branch `adaptive-learning`. Contract: [learning-plan.md](learning-plan.md).
+2026-12-26, merged in PR #16 (`e3efca2`) and PR #17 (`639884b`). Contract: [learning-plan.md](learning-plan.md).
 Design decisions: [architecture.md](architecture.md), "Adaptive learning". API spending: $0. No
 subscription requests were used.
 

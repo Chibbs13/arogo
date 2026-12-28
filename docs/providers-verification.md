@@ -120,9 +120,9 @@ described in [architecture.md](architecture.md); it does not change how a turn r
 | An agent without a workspace grant is shown no file tools | pass | pass |
 | The specialist is refused a path outside its workspace; nothing written | pass | pass |
 
-This is not agent-to-agent delegation, which does not exist yet (roadmap step 4).
+This is not agent-to-agent delegation. Handoffs came later: [handoff-verification.md](handoff-verification.md).
 
-Totals: Codex about 199 of 210 approved requests, Claude 146 of 150.
+Totals: Codex about 199 of 210 approved requests, Claude 149 of 150 (3 used by the handoff check).
 
 ## Real programs against a fake local model (no account or allowance used)
 

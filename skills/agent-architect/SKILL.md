@@ -1,6 +1,6 @@
 ---
 name: agent-architect
-description: Design and implement the master chatbot that creates, configures, improves, and delegates to other persistent agents in our platform. Use for agent profiles, capability assignment, model policy proposals, agent-creation tools, and fleet audits.
+description: Design and implement the master chatbot that creates and configures other persistent agents, proposes improvements, and proposes handoffs to them in our platform. Use for agent profiles, capability assignment, model policy proposals, agent-creation tools, and fleet audits.
 ---
 
 # Agent architect
@@ -35,16 +35,17 @@ Do not copy a user's private data into unrelated profiles. Store links to author
 
 Implement a narrow registry interface, not direct database access for the model:
 
-- list_agents, get_agent, list_skills, list_tools, list_models
-- create_agent, propose_agent_update, archive_agent (destructive policy applies)
-- attach_approved_skill, propose_skill_revision
-- propose_routine, delegate_task, get_task_status
+- `read_catalog`: agents and their workspaces, assignable tools, resources, skills, models, limits
+- `create_agent`, `propose_tools`, `propose_skill`, `propose_skill_assignment`, `propose_handoff`: proposals only
+- `read_run_evidence`: one run the operator named, for a lesson or a returned handoff
+
+These are all that exist. There is no tool to update or archive a profile, read a task's status or schedule work.
 
 Return structured results including IDs, errors, approval requirements and actual state. Use idempotency keys for retries. Tool outputs cannot confer authorization. Avoid adding model-accessible tools that duplicate existing functions.
 
-## Delegation
+## Handoffs
 
-Create a task with goal, scope, expected evidence, allowed inputs, model budget and deadline. Reference the existing conversation or artifact rather than copying entire histories. Require the receiver's permissions and limits. The sender owns the decision to accept the result. Bound fan-out and nested delegation; no circular tasks or indefinite task chains. Do not require a manager bot for every specialist.
+Implemented: Arogo proposes one task for one existing agent and the operator approves it (`docs/handoff-plan.md`). Specialists cannot hand off work, and there are no chains, fan-out or teams. For later extensions: create a task with goal, scope, expected evidence, allowed inputs, model budget and deadline. Reference the existing conversation or artifact rather than copying entire histories. Require the receiver's permissions and limits. The sender owns the decision to accept the result. Bound fan-out and nested delegation; no circular tasks or indefinite task chains. Do not require a manager bot for every specialist.
 
 ## Improvement and audits
 

@@ -40,6 +40,7 @@ class Store:
                 "009_tools.sql",
                 "010_subscriptions.sql",
                 "011_learning.sql",
+                "012_handoffs.sql",
             )
             if version > len(migrations):
                 raise ArogoError(
@@ -82,14 +83,27 @@ class Store:
             rows = db.execute("SELECT config FROM agents ORDER BY id").fetchall()
         return [AgentConfig.model_validate_json(row["config"]) for row in rows]
 
-    def start(self, agent_id: str, content: str, learned_from: str | None = None) -> str:
+    def start(
+        self,
+        agent_id: str,
+        content: str,
+        learned_from: str | None = None,
+        *,
+        handoff_id: str | None = None,
+        reviews_handoff: str | None = None,
+        claim=None,
+    ) -> str:
+        """`claim(db)` may refuse, and commits or rolls back together with the new run."""
         run_id = str(uuid4())
         try:
             with self.connect() as db:
+                if claim:
+                    db.execute("BEGIN IMMEDIATE")
+                    claim(db)
                 db.execute(
-                    "INSERT INTO runs(id, agent_id, status, learned_from) "
-                    "VALUES (?, ?, 'running', ?)",
-                    (run_id, agent_id, learned_from),
+                    "INSERT INTO runs(id, agent_id, status, learned_from, handoff_id, "
+                    "reviews_handoff) VALUES (?, ?, 'running', ?, ?, ?)",
+                    (run_id, agent_id, learned_from, handoff_id, reviews_handoff),
                 )
                 db.execute(
                     "INSERT INTO messages(agent_id, run_id, payload) VALUES (?, ?, ?)",
@@ -154,15 +168,17 @@ class Store:
         so tool calls stay paired with their results. They remain in history. The current
         run is always included; the caller enforces its own limits on it.
 
-        A lesson run holds another agent's work, confirmed for one provider and one run. It
-        starts without earlier messages and is never part of a later context.
+        A lesson, a handoff and the review of a handoff hold work the operator approved for one
+        provider and one run. Each starts without earlier messages and is never part of a later
+        context.
         """
         with self.connect() as db:
             rows = db.execute(
                 """SELECT m.id, m.run_id, m.payload FROM messages m JOIN runs r ON r.id=m.run_id
                    WHERE m.agent_id=? AND (r.id=? OR (r.status='succeeded'
-                       AND r.learned_from IS NULL
-                       AND (SELECT learned_from FROM runs WHERE id=?) IS NULL))
+                       AND COALESCE(r.learned_from, r.handoff_id, r.reviews_handoff) IS NULL
+                       AND (SELECT COALESCE(learned_from, handoff_id, reviews_handoff)
+                            FROM runs WHERE id=?) IS NULL))
                    AND m.id > COALESCE(
                        (SELECT after_message_id FROM context_starts WHERE agent_id=m.agent_id), 0)
                    ORDER BY m.id""",
@@ -208,7 +224,9 @@ class Store:
                 "SELECT m.*, r.status AS run_status, r.error_code AS run_error_code, "
                 "r.error_message AS run_error_message, r.skills AS run_skills, "
                 "r.selection AS run_selection, (SELECT s.agent_id FROM runs s "
-                "WHERE s.id=r.learned_from) AS learned_agent, (SELECT l.status FROM runs l "
+                "WHERE s.id=r.learned_from) AS learned_agent, r.handoff_id, (SELECT h.agent_id "
+                "FROM handoffs h WHERE h.id=r.reviews_handoff) AS reviewed_agent, "
+                "(SELECT l.status FROM runs l "
                 "WHERE l.learned_from=r.id AND l.status IN ('running','succeeded')) "
                 "AS lesson_status, (SELECT json_object('calls', count(*), "
                 "'input_tokens', sum(input_tokens), 'output_tokens', sum(output_tokens), "
@@ -217,7 +235,8 @@ class Store:
                 "FROM provider_calls p WHERE p.run_id=r.id) "
                 "AS run_usage, (SELECT count(*) FROM messages e JOIN runs er ON er.id=e.run_id "
                 "WHERE e.agent_id=r.agent_id AND er.status='succeeded' AND e.run_id<>r.id "
-                "AND er.learned_from IS NULL AND r.learned_from IS NULL "
+                "AND COALESCE(er.learned_from, er.handoff_id, er.reviews_handoff, "
+                "r.learned_from, r.handoff_id, r.reviews_handoff) IS NULL "
                 "AND e.id > COALESCE((SELECT after_message_id FROM context_starts "
                 "WHERE agent_id=r.agent_id), 0) AND e.id < (SELECT max(context_first_id) "
                 "FROM provider_calls q WHERE q.run_id=r.id)) AS left_out, "
@@ -236,7 +255,7 @@ class Store:
         by_run = {run_id: [] for run_id in run_ids}
         for receipt in receipts:
             by_run[receipt["run_id"]].append(receipt)
-        evidences = {run_id: evidence(items) for run_id, items in by_run.items()}
+        evidences = {i: evidence(items, self.earlier_receipts(i)) for i, items in by_run.items()}
         if descending:
             rows.reverse()
         result = []
@@ -467,7 +486,7 @@ class Store:
             "selection": json.loads(row["selection"] or "null"),
             "provider_calls": [{**dict(r), "cost_usd": usd(r["cost_nanos"])} for r in usage],
             "tool_receipts": [dict(r) for r in tools],
-            "evidence": evidence(tools),
+            "evidence": evidence(tools, self.earlier_receipts(run_id)),
             "cloud_attempts": self.attempts(run_id),
         }
 
@@ -488,6 +507,30 @@ class Store:
             ).fetchall()
         return [(r["run_id"], Message.model_validate_json(r["payload"]).content) for r in rows]
 
+    def isolated(self, run_id: str) -> bool:
+        """A lesson, handoff or review: approved for one provider and one run only."""
+        with self.connect() as db:
+            return db.execute(
+                "SELECT COALESCE(learned_from, handoff_id, reviews_handoff) IS NOT NULL "
+                "FROM runs WHERE id=?",
+                (run_id,),
+            ).fetchone()[0]
+
+    def earlier_receipts(self, run_id: str) -> list:
+        """Receipts of the handoff attempts this run revises; empty for any other run."""
+        with self.connect() as db:
+            return db.execute(
+                """WITH RECURSIVE attempt(id) AS (
+                       VALUES (?) UNION
+                       SELECT earlier.id FROM attempt JOIN runs r ON r.id=attempt.id
+                       JOIN handoffs h ON h.id=r.handoff_id
+                       JOIN runs review ON review.id=h.source_run
+                       JOIN runs earlier ON earlier.handoff_id=review.reviews_handoff)
+                   SELECT * FROM tool_receipts WHERE run_id<>? AND run_id IN attempt
+                   ORDER BY id""",
+                (run_id, run_id),
+            ).fetchall()
+
     def skill_sources(self) -> dict[str, dict]:
         """Which finished run each learned skill revision came from, from lesson receipts."""
         with self.connect() as db:
@@ -503,7 +546,8 @@ class Store:
 
     def skill_results(self) -> dict[str, dict]:
         """Per skill revision, among the latest 200 runs that loaded any: how many loaded it,
-        ended with a current operator check, and passed it. Counts, not proof of cause."""
+        ended with a current operator check that it left alone, and passed it. Counts, not
+        proof of cause."""
         with self.connect() as db:
             runs = db.execute(
                 "SELECT id, skills FROM runs WHERE skills IS NOT NULL ORDER BY rowid DESC LIMIT 200"
@@ -518,11 +562,12 @@ class Store:
             by_run.setdefault(receipt["run_id"], []).append(receipt)
         results = {}
         for run in runs:
-            check = evidence(by_run.get(run["id"], []))["verification"]
+            found = evidence(by_run.get(run["id"], []), self.earlier_receipts(run["id"]))
+            check = found["verification"]
             for ref in json.loads(run["skills"]):
                 counts = results.setdefault(ref, {"loaded": 0, "checked": 0, "passed": 0})
                 counts["loaded"] += 1
-                if check and check["current"]:
+                if check and check["current"] and not check["altered"]:
                     counts["checked"] += 1
                     counts["passed"] += check["passed"]
         return results

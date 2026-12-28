@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from test_engine import response, with_provider
 
 from arogo.api import create_app
-from arogo.architect import EVIDENCE, UNTAUGHT_MASTER_TOOLS, master_config
+from arogo.architect import EVIDENCE, HANDOFF, UNTAUGHT_MASTER_TOOLS, master_config
 from arogo.models import Message, SkillDraft, ToolCall
 from arogo.providers import Capabilities, DeterministicProvider
 from arogo.runs import summary
@@ -301,6 +301,69 @@ def test_ordinary_skill_proposals_keep_their_rules(api):
     assert api.get("/skills").json()["revisions"][0]["source"] is None
 
 
+def approve_skill(store, name, text, learned_from=None):
+    """An approved skill, optionally learned from an agent, exactly as a lesson records it."""
+    draft = SKILL | {"id": name, "instructions": text}
+    row = store.propose_skill(SkillDraft.model_validate_json(json.dumps(draft)), "arogo")
+    store.decide_skill(name, row["revision"], True, row["digest"])
+    ref = f"{name}@{row['revision']}"
+    if learned_from:
+        run = store.start("arogo", "A lesson", finished(store, 0, agent=learned_from))
+        with store.connect() as db:
+            db.execute(
+                "INSERT INTO tool_receipts(run_id,call_id,tool,status,result,effects) "
+                "VALUES (?,?,'propose_skill','succeeded',?,'local_write')",
+                (run, str(uuid4()), json.dumps({"ref": ref})),
+            )
+        store.finish(run, "succeeded")
+    return ref
+
+
+def assign(store, agent_id, *refs):
+    agent = store.agent(agent_id)
+    store.upgrade_agent(agent, agent.model_copy(update={"skills": (*agent.skills, *refs)}))
+
+
+def test_evidence_leaves_out_skills_that_are_not_the_source_agents(api, config):
+    """Matching words must not carry another agent's skill text to Arogo's provider."""
+    store = api.store
+    store.seed(config.model_copy(update={"id": "eve", "name": "Eve"}))
+    secret = approve_skill(store, "eve-ledger", "Secret heron-7", "eve")
+    approve_skill(store, "loose", "Unassigned osprey-3")
+    assign(store, "eve", secret, approve_skill(store, "eve-own", "Eve only kestrel-5"))
+    # Even assigned to Pip, text learned from Eve was never part of sharing Pip's work.
+    lent = approve_skill(store, "lent", "Lent merlin-4", "eve")
+    mine = approve_skill(store, "mine", "Assigned to Pip")
+    assign(store, "pip", lent, mine)
+    approve_skill(store, "learned", "Learned from Pip", "pip")
+    # A newer revision learned from Eve does not hide Pip's own one, or replace it.
+    approve_skill(store, "learned", "Newer from Eve harrier-8", "eve")
+    run = finished(store, 0)
+    provider = script(api, [call(EVIDENCE, run_id=run)])
+    learn(api, run).raise_for_status()
+    sent = str([r.messages for r in provider.requests])
+    for private in ("heron-7", "osprey-3", "kestrel-5", "merlin-4", "harrier-8"):
+        assert private not in sent, private
+    evidence = json.loads(provider.requests[1].messages[-1].content)["data"]
+    assert sorted(s["instructions"] for s in evidence["approved_skills"]) == [
+        "Assigned to Pip",
+        "Learned from Pip",
+    ]
+
+
+@pytest.mark.parametrize("path", ["tests/test_ledger.py", "check.py"])
+def test_a_run_that_changed_its_own_check_is_not_a_verified_lesson(api, path):
+    run = finished(api.store, 0)
+    with api.store.connect() as db:
+        db.execute(
+            "UPDATE tool_receipts SET arguments=? WHERE run_id=? AND tool='file_edit'",
+            (json.dumps({"workspace": "w", "path": path}), run),
+        )
+    api.store.record_run_skills(run, ["ledger-rules@1"])
+    assert learn(api, run).json()["error"]["code"] == "not_learnable"
+    assert api.store.skill_results()["ledger-rules@1"] == {"loaded": 1, "checked": 0, "passed": 0}
+
+
 def test_evidence_names_approved_skills_that_already_apply(api):
     store = api.store
     for number, keywords in enumerate((["ledger"], ["ledger"], ["poetry"])):
@@ -308,6 +371,7 @@ def test_evidence_names_approved_skills_that_already_apply(api):
         draft = SKILL | {"id": name, "keywords": keywords, "instructions": f"Version {number}"}
         row = store.propose_skill(SkillDraft.model_validate_json(json.dumps(draft)), "arogo")
         store.decide_skill(row["skill_id"], row["revision"], True, row["digest"])
+    assign(store, "pip", "ledger-rules@2", "poems@1")
     run = finished(store, 0)
     provider = script(api, [call(EVIDENCE, run_id=run)])
     learn(api, run)
@@ -519,7 +583,7 @@ def test_evidence_leaves_out_contents_that_were_only_read():
     assert "TOP SECRET" not in str(data) and data["steps"][0]["target"] == "secret.txt"
 
 
-def test_existing_master_gains_only_the_evidence_tool(tmp_path):
+def test_existing_master_gains_only_the_new_tools(tmp_path):
     path = tmp_path / "state.sqlite3"
     old = master_config("deterministic", "deterministic-v1").model_copy(
         update={"allowed_tools": UNTAUGHT_MASTER_TOOLS, "instructions": "The operator's own text."}
@@ -528,7 +592,7 @@ def test_existing_master_gains_only_the_evidence_tool(tmp_path):
     with app(path) as client:
         new = client.app.state.engine.store.agent("arogo")
         assert client.delete(f"/agents/arogo/tools/{EVIDENCE}").status_code == 403
-    assert new.allowed_tools == (*UNTAUGHT_MASTER_TOOLS, EVIDENCE)
+    assert new.allowed_tools == (*UNTAUGHT_MASTER_TOOLS, EVIDENCE, HANDOFF)
     assert new.model_copy(update={"allowed_tools": UNTAUGHT_MASTER_TOOLS}) == old
 
 
@@ -545,5 +609,5 @@ def test_schema_10_database_migrates_unchanged(tmp_path, config):
     store = Store(path)
     with store.connect() as db:
         after = [tuple(r) for r in db.execute("SELECT * FROM runs")]
-    assert after == [(*row, None) for row in before]
+    assert after == [(*row, None, None, None) for row in before]
     assert store.agent("pip") == config

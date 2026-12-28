@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #16. Updated 2026-12-26.
+`main` includes PR #17 (`639884b`). Updated 2026-12-27.
 
 ## Direction (accepted 2026-12-21)
 
@@ -36,11 +36,14 @@ working software artifact on its own.
   same code; benchmark 31/42 against 33/42 on `main`. See
   [workspaces-verification.md](workspaces-verification.md).
 
+- PR #6 (`432d784`): the recorded `qwen3.5:9b` local model evaluation, documentation only.
+
 - PR #7 (`cd5b4ef`): agent-creation schema and argument-error fixes; `qwen3.5:9b-q4_K_M`
   is the default, with reasoning on for that model only. Live demonstration 5/5,
   benchmark 42/42. See [local-model-evaluation.md](local-model-evaluation.md).
 
-- PR #8 (`8995eb6`): Claude and ChatGPT subscriptions through the official programs, API only.
+- PR #8 (`8995eb6`): Claude and ChatGPT subscriptions through the official programs, backend routes
+  only; the UI came with PR #9.
 
 - PR #9 (`2da3392`): provider configuration UI: Providers panel and one provider, model and
   consent control per agent.
@@ -48,11 +51,16 @@ working software artifact on its own.
 - PR #8 to #15: providers validated live (Ollama, Claude, Codex, mixed setups) and accepted by the
   operator on 2026-12-26. See [providers-verification.md](providers-verification.md).
 
-## Current milestone: adaptive learning (merged in PR #16, `e3efca2`)
+- PR #16 (`e3efca2`) and PR #17 (`639884b`): adaptive learning, and the fix that keeps a learned
+  skill's description out of later context. Contract: [learning-plan.md](learning-plan.md).
+  Checks, live results and limits: [learning-verification.md](learning-verification.md).
 
-Contract: [learning-plan.md](learning-plan.md). Implemented: migration 011, `read_run_evidence`,
-the lesson route and checks, the "Learn from this" control, and source, reach and results on skills.
-Checks, live results and limits: [learning-verification.md](learning-verification.md).
+## Current milestone: approved handoffs (branch `approved-handoffs`)
+
+Contract: [handoff-plan.md](handoff-plan.md), approved 2026-12-27. Arogo proposes one task for one
+existing agent, the operator approves it, and the result returns with evidence. Checks, live results
+and limits: [handoff-verification.md](handoff-verification.md). A hardening pass then flagged checks an
+agent changed itself, and kept memory notes and other agents' skills from crossing between providers.
 
 ## Roadmap order (operator decision, 2026-12-23)
 
@@ -62,18 +70,21 @@ Checks, live results and limits: [learning-verification.md](learning-verificatio
 2. Live cross-provider validation.
 3. Adaptive learning, once provider integration is stable. Decisions are recorded in
    [learning-plan.md](learning-plan.md).
-4. Multi-agent delegation and swarms. Design reference: the task-management mockup. Reuse
+4. Multi-agent delegation and swarms. The first step is the current milestone; chains,
+   parallel work and teams each need their own contract. Design reference: the task-management mockup,
+   which is not in this repository; the operator supplies it for the UI overhaul. Reuse
    the engine, identities, workspaces, permissions, verification and receipts; no second
    orchestration engine.
 
 ## Exact next actions, in order
 
-1. Operator decides PR #17, the learned-skill description fix (branch `learned-skill-privacy`).
-   After the merge, back up the real database and restart Arogo.
+1. The operator decides the approved-handoffs pull request. After the merge: back up the real database
+   (schema 11 to 12), restart Arogo, and approve Claude for Arogo again under About.
 2. Before external beta: the focused keyword check in
    [learning-verification.md](learning-verification.md), once approved.
-3. The operator reviews the next phase: agent-to-agent delegation or the UI overhaul. Neither has
-   started. Delegation needs its own contract and approval first; no agent can hand work to another today.
+3. The operator chooses the next phase: sequential handoffs or the UI overhaul. Neither has started.
+4. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
+   model's load time. The operator can raise it to 120 seconds in that agent's settings.
 
 The operator accepted the gaps listed in [providers-verification.md](providers-verification.md)
 on 2026-12-23. PR #11:
@@ -88,5 +99,8 @@ migration 011. All suites were rerun on PR #17: Windows 646 passed, 15 skipped; 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 11; its pre-migration backup is in `.local/backup/before-learning-schema-10/`.
+database is at schema 11. Backups: `.local/backup/after-pr17-merge/` (current) and
+`.local/backup/before-learning-schema-10/`. Develop branches in a separate Git worktree: the running
+app serves its interface from this checkout, and restarting it from a branch would migrate the real
+database.
 WSL Chromium needs `libnspr4` before WSL browser tests can run.

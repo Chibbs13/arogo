@@ -33,7 +33,7 @@ SCOPED = {
     "http_request": "http",
 }
 UNSCOPED = {"add", "read_catalog", "create_agent", "propose_skill", "propose_skill_assignment"}
-UNSCOPED |= {"propose_tools", "read_run_evidence"}
+UNSCOPED |= {"propose_tools", "read_run_evidence", "propose_handoff"}
 ASSIGNABLE = {"add", *SCOPED} - {"execution_run"}  # execution_run until isolation verifies
 UNAVAILABLE = {"execution_run"}  # isolation is not verified in routine tests
 

@@ -57,6 +57,14 @@ class KnowledgeMatches(Model):
 
 
 async def put(args, context):
+    if context.store.isolated(context.run_id):
+        # A note has no provider: a later conversation could send it to another one.
+        reject(
+            "memory_isolated",
+            "This task is kept out of later conversations, so it cannot save memory notes. "
+            "Put anything worth keeping in your reply.",
+            recoverable=True,
+        )
     with context.store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         old = db.execute(

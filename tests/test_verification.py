@@ -336,3 +336,89 @@ def test_a_check_that_published_nothing_is_not_a_pass_even_with_exit_code_zero()
         {"status": "failed", "return_code": 0, "output": "nothing was published"},
     )
     assert evidence([refused])["verification"]["passed"] is False
+
+
+def written(path, status="succeeded", tool="file_edit", workspace="work"):
+    return receipt("c", "local_write", {}, status) | {
+        "tool": tool,
+        "arguments": json.dumps({"workspace": workspace, "path": path}),
+    }
+
+
+def altered(*receipts, command="python3 -m unittest"):
+    from arogo.runs import evidence
+
+    check = receipt("verify-1", "execute", {"status": "succeeded", "return_code": 0})
+    check["arguments"] = json.dumps({"workspace": "work", "program": command})
+    found = evidence([*receipts, check])["verification"]
+    assert found["passed"] and found["current"]  # The command did pass; that stays true.
+    return found["altered"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "test_app.py",
+        "testing.py",
+        "TEST_APP.PY",
+        "app_test.go",
+        "tests/helpers.py",
+        "src/__tests__/app.js",
+        "src/app.test.ts",
+        "e2e/login.spec.ts",
+        "src/AppTest.java",
+        "conftest.py",
+        "pyproject.toml",
+        "sub/package.json",
+        "vitest.config.ts",
+        "Makefile",
+        "sitecustomize.py",
+        "unittest.py",
+        "unittest/__init__.py",
+        "random.py",
+        "pytest/__init__.py",
+    ],
+)
+def test_a_changed_test_or_test_setup_is_named(path):
+    assert altered(written(path)) == [f"work/{path}"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["app.py", "latest.py", "contest/entry.py", "src/random.py", "attestation.md", "json/data.txt"],
+)
+def test_ordinary_source_changes_are_not_flagged(path):
+    assert altered(written(path)) == []
+
+
+@pytest.mark.parametrize(
+    ("command", "path"),
+    [
+        ("python3 verify.py", "verify.py"),
+        ("cd shop && sh ./ci.sh", "shop/ci.sh"),
+        ("python3 -m tools.verify", "tools/verify.py"),
+        ("python3 -m verify", "verify/__main__.py"),
+    ],
+)
+def test_the_file_the_check_command_names_is_part_of_the_check(command, path):
+    assert altered(written(path), command=command) == [f"work/{path}"]
+    assert altered(written(path)) == []
+
+
+def test_every_way_of_changing_a_check_file_counts():
+    ran = receipt("c1", "execute", {"return_code": 0, "changed_files": [{"path": "test_a.py"}]})
+    assert altered(ran | {"arguments": json.dumps({"workspace": "work", "program": "x"})}) == [
+        "work/test_a.py"
+    ]
+    # Beyond the 20 files a card lists, and through another name for the same folder.
+    many = [written(f"f{n}.py") for n in range(30)]
+    assert altered(*many, written("test_z.py", workspace="alias")) == ["alias/test_z.py"]
+    # A write whose outcome is unknown may have happened; one that failed did not.
+    assert altered(written("test_a.py", "uncertain")) == ["work/test_a.py"]
+    assert altered(written("test_a.py", "failed")) == []
+    # A connected tool does not say what it changed. A memory note is not a file.
+    assert altered(written("x", tool="mcp_files_write")) == ["unlisted changes by mcp_files_write"]
+    assert altered(written("x", tool="memory_put")) == []
+    assert altered(ran | {"status": "uncertain", "result": "Interrupted."}) == [
+        "unlisted changes by execution_run"
+    ]
