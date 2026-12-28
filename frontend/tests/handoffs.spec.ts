@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { rm, writeFile, mkdir } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { root, startServer } from './server';
 
@@ -233,5 +234,129 @@ for (const [verdict, cardText, chatText] of [
     await card(page).getByRole('button', { name: 'Accept anyway' }).click();
     await expect(card(page).locator('.eyebrow')).toHaveText('Result accepted');
     await page.unrouteAll({ behavior: 'wait' });
+  } finally { await server.close(); }
+});
+
+// Newer declined tasks, written straight to the disposable database; only their number matters.
+function settle(server: { directory: string }, count: number) {
+  execFileSync(process.env.AROGO_PYTHON ?? 'python', ['-c', `
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    for i in range(int(sys.argv[2])):
+        db.execute("INSERT INTO runs(id,agent_id,status) VALUES (?,'arogo','succeeded')", (f"s{i}",))
+        db.execute("INSERT INTO handoffs(id,source_run,agent_id,goal,expected_result,status,decided_at) VALUES (?,?,'pip',?,'e','declined',?)",
+                   (f"d{i}", f"s{i}", f"Old task {i}", f"2099-01-01T00:00:00.{i:03}Z"))
+`, path.join(server.directory, 'state.sqlite3'), String(count)]);
+}
+
+test('open tasks survive 120 newer decisions and a reload, and history opens in pages', async ({ page }) => {
+  const server = await startServer();
+  try {
+    await page.goto(server.url);
+    await ask(page);
+    await expect(card(page).getByRole('button', { name: 'Approve' })).toBeVisible();
+    settle(server, 120);
+    await page.reload();
+    await expect(card(page).getByRole('button', { name: 'Approve' })).toBeVisible();
+    await writeFile(server.pause, '');
+    await card(page).getByRole('button', { name: 'Approve' }).click();
+    await expect(card(page).getByRole('button', { name: 'Stop Pip' })).toBeVisible();
+    await page.reload();
+    await expect(card(page).getByRole('button', { name: 'Stop Pip' })).toBeVisible();
+    await expect(agent(page).locator('.robot--working')).toBeVisible();
+    await rm(server.pause);
+    await expect(card(page).locator('.eyebrow')).toHaveText('Finished, waiting for you');
+    await page.reload();
+    await expect(card(page).getByRole('button', { name: 'Accept anyway' })).toBeVisible();
+
+    await page.getByText('Past tasks', { exact: true }).click();
+    const past = page.locator('.past-tasks > details');
+    await expect(past).toHaveCount(50);
+    await expect(past.first()).toContainText('Pip: Task declinedOld task 119');
+    await page.getByRole('button', { name: 'Older tasks' }).click();
+    await expect(past).toHaveCount(100);
+    await page.getByRole('button', { name: 'Older tasks' }).click();
+    await expect(past).toHaveCount(120);
+    await expect(page.getByRole('button', { name: 'Older tasks' })).toHaveCount(0);
+    await past.last().locator('summary').first().click();
+    await expect(past.last()).toContainText('What you declined');
+    await past.last().getByText('What you declined').click();
+    await expect(past.last()).toContainText('These are Pip’s current settings.');
+    await mkdir(shots, { recursive: true });
+    await page.screenshot({ path: path.join(shots, 'past-tasks.png'), animations: 'disabled' });
+    await page.setViewportSize({ width: 390, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  } finally { await server.close(); }
+});
+
+test('a stopped task moves to Past tasks and can be returned from there', async ({ page }) => {
+  const server = await startServer();
+  try {
+    await page.goto(server.url);
+    await ask(page);
+    await expect(card(page).getByRole('button', { name: 'Approve' })).toBeVisible();
+    await writeFile(server.pause, '');
+    await card(page).getByRole('button', { name: 'Approve' }).click();
+    await card(page).getByRole('button', { name: 'Stop Pip' }).click();
+    await expect(card(page).locator('.eyebrow')).toHaveText('Stopped');
+    await rm(server.pause);
+    await page.getByText('Past tasks', { exact: true }).click();
+    const past = page.locator('.past-tasks');
+    await past.getByText('Pip: Stopped').click();
+    await past.getByRole('button', { name: 'Ask for changes' }).click();
+    await past.getByLabel('What should change?').fill('Do it again.');
+    await past.getByRole('button', { name: 'Ask Arogo', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Approve' })).toBeVisible();
+    await expect(past.getByText('Pip: Changes requested')).toBeVisible();
+  } finally { await server.close(); }
+});
+
+test('a review that proposes nothing, or a declined revision, leaves the result open', async ({ page }) => {
+  const server = await startServer();
+  try {
+    await page.goto(server.url);
+    await ask(page);
+    const first = card(page).first();
+    await first.getByRole('button', { name: 'Approve' }).click();
+    const returnIt = async (note: string) => {
+      await first.getByRole('button', { name: 'Ask for changes' }).click();
+      await first.getByLabel('What should change?').fill(note);
+      await first.getByRole('button', { name: 'Ask Arogo', exact: true }).click();
+    };
+    await returnIt('Leave it as it is.');
+    await expect(first).toContainText('proposed no revised task. Its reply says why. You can accept this result or ask again.');
+    await expect(first.locator('.eyebrow')).toHaveText('Finished, waiting for you');
+    await mkdir(shots, { recursive: true });
+    await page.screenshot({ path: path.join(shots, 'no-task.png'), fullPage: true, animations: 'disabled' });
+    await returnIt('Do it again.');
+    await expect(card(page)).toHaveCount(2);
+    await expect(first.locator('.eyebrow')).toHaveText('Changes requested');
+    await expect(first.getByRole('button', { name: /Accept/ })).toHaveCount(0);
+    await card(page).nth(1).getByRole('button', { name: 'Decline' }).click();
+    await expect(first).toContainText('You declined the revised task. You can accept this result or ask again.');
+    await first.getByRole('button', { name: 'Accept anyway' }).click();
+    await expect(first.locator('.eyebrow')).toHaveText('Result accepted');
+  } finally { await server.close(); }
+});
+
+test('a slow answer never has a second request waiting behind it', async ({ page }) => {
+  const server = await startServer();
+  try {
+    await page.goto(server.url);
+    await ask(page);
+    await expect(card(page).getByRole('button', { name: 'Approve' })).toBeVisible();
+    await writeFile(server.pause, '');
+    await card(page).getByRole('button', { name: 'Approve' }).click();
+    await expect(card(page).getByRole('button', { name: 'Stop Pip' })).toBeVisible();
+    let open = 0, most = 0, total = 0;
+    await page.route('**/handoffs', async route => {
+      open += 1; total += 1; most = Math.max(most, open);
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      open -= 1; await route.continue();
+    });
+    await expect.poll(() => total, { timeout: 15000 }).toBeGreaterThan(2);
+    expect(most).toBe(1);
+    await rm(server.pause);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
   } finally { await server.close(); }
 });

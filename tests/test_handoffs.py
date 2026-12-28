@@ -978,10 +978,256 @@ def test_accepting_and_asking_for_changes_exclude_each_other(api):
     decide(api, second).raise_for_status()
     path = f"/handoffs/{second['id']}"
     assert api.post(f"{path}/changes", json={"note": "  "}).status_code == 422
+    api.cast.steps["Arogo"] = [[call(HANDOFF, **TASK | {"goal": "Revised"})]]
     api.post(f"{path}/changes", json={"note": "More"}).raise_for_status()
     assert code(api.post(f"{path}/changes", json={"note": "More"})) == (409, "handoff_returned")
     assert code(api.post(f"{path}/accept")) == (409, "handoff_returned")
-    assert current(api, second)["review_status"] == "succeeded"
+    assert current(api, second)["review_status"] == "replaced"
+
+
+def ask_again(api, handoff, *steps, note="More"):
+    api.cast.steps["Arogo"] = list(steps)
+    return api.post(f"/handoffs/{handoff['id']}/changes", json={"note": note})
+
+
+def accept(api, handoff):
+    return api.post(f"/handoffs/{handoff['id']}/accept")
+
+
+def finished_handoff(api, **changes):
+    handoff = propose(api, **changes)
+    decide(api, handoff).raise_for_status()
+    return handoff
+
+
+@pytest.mark.parametrize("ending", ["no_task", "declined"])
+def test_a_review_without_a_live_revision_leaves_both_choices(api, ending):
+    """Arogo proposed nothing, or the operator declined what it proposed."""
+
+    def review(handoff):
+        steps = [[call(HANDOFF, **TASK | {"goal": "Revised"})]] if ending == "declined" else []
+        ask_again(api, handoff, *steps, "No change is needed.").raise_for_status()
+        if ending == "declined":
+            revised = api.get("/handoffs").json()[0]
+            assert code(accept(api, handoff)) == (409, "handoff_returned")  # Still undecided.
+            decide(api, revised, False).raise_for_status()
+
+    first = finished_handoff(api)
+    review(first)
+    shown = current(api, first)
+    assert (shown["review_status"], shown["settled_at"]) == (ending, None)
+    review(first)  # Ask again, more than once.
+    assert accept(api, first).json()["accepted_at"]
+    assert code(ask_again(api, first)) == (409, "handoff_accepted")
+    assert len(runs_of(api)) == 1  # Nothing was replayed.
+    with api.store.connect() as db:
+        reviews = db.execute("SELECT count(*) FROM runs WHERE reviews_handoff=?", (first["id"],))
+        assert reviews.fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("state", ["pending", "approved"])
+def test_a_live_revision_replaces_the_original(api, state):
+    first = finished_handoff(api)
+    ask_again(api, first, [call(HANDOFF, **TASK | {"goal": "Revised"})]).raise_for_status()
+    if state == "approved":
+        decide(api, api.get("/handoffs").json()[0]).raise_for_status()
+    before = len(api.cast.requests)
+    assert code(accept(api, first)) == (409, "handoff_returned")
+    assert code(ask_again(api, first)) == (409, "handoff_returned")
+    assert current(api, first)["review_status"] == "replaced" and len(api.cast.requests) == before
+    assert current(api, first)["settled_at"]
+
+
+def test_a_failed_review_that_did_propose_still_counts(api):
+    """Its task is waiting for a decision, so the original cannot be settled as well."""
+    first = finished_handoff(api)
+    steps = [[call(HANDOFF, **TASK)], ArogoError("provider_timeout", "Too slow.", 504)]
+    assert ask_again(api, first, *steps).status_code == 504
+    assert code(accept(api, first)) == (409, "handoff_returned")
+    decide(api, api.get("/handoffs").json()[0], False).raise_for_status()
+    assert accept(api, first).status_code == 200
+
+
+def test_only_one_review_runs_at_a_time(api):
+    first = finished_handoff(api)
+    reached, release = api.cast.pause("Arogo")
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(ask_again, api, first)
+        assert reached.wait(10)
+        try:
+            assert current(api, first)["review_status"] == "running"
+            for refused in (ask_again(api, first), accept(api, first)):
+                assert code(refused) == (409, "handoff_returned")
+        finally:
+            release.set()
+        assert running.result(10).status_code == 200
+
+
+def test_the_second_revision_still_answers_for_the_first_attempt(api):
+    add_second(api, "work", 0, 0)
+    first, _ = handed(api, ["extra"])
+    ask_again(api, first, "Nothing to change.").raise_for_status()
+    ask_again(api, first, [call(HANDOFF, **TASK)]).raise_for_status()
+    api.cast.steps["Bob"] = [[write("work", "z.txt")], "Done."]
+    run = decide(api, api.get("/handoffs").json()[0]).json()["run"]
+    assert run["check"] == "unchecked" and run["evidence"]["outside"] == ["extra"]
+
+
+# Finding open work and past decisions
+
+
+def settle_many(api, count, start=0):
+    """Newer declined handoffs, written directly; only their number matters."""
+    with api.store.connect() as db:
+        for i in range(start, start + count):
+            db.execute(
+                "INSERT INTO runs(id,agent_id,status) VALUES (?,'arogo','succeeded')", (f"s{i}",)
+            )
+            db.execute(
+                "INSERT INTO handoffs(id,source_run,agent_id,goal,expected_result,workspace,"
+                "status,decided_at) VALUES (?,?,'bob','g','e','work','declined',?)",
+                (f"d{i:03}", f"s{i}", f"2099-01-01T00:00:00.{i:03}Z"),
+            )
+
+
+def listed(api, **params):
+    reply = api.get("/handoffs", params=params)
+    assert reply.status_code == 200, reply.json()
+    return {h["id"]: h for h in reply.json()}
+
+
+@pytest.mark.parametrize("state", ["pending", "running", "finished", "reviewing", "reopened"])
+def test_open_work_stays_listed_however_much_is_settled(api, state):
+    handoffs = api.app.state.architect.handoffs
+    first = propose(api) if state in ("pending", "running") else finished_handoff(api)
+    if state == "running":
+        shown, digest = handoffs.review(handoffs.row(first["id"]))
+        api.store.start(
+            "bob",
+            "x",
+            handoff_id=first["id"],
+            claim=lambda db: handoffs._settle(
+                db, first["id"], "approved", json.dumps(shown), digest
+            ),
+        )
+    if state == "reviewing":
+        api.store.start("arogo", "x", reviews_handoff=first["id"])
+    if state == "reopened":
+        ask_again(api, first, "No change is needed.").raise_for_status()
+    settle_many(api, 100)
+    rows = listed(api)
+    assert len(rows) == 51 and rows[first["id"]]["settled_at"] is None
+    assert all(h["settled_at"] for i, h in rows.items() if i != first["id"])
+
+
+def test_failed_and_stopped_tasks_move_to_history_and_can_still_be_returned(api):
+    failing = propose(api)
+    api.cast.steps["Bob"] = [ArogoError("provider_timeout", "Too slow.", 504)]
+    decide(api, failing).raise_for_status()
+    stopped = propose(api)
+    api.cast.steps["Bob"] = []
+    reached, release = api.cast.pause("Bob")
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(decide, api, stopped)
+        try:
+            assert reached.wait(10)
+            api.post("/agents/bob/stop").raise_for_status()
+            assert running.result(10).json()["run"]["status"] == "cancelled"
+        finally:
+            release.set()
+    rows = listed(api)
+    assert all(rows[h["id"]]["settled_at"] for h in (failing, stopped))
+    for handoff in (failing, stopped):
+        assert code(accept(api, handoff)) == (409, "handoff_unfinished")
+        ask_again(api, handoff, "Nothing to add.").raise_for_status()
+        assert current(api, handoff)["settled_at"]  # Still nothing here to accept.
+
+
+def test_a_failed_task_is_open_while_reviewed_and_settles_when_replaced(api):
+    failing = propose(api)
+    api.cast.steps["Bob"] = [ArogoError("provider_timeout", "Too slow.", 504)]
+    decide(api, failing).raise_for_status()
+    decide(api, propose(api), False).raise_for_status()
+    assert list(listed(api))[-1] == failing["id"]  # Settled before the declined one.
+    reached, release = api.cast.pause("Arogo")
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(ask_again, api, failing, [call(HANDOFF, **TASK)])
+        try:
+            assert reached.wait(10) and current(api, failing)["settled_at"] is None
+        finally:
+            release.set()
+        running.result(10).raise_for_status()
+    rows = list(listed(api).values())
+    assert [h["status"] for h in rows] == ["pending", "approved", "declined"]
+    assert rows[1]["id"] == failing["id"] and rows[1]["review_status"] == "replaced"
+
+
+def test_history_pages_reach_everything_once_newest_decision_first(api):
+    old = propose(api)
+    settle_many(api, 120)
+    with api.store.connect() as db:
+        db.execute("UPDATE handoffs SET decided_at='2099-01-02' WHERE id='d000'")
+    pending = propose(api)
+    first = listed(api)
+    assert list(first)[0] == pending["id"] and old["id"] in first
+    settled = [i for i, h in first.items() if h["settled_at"]]
+    assert len(settled) == 50 and settled[0] == "d000"  # By when it was decided.
+    seen = list(settled)
+    while page := listed(api, before=seen[-1]):
+        assert len(page) <= 50 and all(h["settled_at"] for h in page.values())
+        seen += page
+    assert len(seen) == len(set(seen)) == 120
+    decide(api, old, False).raise_for_status()
+    with api.store.connect() as db:
+        db.execute("UPDATE handoffs SET decided_at='2099-01-03' WHERE id=?", (old["id"],))
+    assert next(i for i, h in listed(api).items() if h["settled_at"]) == old["id"]
+    assert api.get("/handoffs", params={"before": "missing"}).status_code == 404
+
+
+def test_a_declined_task_keeps_the_settings_it_was_declined_with(api):
+    bob = api.store.agent("bob")
+    first = propose(api)
+    faster = bob.limits.model_copy(update={"timeout_seconds": 90})
+    api.store.upgrade_agent(bob, bob.model_copy(update={"limits": faster}))
+    declined = decide(api, first, False)  # The card was stale; declining is still possible.
+    assert declined.status_code == 200 and declined.json()["timeout_seconds"] == 90
+    before = current(api, first)
+    bob = api.store.agent("bob")
+    api.store.upgrade_agent(bob, bob.model_copy(update={"limits": Limits(timeout_seconds=42)}))
+    api.store.save_model_preference("bob", ModelPreference(mode="auto"))
+    revoke_resource(api.store, "work")
+    assert current(api, first) == before and before["settings_recorded"] is True
+    assert decide(api, first, False).json() == before  # Declining twice changes nothing.
+    assert code(decide(api, first)) == (409, "handoff_decided") and not runs_of(api)
+
+
+def test_an_older_declined_task_says_its_settings_are_current_ones(api):
+    settle_many(api, 1)  # Declined before settings were kept.
+    shown = listed(api)["d000"]
+    assert (shown["timeout_seconds"], shown["settings_recorded"]) == (600, False)
+    assert propose(api)["settings_recorded"] is True
+
+
+def connections(api, monkeypatch, path):
+    opened = []
+    original = sqlite3.connect
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", lambda *a, **k: opened.append(1) or original(*a, **k))
+        api.get(path).raise_for_status()
+    return len(opened)
+
+
+def test_listing_opens_the_same_few_connections_at_any_size(api, monkeypatch):
+    propose(api)
+    finished_handoff(api)
+    few = connections(api, monkeypatch, "/handoffs")
+    history = connections(api, monkeypatch, "/agents/bob/messages?latest=true")
+    for _ in range(8):
+        finished_handoff(api)
+        propose(api)
+    settle_many(api, 60)
+    assert connections(api, monkeypatch, "/handoffs") == few <= 5
+    assert connections(api, monkeypatch, "/agents/bob/messages?latest=true") == history <= 2
 
 
 def test_a_revision_needs_its_own_approval(api):
@@ -1115,3 +1361,32 @@ def test_schema_11_database_migrates_unchanged(tmp_path, config):
         after = [tuple(r) for r in db.execute("SELECT * FROM runs")]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     assert after == [(*row, None, None) for row in before] and store.agent("pip") == config
+
+
+def test_schema_12_database_keeps_its_handoffs_and_allows_another_review(tmp_path, config):
+    path = tmp_path / "v12.sqlite3"
+    with sqlite3.connect(path) as db:
+        for item in sorted(files("arogo").joinpath("migrations").iterdir(), key=lambda p: p.name):
+            if item.name < "013":
+                db.executescript(item.read_text())
+        db.execute("INSERT INTO agents(id,config) VALUES (?,?)", ("pip", config.model_dump_json()))
+        db.execute("INSERT INTO runs(id,agent_id,status) VALUES ('s','pip','succeeded')")
+        db.execute(
+            "INSERT INTO handoffs(id,source_run,agent_id,goal,expected_result) "
+            "VALUES ('h','s','pip','g','e')"
+        )
+        review = "INSERT INTO runs(id,agent_id,status,reviews_handoff) VALUES (?,'pip',?,'h')"
+        db.execute(review, ("one", "succeeded"))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(review, ("two", "succeeded"))
+        db.execute("PRAGMA user_version=12")
+        db.commit()
+        before = [db.execute(f"SELECT * FROM {t}").fetchall() for t in ("runs", "handoffs")]
+    store = Store(path)
+    with store.connect() as db:
+        after = [[tuple(r) for r in db.execute(f"SELECT * FROM {t}")] for t in ("runs", "handoffs")]
+        assert after == before and db.execute("PRAGMA foreign_key_check").fetchall() == []
+        db.execute(review, ("two", "succeeded"))
+        db.execute(review, ("three", "running"))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(review, ("four", "running"))  # One active run per agent still holds.

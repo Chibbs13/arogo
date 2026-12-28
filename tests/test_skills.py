@@ -368,7 +368,7 @@ def test_schema_3_database_migrates_without_changing_profiles(tmp_path, config):
         db.execute("DROP TABLE skill_assignments")
         db.execute("DROP TABLE skill_revisions")
         db.execute("DROP INDEX one_run_per_handoff")
-        db.execute("DROP INDEX one_review_per_handoff")
+        db.execute("DROP INDEX reviews_by_handoff")
         db.execute("ALTER TABLE runs DROP COLUMN handoff_id")
         db.execute("ALTER TABLE runs DROP COLUMN reviews_handoff")
         db.execute("DROP TABLE handoffs")
@@ -381,7 +381,7 @@ def test_schema_3_database_migrates_without_changing_profiles(tmp_path, config):
     assert migrated.history("pip") == before
     assert migrated.skill_revisions() == []
     with migrated.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 13
 
 
 def test_revisions_with_identical_timestamps_list_newest_first(store):

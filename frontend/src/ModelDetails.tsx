@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { errorText, request } from './api';
 import type { Agent, HistoryRow, LocalModel, ModelCatalog, ModelPreference, Spending, SubscriptionId, SubscriptionStatus, ToolReceipt } from './api';
 import { isSubscription, services } from './Providers';
+import usePolling from './usePolling';
 
 const label = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const count = (value: number | null | undefined) => value == null ? 'not reported' : value.toLocaleString();
@@ -51,14 +52,10 @@ function stepState(step: ToolReceipt) {
 export function RunProgress({ runId, name }: { runId: string; name: string }) {
   const [run, setRun] = useState<{ selection: HistoryRow['run_selection']; tool_receipts: ToolReceipt[] } | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    let current = true;
-    const load = () => request<{ selection: HistoryRow['run_selection']; tool_receipts: ToolReceipt[] }>(`/runs/${runId}`)
-      .then(result => { if (current) setRun(result); }).catch(() => undefined);
-    void load();
-    const timer = window.setInterval(() => { void load(); setNow(Date.now()); }, 1000);
-    return () => { current = false; window.clearInterval(timer); };
-  }, [runId]);
+  const load = useCallback(() => request<{ selection: HistoryRow['run_selection']; tool_receipts: ToolReceipt[] }>(`/runs/${runId}`)
+    .then(setRun).catch(() => undefined).finally(() => setNow(Date.now())), [runId]);
+  useEffect(() => { void load(); }, [load]);
+  usePolling(true, load);
   const steps = run?.tool_receipts ?? [];
   return <div className="run-progress" role="status" aria-label={`${name} progress`}>
     <p>{name} is working{run?.selection ? ` with ${run.selection.model}` : ''}<span className="working-dots" aria-hidden="true">…</span></p>

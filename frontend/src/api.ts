@@ -83,7 +83,10 @@ export interface Handoff {
   verification: { workspace: string; command: string } | null | undefined;
   check_covers_task: boolean | null;
   source_run: string; status: 'pending' | 'approved' | 'declined'; digest: string;
-  created_at: string; accepted_at: string | null; review_status: 'running' | 'succeeded' | null;
+  created_at: string; accepted_at: string | null;
+  settled_at: string | null;  // Null while something can still happen or is waiting for the operator.
+  settings_recorded: boolean;  // False on older declined tasks: the settings shown are the current ones.
+  review_status: 'running' | 'replaced' | 'no_task' | 'declined' | null;  // What asking for changes led to.
   run: {
     run_id: string; status: HistoryRow['run_status']; error_code: string | null; error_message: string | null;
     evidence: RunEvidence; uncertain: boolean; reply: string; reply_cut: boolean; tokens: number;

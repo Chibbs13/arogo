@@ -160,7 +160,7 @@ All use the existing operator authentication.
 
 | Route | Purpose |
 |---|---|
-| `GET /handoffs` | Latest 50, with derived status, evidence and a shortened reply |
+| `GET /handoffs` | Every open handoff and the 50 most recently settled, with derived status, evidence and a shortened reply; `?before=<id>` for older settled ones |
 | `POST /handoffs/{id}/decision` | `approve`, `digest`, `share_with` |
 | `POST /handoffs/{id}/accept` | Accept a finished result |
 | `POST /handoffs/{id}/changes` | `note` (1 to 2,000 characters), `share_with`; any ended run that is not accepted |

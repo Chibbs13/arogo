@@ -76,6 +76,11 @@ h1, h2, h3, p { margin: 0; }
 .profile > summary::-webkit-details-marker { display: none; }
 .profile > summary:hover { background: var(--hover); color: var(--ink); }
 .profile-panel { position: absolute; z-index: 5; right: 24px; top: 73px; width: min(330px, calc(100% - 32px)); padding: 22px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; max-height: calc(100dvh - 130px); overflow-y: auto; box-shadow: 0 12px 35px #0000000c; }
+.past-tasks { width: min(560px, calc(100% - 32px)); }
+.past-tasks > details { border-top: 1px solid var(--line); }
+.past-tasks > details > summary { cursor: pointer; padding: 10px 0; font-size: 13px; }
+.past-tasks > details > summary > span { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.past-tasks .proposal { margin: 4px 0 16px; }
 .profile-panel h2 { font-size: 20px; margin: 6px 0 12px; }
 .capabilities, .agent-settings { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; }
 .capabilities details { margin: 12px 0; }
