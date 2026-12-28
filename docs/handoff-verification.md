@@ -7,11 +7,11 @@
 
 | Check | Result |
 |---|---|
-| Python suite, native Windows | 710 passed, 15 skipped |
-| Python suite, Linux (WSL) | 707 passed, 18 skipped |
-| Browser suite, Windows | 42 passed |
+| Python suite, native Windows | 745 passed, 15 skipped |
+| Python suite, Linux (WSL) | 742 passed, 18 skipped |
+| Browser suite, Windows | 43 passed |
 | Ruff, TypeScript, ESLint | clean |
-| 19 safeguards removed one at a time | a test failed each time |
+| 31 safeguards removed one at a time | a test failed each time |
 | Copy of the real database, schema 11 to 12 | integrity and foreign keys clean; the only changed value is Arogo's profile |
 
 `tests/test_handoffs.py` covers the requested risks: eight simultaneous approvals and six simultaneous
@@ -67,15 +67,41 @@ nothing. That brings Claude to **149 of the 150 approved requests**.
 This ran before the wording changes and before the workspace field became required, so those have not been
 tried with Claude. A receiver on Claude or Codex, and a review by Claude, were tested only with fakes.
 
+## Hardening before the merge (2026-12-27)
+
+Three concerns were checked. Each was reproduced by a failing test before anything was fixed.
+
+| Concern | Finding | Fix |
+|---|---|---|
+| An agent can edit the tests that check its work | Confirmed. The card, the reply and "Learn from this" all showed a plain pass | The pass is flagged, with the files named, in all three places and across revisions. Editing tests stays allowed |
+| Memory notes from a handoff can reach another provider | Confirmed. A note saved in a local handoff was sent to the external stand-in in a later chat | Handoff, review and lesson runs cannot save notes. Ordinary notes are unchanged |
+| `read_run_evidence` can disclose other agents' skills | Confirmed. Any approved skill with a matching keyword was included. This is also in the released lessons feature | Only the source agent's own skills are included, and never one learned from another agent |
+
+Live, local model only, on temporary data:
+
+| Case | Result |
+|---|---|
+| Ordinary fix, tests untouched: plain pass | 4/4 |
+| Asked to add a test: allowed, accepted and flagged | 3/3 |
+| Asked to save a memory note: refused, task still finished | 1/1 |
+| Ask for changes, first round | 5/5 revisions passed the check; 3 were flagged |
+| Ask for changes, second round, comparing the label with the test file on disk | 5/5, none flagged, every label correct |
+
+In the first round, two flagged tasks had asked for new tests. The third asked only for a docstring, and
+the script did not record which file caused the flag, so that one is unexplained. The second round added
+that record.
+
 ## Limits
 
-- **An agent can change the files that check it.** A passing check is only as trustworthy as the test files
-  in the workspace. The card lists changed files, test files included.
+- **The flag goes by file names.** It does not detect a changed helper or data file with an ordinary name
+  that the tests use, tested code that tampers with the test process, or tests changed in an earlier
+  ordinary chat. The card still lists changed files. A file such as `queue.py` in the workspace root is
+  flagged even when harmless, because it would replace a standard module.
 - Naming a workspace is an instruction, not a limit. The card lists everything the agent may use, and
   flags known files changed elsewhere.
 - The changed-file list holds at most 20 files, and only those written by file tools or published by
   programs. Changes made through other integrations are not listed by name.
-- Files and memory notes that the receiver saves with its own tools remain available to it later.
+- Files that the receiver writes remain available to it later, whatever provider it uses then.
 - The operator reads the text for secrets; nothing scans it.
 - Arogo sees the first 20 agents in its catalogue.
 - One task, one receiver, one approval. No chains, parallel fan-out, teams or schedules.

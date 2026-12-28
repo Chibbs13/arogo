@@ -178,7 +178,7 @@ test('a pass after the agent changed the tests is not shown as verified', async 
     await ask(page);
     await card(page).getByRole('button', { name: 'Approve' }).click();
     const note = card(page).locator('.evidence-note');
-    await expect(note).toContainText('Pip changed files that decide its result: work/test_app.py.');
+    await expect(note).toContainText('files that decide its result changed during this task or an attempt it revises: work/test_app.py.');
     await expect(note).toContainText('Not independently verified.');
     await expect(note).not.toHaveClass(/passed/);
     await expect(card(page).getByRole('button', { name: 'Accept anyway' })).toBeVisible();

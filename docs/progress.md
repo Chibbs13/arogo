@@ -59,7 +59,8 @@ working software artifact on its own.
 
 Contract: [handoff-plan.md](handoff-plan.md), approved 2026-12-27. Arogo proposes one task for one
 existing agent, the operator approves it, and the result returns with evidence. Checks, live results
-and limits: [handoff-verification.md](handoff-verification.md).
+and limits: [handoff-verification.md](handoff-verification.md). A hardening pass then flagged checks an
+agent changed itself, and kept memory notes and other agents' skills from crossing between providers.
 
 ## Roadmap order (operator decision, 2026-12-23)
 

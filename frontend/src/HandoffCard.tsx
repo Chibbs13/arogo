@@ -24,7 +24,7 @@ function checkText(handoff: Handoff) {
     case 'failed': return `Your check failed: ${check?.command}. The claims below are not verified.`;
     case 'outdated': return 'Files changed after your check last ran. Not verified.';
     case 'not_run': return 'Your check did not run. Not verified.';
-    case 'altered': return `Your check passed, but ${handoff.name} changed files that decide its result: ${
+    case 'altered': return `Your check passed, but files that decide its result changed during this task or an attempt it revises: ${
       handoff.run.evidence.verification?.altered.join(', ')}. Review those changes before relying on it. Not independently verified.`;
     case 'elsewhere': return `Your check passed, but it covers workspace ${check?.workspace}, not this task’s. Not verified.`;
     default: return `No check is set for ${handoff.name}. Not verified.`;
