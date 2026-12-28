@@ -132,10 +132,10 @@ class RunManager:
         self.active = {}
         self.stopping = set()
 
-    async def send(self, agent_id, content, learned_from=None):
+    async def send(self, agent_id, content, learned_from=None, **link):
         if agent_id in self.active:
             raise ArogoError("agent_busy", "This agent has a reply in progress.", 409)
-        task = asyncio.create_task(self.engine.send(agent_id, content, learned_from))
+        task = asyncio.create_task(self.engine.send(agent_id, content, learned_from, **link))
         self.active[agent_id] = task
         try:
             return await task

@@ -44,6 +44,8 @@ export interface HistoryRow {
   run_error_code: string | null; run_error_message: string | null; run_skills: string[];
   learned_agent?: string | null;  // Set on a lesson: the agent whose finished run it reads.
   lesson_status?: 'running' | 'succeeded' | null;  // The lesson already drawn from this run.
+  handoff_id?: string | null;  // Set on a run that carries out a handoff from Arogo.
+  reviewed_agent?: string | null;  // Set on Arogo's review of a returned handoff.
   left_out?: number;  // Earlier messages this reply did not send, to fit its context.
   run_selection: {
     mode: string; model: string; reason: string; difficulty: string; signals: string[];
@@ -69,6 +71,19 @@ export interface RunEvidence {
 export interface Proposal {
   id: string; agent_id: string; created_by: string; config: Agent;
   status: 'pending' | 'approved' | 'rejected'; created_at: string; decided_at: string | null;
+}
+export interface Handoff {
+  id: string; agent_id: string; name: string; goal: string; expected_result: string; workspace: string | null;
+  provider: string; model: string; external: boolean; tools: string[]; timeout_seconds: number;
+  workspaces: Record<string, { access: string[] }>;  // Everything the agent is authorized to use.
+  verification: { workspace: string; command: string } | null | undefined;
+  source_run: string; status: 'pending' | 'approved' | 'declined'; digest: string;
+  created_at: string; accepted_at: string | null; review_status: 'running' | 'succeeded' | null;
+  run: {
+    run_id: string; status: HistoryRow['run_status']; error_code: string | null; error_message: string | null;
+    evidence: RunEvidence; uncertain: boolean; reply: string; reply_cut: boolean; tokens: number;
+    check: 'passed' | 'failed' | 'outdated' | 'not_run' | 'elsewhere' | 'none';
+  } | null;
 }
 export type Decision = 'pending' | 'approved' | 'rejected';
 export interface SkillRevision {

@@ -324,3 +324,14 @@ h1, h2, h3, p { margin: 0; }
 .context-boundary::before, .context-boundary::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 .reset-confirm { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; max-width: 520px; font-size: 12px; color: var(--muted); }
 .header-button { font-size: 12px; }
+.handoff h4 { margin: 0 0 5px; font-size: 11px; font-weight: 550; color: var(--muted); }
+.handoff-text { margin: 0 0 16px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; max-height: 320px; overflow: auto; }
+.handoff-scope { margin: 0 0 16px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.handoff-scope p { margin: 0 0 12px; overflow-wrap: anywhere; }
+.handoff-scope ul { margin: 0 0 8px; padding-left: 18px; }
+.handoff-scope small { display: block; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.handoff-result { margin: 0 0 14px; }
+.handoff-changes textarea { width: 100%; box-sizing: border-box; margin: 6px 0 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--ink); font: inherit; }
+.handed-label { display: block; margin-bottom: 6px; font-size: 11px; }
+.message-user small { display: block; margin-top: 8px; font-size: 11px; color: var(--muted); }
+.handoff .handoff-title { margin-bottom: 16px; }

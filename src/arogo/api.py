@@ -17,9 +17,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import workspace_view
 from .architect import (
+    DELEGATION,
     LEGACY_MASTER_TOOLS,
     MANAGEMENT_TOOLS,
+    NO_DELEGATION,
     PREVIOUS_MASTER_TOOLS,
+    SOLO_MASTER_TOOLS,
     UNTAUGHT_MASTER_TOOLS,
     Approval,
     Architect,
@@ -36,6 +39,7 @@ from .codex_cli import CodexCli
 from .engine import Engine
 from .errors import ArogoError
 from .execution import ExecutionBackend
+from .handoffs import ChangeRequest, HandoffDecision
 from .instance import default_database, single_instance
 from .mcp_tools import MCPIntegration, ServerApproval
 from .models import (
@@ -263,14 +267,21 @@ def create_app(
                         ),
                     )
                 elif (
-                    saved.allowed_tools == UNTAUGHT_MASTER_TOOLS
+                    saved.allowed_tools in (UNTAUGHT_MASTER_TOOLS, SOLO_MASTER_TOOLS)
                     and saved.allowed_tools != configured_master.allowed_tools
                 ):
-                    # Lessons need one more read-only tool. The operator may have edited the
-                    # instructions, and a lesson's request carries its own guidance.
+                    # Lessons and handoffs each added one tool. The operator may have edited the
+                    # instructions, so only the exact sentence that ruled out delegation changes.
                     store.upgrade_agent(
                         saved,
-                        saved.model_copy(update={"allowed_tools": configured_master.allowed_tools}),
+                        saved.model_copy(
+                            update={
+                                "allowed_tools": configured_master.allowed_tools,
+                                "instructions": saved.instructions.replace(
+                                    NO_DELEGATION, DELEGATION
+                                ),
+                            }
+                        ),
                     )
             app.state.engine = engine
             app.state.architect = architect
@@ -750,6 +761,28 @@ def create_app(
         await connect_local("arogo", request)
         state = request.app.state
         return await state.architect.learn(state.runs, run_id, value.share_with)
+
+    @app.get("/handoffs")
+    async def handoffs(request: Request):
+        return request.app.state.architect.handoffs.list()
+
+    @app.post("/handoffs/{handoff_id}/decision")
+    async def decide_handoff(handoff_id: str, value: HandoffDecision, request: Request):
+        # Operator action only: the one place a handoff can start.
+        state, handoffs = request.app.state, request.app.state.architect.handoffs
+        if value.approve:
+            await connect_local(handoffs.row(handoff_id)["agent_id"], request)
+        return await handoffs.decide(state.runs, handoff_id, value)
+
+    @app.post("/handoffs/{handoff_id}/accept")
+    async def accept_handoff(handoff_id: str, request: Request):
+        return request.app.state.architect.handoffs.accept(handoff_id)
+
+    @app.post("/handoffs/{handoff_id}/changes")
+    async def change_handoff(handoff_id: str, value: ChangeRequest, request: Request):
+        await connect_local("arogo", request)
+        state = request.app.state
+        return await state.architect.handoffs.changes(state.runs, handoff_id, value)
 
     @app.post("/agents/{agent_id}/stop")
     async def stop(agent_id: str, request: Request):

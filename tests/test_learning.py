@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from test_engine import response, with_provider
 
 from arogo.api import create_app
-from arogo.architect import EVIDENCE, UNTAUGHT_MASTER_TOOLS, master_config
+from arogo.architect import EVIDENCE, HANDOFF, UNTAUGHT_MASTER_TOOLS, master_config
 from arogo.models import Message, SkillDraft, ToolCall
 from arogo.providers import Capabilities, DeterministicProvider
 from arogo.runs import summary
@@ -519,7 +519,7 @@ def test_evidence_leaves_out_contents_that_were_only_read():
     assert "TOP SECRET" not in str(data) and data["steps"][0]["target"] == "secret.txt"
 
 
-def test_existing_master_gains_only_the_evidence_tool(tmp_path):
+def test_existing_master_gains_only_the_new_tools(tmp_path):
     path = tmp_path / "state.sqlite3"
     old = master_config("deterministic", "deterministic-v1").model_copy(
         update={"allowed_tools": UNTAUGHT_MASTER_TOOLS, "instructions": "The operator's own text."}
@@ -528,7 +528,7 @@ def test_existing_master_gains_only_the_evidence_tool(tmp_path):
     with app(path) as client:
         new = client.app.state.engine.store.agent("arogo")
         assert client.delete(f"/agents/arogo/tools/{EVIDENCE}").status_code == 403
-    assert new.allowed_tools == (*UNTAUGHT_MASTER_TOOLS, EVIDENCE)
+    assert new.allowed_tools == (*UNTAUGHT_MASTER_TOOLS, EVIDENCE, HANDOFF)
     assert new.model_copy(update={"allowed_tools": UNTAUGHT_MASTER_TOOLS}) == old
 
 
@@ -545,5 +545,5 @@ def test_schema_10_database_migrates_unchanged(tmp_path, config):
     store = Store(path)
     with store.connect() as db:
         after = [tuple(r) for r in db.execute("SELECT * FROM runs")]
-    assert after == [(*row, None) for row in before]
+    assert after == [(*row, None, None, None) for row in before]
     assert store.agent("pip") == config

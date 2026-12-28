@@ -1,10 +1,11 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import { agentPath, ApiError, errorText, request } from './api';
-import type { Agent, Health, HistoryRow, ModelCatalog, Proposal, SkillAssignment, SkillCatalog, SkillRevision, Spending, ToolCatalog, ToolProposal } from './api';
+import type { Agent, Handoff, Health, HistoryRow, ModelCatalog, Proposal, SkillAssignment, SkillCatalog, SkillRevision, Spending, ToolCatalog, ToolProposal } from './api';
 import AgentSettings from './AgentSettings';
 import Capabilities, { ToolApproval } from './Capabilities';
 import CloudControls from './CloudControls';
+import HandoffCard from './HandoffCard';
 import ProposalCard from './ProposalCard';
 import Providers, { isSubscription, services } from './Providers';
 import { LearnControl, SkillAssignmentCard, skillResults, SkillPicker, SkillRevisionCard } from './SkillCard';
@@ -48,6 +49,7 @@ export default function App() {
   const [spending, setSpending] = useState<Spending | null>(null);
   const [toolCatalog, setToolCatalog] = useState<ToolCatalog | null>(null);
   const [toolProposals, setToolProposals] = useState<ToolProposal[]>([]);
+  const [handoffs, setHandoffs] = useState<Handoff[]>([]);
   const [starts, setStarts] = useState<Record<string, number>>({});
   const [resetting, setResetting] = useState<{ agent: string; pending: boolean; error?: string } | null>(null);
   const [activeId, setActiveId] = useState(() => new URLSearchParams(location.search).get('agent') ?? 'arogo');
@@ -79,18 +81,19 @@ export default function App() {
 
   const loadRegistry = useCallback(async () => {
     const version = ++registryVersion.current;
-    const [people, drafts, status, catalog, localModels, boundaries, money, tools, grants] = await Promise.all([
+    const [people, drafts, status, catalog, localModels, boundaries, money, tools, grants, tasks] = await Promise.all([
       request<Agent[]>('/agents'), request<Proposal[]>('/agent-proposals'), request<Health>('/health'),
       request<SkillCatalog>('/skills'), request<ModelCatalog>('/models'),
       request<Record<string, number>>('/conversation-starts'),
       request<Spending>('/spending'),
       request<ToolCatalog>('/tools'), request<ToolProposal[]>('/tool-proposals'),
+      request<Handoff[]>('/handoffs'),
     ]);
     if (registryVersion.current !== version) return;
     setAgents(people); setProposals(drafts); setHealth(status); setSkills(catalog); setModelCatalog(localModels);
     setStarts(boundaries);
     setSpending(money);
-    setToolCatalog(tools); setToolProposals(grants);
+    setToolCatalog(tools); setToolProposals(grants); setHandoffs(tasks);
     return people;
   }, []);
 
@@ -156,7 +159,9 @@ export default function App() {
   const thread = threads[activeId] ?? { ...emptyThread, loading: activeExists };
   const last = thread.rows.at(-1);
   const running = thread.reachable && last?.run_status === 'running';
-  const working = Boolean(busy[activeId] || running);
+  // Handoffs run on agents whose conversation may never have been opened here.
+  const handed = new Set(handoffs.filter(h => h.run?.status === 'running').map(h => h.agent_id));
+  const working = Boolean(busy[activeId] || running || handed.has(activeId));
   // The workspace panel is relevant only for an agent granted an approved workspace.
   const workspaces = [...new Set((agent?.tool_grants ?? [])
     .filter(g => toolCatalog?.tools.find(t => t.name === g.tool)?.resource_kind === 'workspace')
@@ -167,7 +172,8 @@ export default function App() {
     modelCatalog?.preferences[agent.id]?.model ?? agent.model) : '';
   const activeProvider = agent ? modelCatalog?.preferences[agent.id]?.provider : undefined;
   const onSubscription = isSubscription(activeProvider);
-  const sending = Boolean(busy[activeId]);
+  const sending = Boolean(busy[activeId] || handed.has(activeId));
+  const following = handed.size > 0 || handoffs.some(h => decisions[`handoff:${h.id}`]?.pending);
   // Where Arogo's own requests go; a lesson needs confirmation when that is not this computer.
   const arogoProvider = modelCatalog?.preferences.arogo?.provider;
   const sendsTo = arogoProvider ? { id: arogoProvider, name: isSubscription(arogoProvider) ? services[arogoProvider].name : arogoProvider } : null;
@@ -178,6 +184,13 @@ export default function App() {
     const timer = window.setInterval(() => { void loadThread(activeId); }, 1000);
     return () => window.clearInterval(timer);
   }, [activeId, running, sending, loadThread]);
+  useEffect(() => {
+    if (!following) return;
+    const timer = window.setInterval(() => {
+      void request<Handoff[]>('/handoffs').then(setHandoffs).catch(() => undefined);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [following]);
   useLayoutEffect(() => {
     const element = scroll.current;
     if (!element) return;
@@ -270,6 +283,24 @@ export default function App() {
     } finally { decisionLocks.current.delete(proposal.id); }
   }
 
+  // Decide, accept or return a handoff; the returned promise says whether it was carried out.
+  async function handoffAction(handoff: Handoff, action: 'decision' | 'accept' | 'changes', body: object) {
+    const key = `handoff:${handoff.id}`;
+    if (decisionLocks.current.has(key)) return false;
+    decisionLocks.current.add(key);
+    setDecisions(old => ({ ...old, [key]: { pending: true } }));
+    const asksArogo = action === 'changes';
+    if (asksArogo) setBusy(old => ({ ...old, arogo: true }));
+    let error: string | undefined;
+    try { await request(`/handoffs/${handoff.id}/${action}`, body); }
+    catch (cause) { error = errorText(cause); }
+    await Promise.all([loadRegistry().catch(() => undefined), loadThread(asksArogo ? 'arogo' : handoff.agent_id)]);
+    if (asksArogo) setBusy(old => ({ ...old, arogo: false }));
+    setDecisions(old => ({ ...old, [key]: { pending: false, error } }));
+    decisionLocks.current.delete(key);
+    return !error;
+  }
+
   // Skill decisions share the agent-proposal lock/error map, keyed by kind.
   async function decideSkill(key: string, path: string, body?: object) {
     if (decisionLocks.current.has(key)) return;
@@ -298,6 +329,9 @@ export default function App() {
     const proposal = related.find(p => p.agent_id === id);
     if (proposal) { attachments.set(proposal.id, row.id); proposalRuns.add(row.run_id); }
   }
+  const tasks = activeId === 'arogo' ? handoffs : [];
+  const shownRuns = new Set(thread.rows.map(row => row.run_id));
+  for (const task of tasks) proposalRuns.add(task.source_run);
   const transient = sendErrors[activeId] ?? thread.error;
   const boundary = starts[activeId] ?? 0;
   const boundaryIndex = boundary ? thread.rows.findIndex(row => row.id > boundary) : -1;
@@ -330,6 +364,13 @@ export default function App() {
       onDecide={(p, approve) => { void decide(p, approve); }} onOpen={select} />;
   }
 
+  function taskCard(task: Handoff) {
+    return <HandoffCard key={task.id} handoff={task} sendsTo={sendsTo} arogoBusy={Boolean(busy.arogo || (activeId === 'arogo' && working))}
+      pending={decisions[`handoff:${task.id}`]?.pending ?? false} error={decisions[`handoff:${task.id}`]?.error}
+      stopping={stopping[task.agent_id] ?? false} onStop={() => { void stopRun(task.agent_id); }}
+      onAction={(action, body) => handoffAction(task, action, body)} onOpen={select} />;
+  }
+
   if (boot.loading && !agents.length) return <main className="boot"><Robot id="arogo" size={72} /><p role="status">Opening your space…</p></main>;
   if (boot.error && !agents.length) return <main className="boot"><Robot id="arogo" state="error" size={72} />
     <h1>Let’s reconnect.</h1><p role="alert">{boot.error}</p><button className="primary" onClick={() => { void bootstrap(); }}>Reconnect</button></main>;
@@ -342,7 +383,7 @@ export default function App() {
       <nav aria-label="Agent conversations">
         {[...agents].sort((a, b) => a.id === 'arogo' ? -1 : b.id === 'arogo' ? 1 : 0).map(person => {
           const personLast = threads[person.id]?.rows.at(-1);
-          const personState: RobotState = busy[person.id] || (threads[person.id]?.reachable && personLast?.run_status === 'running') ? 'working' :
+          const personState: RobotState = busy[person.id] || handed.has(person.id) || (threads[person.id]?.reachable && personLast?.run_status === 'running') ? 'working' :
             personLast?.run_status === 'failed' || sendErrors[person.id] ? 'error' : 'idle';
           return <button className={`agent-item ${person.id === activeId ? 'selected' : ''}`} key={person.id}
             aria-label={`Chat with ${person.name}`} aria-current={person.id === activeId ? 'page' : undefined}
@@ -426,7 +467,10 @@ export default function App() {
           {thread.rows.map((row, index) => <Fragment key={row.id}>
             {showBoundary && index === boundaryIndex && <ContextBoundary name={agent?.name ?? 'this agent'} />}
             {row.payload.role === 'user' ? <div className="message message-user" data-message-id={row.id}>
-              <span className="sr-only">You: </span><p>{row.learned_agent ? `Learn from ${nameOf(row.learned_agent)}’s verified reply.` : row.payload.content}</p></div> :
+              <span className="sr-only">You: </span>{row.handoff_id && <strong className="handed-label">Handed off by Arogo, approved by you</strong>}
+              <p>{row.learned_agent ? `Learn from ${nameOf(row.learned_agent)}’s verified reply.` :
+                row.reviewed_agent ? `Ask for changes to ${nameOf(row.reviewed_agent)}’s work.` : row.payload.content}</p>
+              {row.handoff_id && <small>Kept in this history, but not sent with later messages to {agent?.name}.</small>}</div> :
               row.payload.role === 'assistant' && row.run_status === 'succeeded' && row.payload.content &&
               (!row.payload.tool_calls.length || (row.payload.tool_calls.every(c => c.id.startsWith('verify-')) &&
                 thread.rows.slice(index + 1).every(r => r.run_id !== row.run_id || r.payload.role === 'tool'))) ?
@@ -452,11 +496,13 @@ export default function App() {
                       {voice.speaking === String(row.id) ? 'Stop' : 'Read aloud'}</button>
                   </div></article> : null}
             {related.filter(p => attachments.get(p.id) === row.id).map(card)}
+            {thread.rows[index + 1]?.run_id !== row.run_id && tasks.filter(t => t.source_run === row.run_id).map(taskCard)}
             {['failed', 'cancelled'].includes(row.run_status) && thread.rows[index + 1]?.run_id !== row.run_id && <RunDetails row={row} />}
           </Fragment>)}
           {showBoundary && boundaryIndex === -1 && <ContextBoundary name={agent?.name ?? 'this agent'} />}
           {showPending && <div className="message message-user pending-message"><p>{pendingMessage.content}</p><span className="sr-only">Sending</span></div>}
           {related.filter(p => p.status === 'pending' && !attachments.has(p.id)).map(card)}
+          {!thread.loading && tasks.filter(t => !shownRuns.has(t.source_run) && (t.status === 'pending' || t.run?.status === 'running')).map(taskCard)}
           {shownRevisions.map(r => <SkillRevisionCard key={revisionKey(r)} revision={r} sourceName={r.source ? nameOf(r.source.agent_id) : undefined}
             pending={decisions[revisionKey(r)]?.pending ?? false} error={decisions[revisionKey(r)]?.error}
             onDecide={approve => { void decideSkill(revisionKey(r),

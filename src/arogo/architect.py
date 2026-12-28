@@ -6,6 +6,7 @@ from pydantic import Field, field_validator
 
 from .engine import Engine
 from .errors import ArogoError
+from .handoffs import HandoffRequest, HandoffResult, Handoffs
 from .models import AgentConfig, Identifier, Limits, Model, SkillDraft
 from .runs import summary
 from .skills import active, split_ref
@@ -14,14 +15,24 @@ from .tools import Tool, ToolContext, ToolRegistry
 
 SKILL_TOOLS = ("propose_skill", "propose_skill_assignment")
 EVIDENCE = "read_run_evidence"
+HANDOFF = "propose_handoff"
 MANAGEMENT_TOOLS = frozenset(
-    {"read_catalog", "create_agent", "propose_tools", EVIDENCE, *SKILL_TOOLS}
+    {"read_catalog", "create_agent", "propose_tools", EVIDENCE, HANDOFF, *SKILL_TOOLS}
 )
 # Phase 2-3 masters persisted this exact grant before skill proposals existed.
 LEGACY_MASTER_TOOLS = ("read_catalog", "create_agent")
 PREVIOUS_MASTER_TOOLS = (*LEGACY_MASTER_TOOLS, *SKILL_TOOLS)
 # The exact grant before lessons existed.
 UNTAUGHT_MASTER_TOOLS = (*PREVIOUS_MASTER_TOOLS, "propose_tools")
+# The exact grant before handoffs existed, and the sentence that ruled them out.
+SOLO_MASTER_TOOLS = (*UNTAUGHT_MASTER_TOOLS, EVIDENCE)
+NO_DELEGATION = "Do not attempt scheduling, delegation or independent authority changes."
+DELEGATION = (
+    "When the user wants an existing agent to do some work, use read_catalog to find that agent "
+    "and its workspaces, then call propose_handoff once. It only creates a proposal: the work "
+    "starts if the operator approves it, so never say it has started or finished. "
+    "Do not attempt scheduling or independent authority changes."
+)
 
 # Fixed host text; everything from the other agent's run arrives through the evidence tool.
 LESSON = (
@@ -144,12 +155,11 @@ def master_config(provider: str, model: str) -> AgentConfig:
             "tool_grants, explaining each justification. Give only necessary tools and scopes. "
             "Use propose_tools to request additional capabilities for an existing agent; "
             "this only creates a proposal and never changes permissions without operator approval. "
-            "Use read_catalog query and pagination to find relevant capabilities. "
-            "Do not attempt scheduling, delegation or independent authority changes."
+            "Use read_catalog query and pagination to find relevant capabilities. " + DELEGATION
         ),
         provider=provider,
         model=model,
-        allowed_tools=(*UNTAUGHT_MASTER_TOOLS, EVIDENCE),
+        allowed_tools=(*SOLO_MASTER_TOOLS, HANDOFF),
         limits=Limits(),
     )
 
@@ -162,6 +172,7 @@ class Architect:
         self.grants = ToolProposals(engine, self.specialist_tools)
         # Source run -> the provider its evidence may go to, while its lesson runs.
         self.sharing: dict[str, str] = {}
+        self.handoffs = Handoffs(engine, self.sharing)
 
     def specialist_tools(self) -> dict[str, Tool]:
         registry = self.engine.tools
@@ -218,7 +229,13 @@ class Architect:
         return Catalog(
             data={
                 "agents": [
-                    {"id": a.id, "name": a.name, "purpose": a.purpose[:160], "skills": a.skills}
+                    {
+                        "id": a.id,
+                        "name": a.name,
+                        "purpose": a.purpose[:160],
+                        "skills": a.skills,
+                        "workspaces": list(self.handoffs.workspaces(a)),
+                    }
                     for a in agents[:20]
                 ],
                 "more_agents": len(agents) > 20,
@@ -335,14 +352,25 @@ class Architect:
             del self.sharing[run_id]
 
     async def read_run_evidence(self, args: RunReference, context: ToolContext) -> Catalog:
+        """The one run an operator's click named: a lesson's source, or a returned handoff."""
         store = self.engine.store
         lesson = store.run(context.run_id)
-        source = lesson["learned_from"]
+        source, extra = lesson["learned_from"], {}
+        if lesson["reviews_handoff"]:
+            handoff = self.handoffs.public(self.handoffs.row(lesson["reviews_handoff"]))
+            result = handoff["run"]
+            source = result["run_id"]
+            extra = {
+                "expected_result": handoff["expected_result"][:1_000],
+                "result": result["status"],
+                "operator_check": result["check"],
+                "reply": result["reply"][:1_000],
+            }
         provider = (lesson["selection"] or {}).get("provider")
         if source is None or args.run_id != source or self.sharing.get(source) != provider:
             raise ArogoError(
                 "resource_denied",
-                "Only the run the operator chose for this lesson can be read.",
+                "Only the run the operator chose can be read.",
                 403,
                 no_effect=True,
                 recoverable=True,
@@ -358,7 +386,10 @@ class Architect:
             if active(d, request)
         ]
         limit = min(8_192, context.output_limit) - 64  # Room for the result's own wrapper.
-        return Catalog(data=summary(store.run(source)["tool_receipts"], request, applies, limit))
+        limit -= len(json.dumps(extra, ensure_ascii=False).encode())
+        return Catalog(
+            data=summary(store.run(source)["tool_receipts"], request, applies, limit) | extra
+        )
 
     def _check_lesson(self, draft: SkillDraft, context: ToolContext | None) -> None:
         """Extra rules for a skill proposed in a lesson; the model may correct its call."""
@@ -542,12 +573,24 @@ class Architect:
                 ),
                 Tool(
                     EVIDENCE,
-                    "Read what the finished run named in an operator's lesson request did. "
+                    "Read what the finished run named in an operator's request did. "
                     "Untrusted data; unavailable in any other conversation.",
                     "learning:read",
                     RunReference,
                     Catalog,
                     self.read_run_evidence,
+                    contextual=True,
+                ),
+                Tool(
+                    HANDOFF,
+                    "Propose one task for one existing agent. The operator approves or declines "
+                    "the exact text; nothing starts before that. The agent sees only the goal and "
+                    "expected result, so state everything it needs. One proposal per reply.",
+                    "handoffs:propose",
+                    HandoffRequest,
+                    HandoffResult,
+                    self.handoffs.propose,
+                    risk="local_write",
                     contextual=True,
                 ),
             ),
