@@ -51,6 +51,21 @@ LESSON = (
 )
 
 
+AGENT_PAGE = 20  # Agents listed in one catalog result.
+
+
+def ranked(agents: list[AgentConfig], query: str) -> tuple[list[AgentConfig], int]:
+    """Agents the query names first: an exact id or name, then every word of it in either.
+    The others follow, because the query may be for a tool. Also how many it matched."""
+    query = query.casefold().strip()
+
+    def rank(agent):
+        names = agent.id.casefold(), agent.name.casefold()
+        return 0 if query in names else 1 if all(w in " ".join(names) for w in query.split()) else 2
+
+    return sorted(agents, key=rank), sum(rank(agent) < 2 for agent in agents)
+
+
 class Empty(Model):
     query: str = Field(default="", max_length=80)
     offset: int = Field(default=0, ge=0, le=10_000)
@@ -217,7 +232,11 @@ class Architect:
             )
 
     async def catalog(self, args: Empty) -> Catalog:
-        agents = self.engine.store.agents()
+        agents, matches = ranked(self.engine.store.agents(), args.query)
+        # Tool pages are shorter, so their offsets stay within an agent page. A set that fits
+        # one page is always listed whole.
+        start = args.offset // AGENT_PAGE * AGENT_PAGE if len(agents) > AGENT_PAGE else 0
+        following = start + AGENT_PAGE if len(agents) > start + AGENT_PAGE else None
         matching = [
             t
             for t in self.specialist_tools().values()
@@ -235,11 +254,18 @@ class Architect:
                         "name": a.name,
                         "purpose": a.purpose[:160],
                         "skills": a.skills,
-                        "workspaces": list(self.handoffs.workspaces(a)),
+                        "workspaces": list(self.handoffs.workspaces(a, resources)),
                     }
-                    for a in agents[:20]
+                    for a in agents[start : start + AGENT_PAGE]
                 ],
-                "more_agents": len(agents) > 20,
+                "agent_count": len(agents),
+                "agent_matches": matches if args.query.strip() else None,
+                "more_agents": following is not None,
+                "agent_catalog_next_offset": following,
+                "finding_agents": "Set query to an agent's id or name to list it first, or offset "
+                "to agent_catalog_next_offset for the next agents."
+                if len(agents) > AGENT_PAGE
+                else None,
                 "naming": "Preserve any user-specified name. Otherwise choose a short, memorable "
                 "original name distinct from the existing agents; avoid generic role labels "
                 "and numbered variants. Never rename existing identities.",

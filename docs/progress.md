@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #20 (`e9babeb`). Updated 2026-12-28.
+`main` includes PR #21 (`657fd2d`). Updated 2026-12-28.
 
 ## Direction (accepted 2026-12-21)
 
@@ -69,16 +69,18 @@ a check verifies the work; the card, chat, learning and skill results use that a
 in [handoff-verification.md](handoff-verification.md). The real database was backed up to
 `.local/backup/after-pr19-schema-12/` and is unchanged; no schema change was needed.
 
-## In review: task lifecycle and speed (PR B, branch `handoff-lifecycle`)
+## Task lifecycle and speed (PR #21, merged 2026-12-28, `657fd2d`)
 
-Open handoffs stay listed, failed and stopped tasks move to Past tasks, a review without a live revision
-leaves the result open, declined cards keep their settings, and listing uses a few connections at any size.
-Results: "Finding, returning and recording tasks" in [handoff-verification.md](handoff-verification.md).
-**It contains migration 013. The real database stays at schema 12 until the operator approves that upgrade**:
-stop Arogo, back up, start the merged version, compare. Older versions refuse schema 13, so going back
-means restoring the backup.
+The second fix. Open handoffs stay listed, failed and stopped tasks move to Past tasks, a review without a
+live revision leaves the result open, declined cards keep their settings, and listing uses a few connections
+at any size. Results: "Finding, returning and recording tasks" in
+[handoff-verification.md](handoff-verification.md). The operator approved migration 013. The real database went
+from schema 12 to 13 on 2026-12-28: all 25 tables identical to the backup, integrity and foreign keys clean.
 
-**PR C** (not started): Arogo finds any agent by ID or name.
+## In review: agent discovery (PR C, branch `agent-discovery`)
+
+The third and last fix, audit finding 7. `read_catalog` finds any agent by ID or name, pages past 20 and
+reports exact counts. Its inputs, permissions and the rest of its result are unchanged. No schema change.
 
 ## Roadmap order (operator decision, 2026-12-23)
 
@@ -99,7 +101,8 @@ means restoring the backup.
 1. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
 2. Before external beta: the focused keyword check in
    [learning-verification.md](learning-verification.md), once approved.
-3. The operator reviews PR B and its migration, then PR C. Sequential handoffs and the UI overhaul wait.
+3. The operator reviews PR C, then chooses the next phase. Sequential handoffs and the UI overhaul have not
+   started.
 4. Follow-up, not started: for an agent without a check, "Changed files were not run or tested" disappears as
    soon as any program runs afterwards, even one in another workspace. `executed_after_change` in
    `runs.evidence` does not compare workspaces.
@@ -119,7 +122,8 @@ migration 011. All suites were rerun on PR #17: Windows 646 passed, 15 skipped; 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 12. Backups: `.local/backup/before-handoffs-schema-11/` (current),
+database is at schema 13. Backups: `.local/backup/before-lifecycle-schema-12/` (current),
+`.local/backup/after-pr19-schema-12/`, `.local/backup/before-handoffs-schema-11/`,
 `.local/backup/after-pr17-merge/` and `.local/backup/before-learning-schema-10/`. Develop branches in a separate Git worktree: the running
 app serves its interface from this checkout, and restarting it from a branch would migrate the real
 database.

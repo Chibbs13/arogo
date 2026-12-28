@@ -121,7 +121,12 @@ Pip remains the offline starting point. Persisted profiles stay authoritative on
 restart; an environment change cannot silently replace a master's model.
 
 `read_catalog` returns bounded profile summaries without conversations, plus the
-host's assignable tools, approved runtime skills and enabled model IDs. `create_agent`
+host's assignable tools, approved runtime skills and enabled model IDs. It lists 20
+agents at a time, with exact totals. `query` puts an exact ID or name first, then agents
+whose ID or name holds every word; the rest still follow, because the query may be for a
+tool, and an agent left out could look like one to create. `offset` pages past 20 agents.
+The tool's inputs are unchanged on purpose: a subscription's consent is bound to them.
+`create_agent`
 validates a full `AgentConfig` and persists an immutable pending proposal. It grants
 no authority. The human/operator API decision revalidates current capabilities and
 permissions, then inserts the agent and approves the proposal in one SQLite

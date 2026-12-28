@@ -147,7 +147,9 @@ class Handoffs:
             raise refused("Arogo cannot hand work to itself.")
         agent = next((a for a in store.agents() if a.id == args.agent_id), None)
         if agent is None:
-            raise refused("No such agent; use an agent id from read_catalog.")
+            raise refused(
+                "No such agent; find its id with read_catalog, using its name as the query."
+            )
         if hidden(args.goal) or hidden(args.expected_result):
             raise refused("Remove invisible or control characters; use plain text and newlines.")
         available = self.workspaces(agent)
