@@ -1129,16 +1129,37 @@ def test_failed_and_stopped_tasks_move_to_history_and_can_still_be_returned(api)
     reached, release = api.cast.pause("Bob")
     with ThreadPoolExecutor(1) as pool:
         running = pool.submit(decide, api, stopped)
-        assert reached.wait(10)
-        api.post("/agents/bob/stop").raise_for_status()
-        assert running.result(10).json()["run"]["status"] == "cancelled"
-    release.set()
+        try:
+            assert reached.wait(10)
+            api.post("/agents/bob/stop").raise_for_status()
+            assert running.result(10).json()["run"]["status"] == "cancelled"
+        finally:
+            release.set()
     rows = listed(api)
     assert all(rows[h["id"]]["settled_at"] for h in (failing, stopped))
     for handoff in (failing, stopped):
         assert code(accept(api, handoff)) == (409, "handoff_unfinished")
         ask_again(api, handoff, "Nothing to add.").raise_for_status()
         assert current(api, handoff)["settled_at"]  # Still nothing here to accept.
+
+
+def test_a_failed_task_is_open_while_reviewed_and_settles_when_replaced(api):
+    failing = propose(api)
+    api.cast.steps["Bob"] = [ArogoError("provider_timeout", "Too slow.", 504)]
+    decide(api, failing).raise_for_status()
+    decide(api, propose(api), False).raise_for_status()
+    assert list(listed(api))[-1] == failing["id"]  # Settled before the declined one.
+    reached, release = api.cast.pause("Arogo")
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(ask_again, api, failing, [call(HANDOFF, **TASK)])
+        try:
+            assert reached.wait(10) and current(api, failing)["settled_at"] is None
+        finally:
+            release.set()
+        running.result(10).raise_for_status()
+    rows = list(listed(api).values())
+    assert [h["status"] for h in rows] == ["pending", "approved", "declined"]
+    assert rows[1]["id"] == failing["id"] and rows[1]["review_status"] == "replaced"
 
 
 def test_history_pages_reach_everything_once_newest_decision_first(api):
