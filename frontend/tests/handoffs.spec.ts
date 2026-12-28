@@ -156,3 +156,38 @@ test('the task’s workspace, wider access and an external provider are shown ap
     await page.unrouteAll({ behavior: 'wait' });
   } finally { await server.close(); }
 });
+
+test('a pass after the agent changed the tests is not shown as verified', async ({ page }) => {
+  const server = await startServer();
+  try {
+    // test_handoffs.py proves the backend state; this covers how the card and the chat show it.
+    const verification = { command: 'python3 -m unittest', passed: true, current: true, return_code: 0, output: 'OK', altered: ['work/test_app.py'] };
+    await page.route('**/handoffs', async route => {
+      const response = await route.fetch();
+      const rows = await response.json() as { run: { evidence: object } | null }[];
+      await route.fulfill({ response, json: rows.map(row => ({ ...row,
+        run: row.run && { ...row.run, check: 'altered', evidence: { ...row.run.evidence, verification } } })) });
+    });
+    await page.route('**/agents/pip/messages*', async route => {
+      const response = await route.fetch();
+      const rows = await response.json() as { run_evidence?: object }[];
+      await route.fulfill({ response, json: rows.map(row => row.run_evidence ?
+        { ...row, run_evidence: { ...row.run_evidence, verification } } : row) });
+    });
+    await page.goto(server.url);
+    await ask(page);
+    await card(page).getByRole('button', { name: 'Approve' }).click();
+    const note = card(page).locator('.evidence-note');
+    await expect(note).toContainText('Pip changed files that decide its result: work/test_app.py.');
+    await expect(note).toContainText('Not independently verified.');
+    await expect(note).not.toHaveClass(/passed/);
+    await expect(card(page).getByRole('button', { name: 'Accept anyway' })).toBeVisible();
+    await mkdir(shots, { recursive: true });
+    await page.screenshot({ path: path.join(shots, 'altered.png'), fullPage: true, animations: 'disabled' });
+    await card(page).getByRole('button', { name: 'Open Pip' }).click();
+    await expect(page.locator('.evidence-note').first()).toContainText('Not independently verified.');
+    await expect(page.locator('.evidence-note.passed')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Learn from this' })).toHaveCount(0);
+    await page.unrouteAll({ behavior: 'wait' });
+  } finally { await server.close(); }
+});

@@ -371,6 +371,7 @@ def main():
             AgentConfig.model_validate_json(files("arogo").joinpath("demo.json").read_text())
         )
         verify = {"workspace": "work", "kind": "terminal", "program": "python3 -m unittest"}
+        edit = {"workspace": "work", "path": "area.py", "old": "a", "new": "b", "sha256": "0" * 64}
         for agent, claim, calls in (
             ("arogo", "All tests pass.", (("edit-1", "file_edit", "local_write", None),)),
             *(
@@ -387,6 +388,7 @@ def main():
         ):
             run = store.start(agent, "Fix the geometry bug")
             for call_id, tool, effects, code in calls:
+                arguments = edit if code is None else verify
                 result = (
                     json.dumps(
                         {
@@ -406,7 +408,7 @@ def main():
                     Message(
                         role="assistant",
                         content=claim if call_id.startswith("verify-") else "",
-                        tool_calls=(ToolCall(id=call_id, name=tool, arguments=verify),),
+                        tool_calls=(ToolCall(id=call_id, name=tool, arguments=arguments),),
                     ),
                 )
                 store.append(agent, run, Message(role="tool", content=result, tool_call_id=call_id))
@@ -415,7 +417,7 @@ def main():
                         "INSERT INTO tool_receipts"
                         "(run_id,call_id,tool,status,result,effects,arguments)"
                         " VALUES (?,?,?,?,?,?,?)",
-                        (run, call_id, tool, "succeeded", result, effects, json.dumps(verify)),
+                        (run, call_id, tool, "succeeded", result, effects, json.dumps(arguments)),
                     )
             if not calls[-1][0].startswith("verify-"):
                 store.append(agent, run, Message(role="assistant", content=claim))

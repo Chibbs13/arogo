@@ -1058,7 +1058,8 @@ route; the contract is in [learning-plan.md](learning-plan.md).
   never resent. They remain in the visible history; Arogo cannot refer back to them. For the same
   reason `read_catalog` lists a learned skill by ID, revision and status without its description. An
   approved skill's text still goes to whichever provider its own agent uses, and to Arogo's
-  provider inside a later confirmed lesson.
+  provider inside a later confirmed lesson from that agent. `read_run_evidence` names only the source
+  agent's own skills: learned from it, or assigned to it and not learned from another agent.
 - **Rules on the proposal**, enforced by the host and correctable by the model: evidence seen
   first, one skill per lesson, at most 1,500 characters, one to four keywords, assignment only to
   the source agent. Every keyword must appear in the source request: live, the model added
@@ -1084,13 +1085,22 @@ on `runs`, one management tool and four routes, and no second engine or run mana
 - **Status is derived.** A handoff stores only pending, approved or declined, and when it was accepted.
   Working, failed, stopped and interrupted come from its run, so they cannot disagree.
 - **Context stays apart.** Handoff and review runs follow the lesson rule: they start without earlier
-  messages and never enter a later context. Files and memory notes the receiver saves with its own
-  tools do remain, as in any run.
+  messages and never enter a later context. Files the receiver writes do remain. Memory notes would
+  too, and a note has no provider: work approved for a local model could reach Claude in a later chat.
+  `memory_put` therefore refuses in handoff, review and lesson runs. Filtering notes by provider when
+  they are read was rejected, because a local chat could read one and resend it later.
 - **Requested and authorized workspaces are separate.** The task names at most one workspace. That is
   an instruction; the agent's existing grants are unchanged and the card lists all of them. The result
   names any known file changed outside the requested workspace.
 - **Results come from receipts.** A passing check counts only if it is current and covers the task's
   workspace.
+- **A check its own subject changed is flagged, not blocked.** `verification.altered` lists changes to
+  files that decide the check by name: tests and fixtures, test setup, a file the command names, or a
+  root module that would replace a standard one. Earlier attempts at the same handoff count, as do
+  changes a tool does not list. The command still ran and passed, so `passed` stays true; the card and
+  the reply say the result is not independent, "Learn from this" refuses it, and skill results do not
+  count it. Names cannot prove more: a helper the tests import, or tested code that tampers with the
+  test process, is not detected. A baseline of trusted tests would need the operator to maintain one.
 - **Review.** Asking for changes starts one Arogo run that reads the result through
   `read_run_evidence`, with the same named confirmation as lessons when Arogo is external.
 - **Upgrade.** An existing Arogo gains the tool, and only the exact sentence that ruled out delegation is

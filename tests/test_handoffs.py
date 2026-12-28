@@ -576,6 +576,35 @@ def test_handoffs_and_ordinary_conversations_never_see_each_other(external):
     assert "kingfisher-9" not in str(api.cast.of("Arogo")[-1].messages)
 
 
+def test_a_handoff_leaves_no_memory_note_for_another_provider(external):
+    api = external
+    for name in ("memory_put", "memory_get", "memory_search"):
+        grant(api.engine, name, agent_id="bob")
+
+    def note(text, revision):
+        value = {"key": "plan", "content": text, "source": "chat", "expected_revision": revision}
+        return [call("memory_put", **value)]
+
+    def say(text):
+        api.post("/agents/bob/messages", json={"content": text}).raise_for_status()
+
+    api.cast.steps["Bob"] = [note("Ordinary note osprey-3.", 0)]
+    say("Remember this")
+    api.cast.steps["Bob"] = [note("Handoff secret kingfisher-9.", 1), "Finished anyway."]
+    done = decide(api, propose(api, workspace=None)).json()["run"]
+    receipts = api.store.run(done["run_id"])["tool_receipts"]
+    assert done["status"] == "succeeded" and not done["uncertain"]
+    use_claude(api, "bob")
+    api.claude.steps["Bob"] = [
+        [call("memory_search", query="secret")],
+        [call("memory_get", key="plan")],
+    ]
+    say("What do you remember?")
+    sent = str([r.messages for r in api.claude.requests])
+    assert "kingfisher-9" not in sent and "osprey-3" in sent  # Ordinary memory still works.
+    assert [r["status"] for r in receipts] == ["failed"]
+
+
 def test_a_review_starts_clean_and_is_not_remembered(api):
     ask(api, "Noted.", text="My private plan is heron-7.")
     handoff = propose(api)
@@ -678,8 +707,37 @@ def test_claims_without_a_check_are_never_shown_as_checked(api):
     assert done["run"]["check"] == "not_run"  # Nothing changed, so the check did not run.
 
 
+def test_a_pass_after_editing_the_tests_is_flagged_even_in_a_revision(api):
+    """The operator sees that the check changed; writing tests itself stays allowed."""
+    add_check(api, 0, 0)
+    first = propose(api)
+    api.cast.steps["Bob"] = [[call("file_create", **WRITE | {"path": "test_notes.py"})]]
+    run = decide(api, first).json()["run"]
+    changed = ["work/test_notes.py"]
+    assert (run["status"], run["check"]) == ("succeeded", "altered")
+    assert run["evidence"]["verification"]["altered"] == changed
+    api.cast.steps["Arogo"] = [
+        [call(EVIDENCE, run_id=run["run_id"])],
+        [call(HANDOFF, **TASK | {"goal": "Now create notes.txt."})],
+    ]
+    api.post(f"/handoffs/{first['id']}/changes", json={"note": "More"}).raise_for_status()
+    read = json.loads(api.cast.of("Arogo")[-2].messages[-1].content)["data"]
+    assert read["operator_check"] == "altered" and read["check_files_changed"] == changed
+    second = api.get("/handoffs").json()[0]
+    api.cast.steps["Bob"] = [[call("file_create", **WRITE)]]
+    revised = decide(api, second).json()["run"]
+    # This run left the tests alone, but it was checked with the ones the last attempt wrote.
+    assert revised["check"] == "altered" and revised["evidence"]["files"][0]["path"] == "notes.txt"
+    row = next(r for r in api.get("/agents/bob/messages").json() if r["handoff_id"] == second["id"])
+    assert row["run_evidence"]["verification"]["altered"] == changed  # The chat agrees.
+    lesson = api.post(f"/runs/{revised['run_id']}/learn", json={"share_with": None})
+    assert code(lesson) == (409, "not_learnable")
+    api.post(f"/handoffs/{second['id']}/accept", json={}).raise_for_status()
+
+
 def evidence(**changes):
     base = {"command": "c", "passed": True, "current": True, "return_code": 0, "output": ""}
+    base["altered"] = []
     return {"verification": base | changes}
 
 
@@ -693,6 +751,9 @@ def test_check_states():
     assert check_state(evidence(current=False), verify, "work") == "outdated"
     assert check_state(evidence(), verify, "other") == "elsewhere"
     assert check_state(evidence(), verify, None) == "passed"
+    changed = {"altered": ["work/test_a.py"]}
+    assert check_state(evidence(**changed), verify, "work") == "altered"
+    assert check_state(evidence(**changed, passed=False), verify, "work") == "failed"
 
 
 def test_requested_and_authorized_workspaces_are_separate(api):

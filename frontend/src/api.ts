@@ -65,7 +65,8 @@ export interface HistoryRow {
 // Derived by the backend from tool receipts only, never from the model's text.
 export interface RunEvidence {
   changed_files: boolean; executed_after_change: boolean;
-  verification: { command: string | null; passed: boolean; current: boolean; return_code: number | null; output: string } | null;
+  verification: { command: string | null; passed: boolean; current: boolean; return_code: number | null; output: string;
+    altered: string[] } | null;  // Changes that may decide the check itself: a pass is then not independent.
   files?: { workspace: string | null; path: string }[];
 }
 export interface Proposal {
@@ -82,7 +83,7 @@ export interface Handoff {
   run: {
     run_id: string; status: HistoryRow['run_status']; error_code: string | null; error_message: string | null;
     evidence: RunEvidence; uncertain: boolean; reply: string; reply_cut: boolean; tokens: number;
-    check: 'passed' | 'failed' | 'outdated' | 'not_run' | 'elsewhere' | 'none';
+    check: 'passed' | 'failed' | 'outdated' | 'not_run' | 'elsewhere' | 'altered' | 'none';
   } | null;
 }
 export type Decision = 'pending' | 'approved' | 'rejected';

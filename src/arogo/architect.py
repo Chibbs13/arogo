@@ -332,6 +332,13 @@ class Architect:
                 "Only a finished reply that currently passes the operator's check qualifies.",
                 409,
             )
+        if check["altered"]:
+            raise ArogoError(
+                "not_learnable",
+                "This reply changed files that decide its own check, so its pass is not "
+                "independent evidence.",
+                409,
+            )
         master = store.agent("arogo")
         provider_id = store.model_preference("arogo").provider or master.provider
         if (
@@ -360,12 +367,15 @@ class Architect:
         if lesson["reviews_handoff"]:
             handoff = self.handoffs.public(self.handoffs.row(lesson["reviews_handoff"]))
             result = handoff["run"]
-            source = result["run_id"]
+            source, check = result["run_id"], result["evidence"]["verification"]
             extra = {
                 "workspace": handoff["workspace"],
                 "expected_result": handoff["expected_result"][:1_000],
                 "result": result["status"],
                 "operator_check": result["check"],
+                "check_files_changed": [
+                    path[:100] for path in (check["altered"][:5] if check else ())
+                ],
                 "reply": result["reply"][:1_000],
             }
         provider = (lesson["selection"] or {}).get("provider")
@@ -378,9 +388,15 @@ class Architect:
                 recoverable=True,
             )
         request = store.run_messages(source)[0].content
-        newest = {}  # The newest approved revision of each skill.
+        # Sharing was approved for this one agent's work, so only its own skills are named:
+        # learned from it, or assigned to it and not learned from another agent.
+        agent_id, learned = store.run(source)["agent_id"], store.skill_sources()
+        assigned = store.agent(agent_id).skills
+        newest = {}  # The newest such approved revision of each skill.
         for row in store.skill_revisions():
-            if row["status"] == "approved":
+            ref = f"{row['skill_id']}@{row['revision']}"
+            own = learned[ref]["agent_id"] == agent_id if ref in learned else ref in assigned
+            if own and row["status"] == "approved":
                 newest.setdefault(row["skill_id"], SkillDraft.model_validate_json(row["draft"]))
         applies = [
             {"id": d.id, "instructions": d.instructions}

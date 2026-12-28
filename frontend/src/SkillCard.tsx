@@ -15,19 +15,19 @@ function Actions({ status, pending, blocked, approveText, onDecide }: {
   </div>;
 }
 
-// Learning starts only here: one finished reply that currently passes the operator's check.
+// Learning starts only here: one finished reply that currently passes an operator's check it left alone.
 export function LearnControl({ row, agentName, sendsTo, busy, onLearn }: {
   row: HistoryRow; agentName: string; sendsTo: { id: string; name: string } | null; busy: boolean;
   onLearn: (shareWith: string | null) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   const check = row.run_evidence?.verification;
-  if (!check?.passed || !check.current) return null;
+  if (!check?.passed || !check.current || check.altered.length) return null;
   if (row.lesson_status) return <span className="skill-note">{row.lesson_status === 'running' ?
     'Arogo is looking for a lesson in this reply.' : 'Arogo has looked for a lesson in this reply.'}</span>;
   if (confirming && sendsTo) return <div className="learn-confirm" role="group" aria-label={`Confirm sending to ${sendsTo.name}`}>
     <p>Arogo uses {sendsTo.name}. Learning sends it {agentName}’s request, steps, errors, check output and edit excerpts from
-      this reply, plus approved skills that apply. It counts against your {sendsTo.name} usage.</p>
+      this reply, plus its own approved skills that apply. It counts against your {sendsTo.name} usage.</p>
     <button className="primary" disabled={busy} onClick={() => onLearn(sendsTo.id)}>Send to {sendsTo.name} and learn</button>
     <button className="quiet" onClick={() => setConfirming(false)}>Cancel</button>
   </div>;

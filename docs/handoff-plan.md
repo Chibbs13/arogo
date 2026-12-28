@@ -120,12 +120,14 @@ replace the receiver's existing subscription consent or its spending limits.
 | Results are not shared silently | If Arogo uses an external provider, asking for changes must name it |
 | Work stays out of later context | See below |
 | Checks cannot be set by a model | `propose_handoff` has no command field; only the operator's existing check counts |
+| An agent cannot verify itself unnoticed | A pass is flagged when the task, or an attempt it revises, changed the check's tests or setup |
 | Completion comes from receipts | The card's check result and changed files come from `evidence()`, never from the reply |
 
 **Context rule.** A handoff run and a review run each start without earlier messages and are never
 part of a later context, the same rule lessons use. Otherwise, work approved for a local model could
 be resent after that agent moves to Claude. Both stay visible in history. The cost: the receiver will not
-remember the task in ordinary chat, although its files remain in the workspace.
+remember the task in ordinary chat, although its files remain in the workspace. For the same reason
+these runs cannot save memory notes; the agent is told to put anything worth keeping in its reply.
 
 **Accepted limits of this boundary**
 - Naming a workspace directs the receiver; it does not narrow access. The card therefore lists every
@@ -146,6 +148,7 @@ remember the task in ordinary chat, although its files remain in the workspace.
 | Arogo restarts or loses power | Pending ones stay pending; a running one becomes Interrupted and is never replayed |
 | Tool with an unknown outcome | Existing `uncertain` receipt; the card says to inspect before trying again |
 | The operator's check fails or cannot run | Finished, marked "Check failed" or "Not checked"; never shown as verified |
+| The check passes after its own tests or setup changed | Finished, marked "Not independently verified", naming the files; the operator can still accept |
 | Review run fails or is stopped | The operator can ask for changes again |
 | Page closed or reloaded | The run continues; the card is rebuilt from the database |
 

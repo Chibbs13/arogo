@@ -255,7 +255,7 @@ class Store:
         by_run = {run_id: [] for run_id in run_ids}
         for receipt in receipts:
             by_run[receipt["run_id"]].append(receipt)
-        evidences = {run_id: evidence(items) for run_id, items in by_run.items()}
+        evidences = {i: evidence(items, self.earlier_receipts(i)) for i, items in by_run.items()}
         if descending:
             rows.reverse()
         result = []
@@ -486,7 +486,7 @@ class Store:
             "selection": json.loads(row["selection"] or "null"),
             "provider_calls": [{**dict(r), "cost_usd": usd(r["cost_nanos"])} for r in usage],
             "tool_receipts": [dict(r) for r in tools],
-            "evidence": evidence(tools),
+            "evidence": evidence(tools, self.earlier_receipts(run_id)),
             "cloud_attempts": self.attempts(run_id),
         }
 
@@ -507,6 +507,30 @@ class Store:
             ).fetchall()
         return [(r["run_id"], Message.model_validate_json(r["payload"]).content) for r in rows]
 
+    def isolated(self, run_id: str) -> bool:
+        """A lesson, handoff or review: approved for one provider and one run only."""
+        with self.connect() as db:
+            return db.execute(
+                "SELECT COALESCE(learned_from, handoff_id, reviews_handoff) IS NOT NULL "
+                "FROM runs WHERE id=?",
+                (run_id,),
+            ).fetchone()[0]
+
+    def earlier_receipts(self, run_id: str) -> list:
+        """Receipts of the handoff attempts this run revises; empty for any other run."""
+        with self.connect() as db:
+            return db.execute(
+                """WITH RECURSIVE attempt(id) AS (
+                       VALUES (?) UNION
+                       SELECT earlier.id FROM attempt JOIN runs r ON r.id=attempt.id
+                       JOIN handoffs h ON h.id=r.handoff_id
+                       JOIN runs review ON review.id=h.source_run
+                       JOIN runs earlier ON earlier.handoff_id=review.reviews_handoff)
+                   SELECT * FROM tool_receipts WHERE run_id<>? AND run_id IN attempt
+                   ORDER BY id""",
+                (run_id, run_id),
+            ).fetchall()
+
     def skill_sources(self) -> dict[str, dict]:
         """Which finished run each learned skill revision came from, from lesson receipts."""
         with self.connect() as db:
@@ -522,7 +546,8 @@ class Store:
 
     def skill_results(self) -> dict[str, dict]:
         """Per skill revision, among the latest 200 runs that loaded any: how many loaded it,
-        ended with a current operator check, and passed it. Counts, not proof of cause."""
+        ended with a current operator check that it left alone, and passed it. Counts, not
+        proof of cause."""
         with self.connect() as db:
             runs = db.execute(
                 "SELECT id, skills FROM runs WHERE skills IS NOT NULL ORDER BY rowid DESC LIMIT 200"
@@ -537,11 +562,12 @@ class Store:
             by_run.setdefault(receipt["run_id"], []).append(receipt)
         results = {}
         for run in runs:
-            check = evidence(by_run.get(run["id"], []))["verification"]
+            found = evidence(by_run.get(run["id"], []), self.earlier_receipts(run["id"]))
+            check = found["verification"]
             for ref in json.loads(run["skills"]):
                 counts = results.setdefault(ref, {"loaded": 0, "checked": 0, "passed": 0})
                 counts["loaded"] += 1
-                if check and check["current"]:
+                if check and check["current"] and not check["altered"]:
                     counts["checked"] += 1
                     counts["passed"] += check["passed"]
         return results

@@ -373,4 +373,6 @@ def check_state(evidence: dict, verification: dict | None, workspace: str | None
         return "outdated"
     if workspace and verification and verification["workspace"] != workspace:
         return "elsewhere"
+    if check["altered"]:
+        return "altered"  # It did pass, but the agent changed what decides that.
     return "passed"
