@@ -49,7 +49,7 @@ and the UI overhaul.
 | `agent_id` | An existing agent, never Arogo |
 | `goal` | 1 to 4,000 characters |
 | `expected_result` | 1 to 2,000 characters; what "done" looks like |
-| `workspace` | Optional; one the receiver already has an approved grant for |
+| `workspace` | One the receiver already has an approved grant for, or an explicit null for none |
 
 - At most one handoff per Arogo run. Refused in a lesson run.
 - Control characters (except newline and tab), text-direction overrides and zero-width characters

@@ -222,6 +222,13 @@ def test_a_refused_proposal_stores_nothing_and_can_be_corrected(api, changes, me
     assert len(handoffs) == 1 and handoffs[0]["goal"] == TASK["goal"]
 
 
+def test_the_workspace_must_be_stated_even_when_there_is_none(api):
+    silent = {k: v for k, v in TASK.items() if k != "workspace"}
+    ask(api, [call(HANDOFF, **silent)], [call(HANDOFF, **TASK | {"workspace": None})])
+    assert "workspace" in api.cast.of("Arogo")[1].messages[-1].content
+    assert [h["workspace"] for h in api.get("/handoffs").json()] == [None]
+
+
 def test_visible_text_in_any_language_is_accepted(api):
     goal = "Écris « prêt »\n\t– 日本語, العربية, ok ✅"
     assert propose(api, goal=goal)["goal"] == goal

@@ -42,7 +42,8 @@ class HandoffRequest(Model):
         description="What must be true when the task is done."
     )
     workspace: Identifier | None = Field(
-        default=None, description="The workspace to work in, from that agent's catalog entry."
+        description="The workspace to work in, from that agent's catalog entry; null only if the "
+        "task needs no files."
     )
 
 
