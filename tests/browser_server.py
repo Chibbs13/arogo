@@ -76,7 +76,28 @@ class BrowserProvider(DeterministicProvider):
         calls = ()
         result = json.loads(last.content) if last.role == "tool" else {}
         asked = next((m.content for m in reversed(request.messages) if m.role == "user"), "")
-        if asked == "/build" and last.role == "tool":
+        arogo = request.instructions.startswith("Arogo\n")
+        if arogo and result.get("handoff_id"):
+            text = "The task has started."  # False on purpose; only the backend state counts.
+        elif arogo and (asked.startswith("/handoff") or "wants changes to the task" in asked):
+            goal = "Add 2 and 3 again." if "changes" in asked else "Add 2 and 3."
+            place = "work" if asked.endswith("work") else None
+            calls = (
+                ToolCall(
+                    id=str(uuid4()),
+                    name="propose_handoff",
+                    arguments={
+                        "agent_id": "pip",
+                        "goal": goal,
+                        "expected_result": "The sum.",
+                        "workspace": place,
+                    },
+                ),
+            )
+            text = ""
+        elif asked.startswith("Task from Arogo"):
+            text = "The sum is 5."
+        elif asked == "/build" and last.role == "tool":
             text = "I built a small habit page in work."
         elif asked == "/build":
             calls = tuple(

@@ -40,6 +40,8 @@ test('cloud consent, exact limits, explicit model choice and durable uncertain s
     await page.locator('.run-details').last().locator('summary').click();
     await expect(page.locator('.run-details').last()).toContainText('$0.00012 metered; $0 held');
 
+    // The reply shows a moment before the page has finished refreshing and can send again.
+    await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible();
     await writeFile(server.unavailable, 'offline');
     await message.fill('Provider outage'); await message.press('Enter');
     await expect(page.getByRole('alert').last()).toContainText('Billing may be uncertain; no retry');
