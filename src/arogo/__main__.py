@@ -3,14 +3,17 @@
 import argparse
 import os
 import socket
+import sqlite3
 import sys
 from pathlib import Path
 
 import uvicorn
 
+from . import backup
 from .api import create_app
 from .errors import ArogoError
 from .instance import default_database, single_instance
+from .store import Store
 
 
 def refuse_second_server(port: int, database: Path) -> None:
@@ -31,6 +34,44 @@ def refuse_second_server(port: int, database: Path) -> None:
         sys.exit("Arogo is already running with this database. Close its window first.")
 
 
+def upgrade(database: Path) -> None:
+    """Back up and upgrade an existing database here, where a failure can be explained."""
+    try:
+        with single_instance(database):
+            Store(database)
+    except ArogoError as exc:
+        sys.exit(exc.message)
+    except sqlite3.DatabaseError as exc:
+        sys.exit(
+            f"The database {database} cannot be read: {exc}. "
+            "To see your backups, run: python -m arogo --restore"
+        )
+
+
+def restore(database: Path, choice: str) -> None:
+    if not choice:
+        found = backup.existing(database)
+        print(f"Backups in {backup.folder(database)}:" if found else "No backups yet.")
+        for file in found:
+            print(f"  {file.name}")
+        if found:
+            print("Close Arogo, then run: python -m arogo --restore FILE")
+        return
+    try:
+        saved = backup.restore(database, choice)
+    except ArogoError as exc:
+        busy = exc.code == "instance_running"
+        sys.exit("Arogo is running. Close its window first." if busy else exc.message)
+    print(f"Restored {choice}.")
+    if saved:
+        print(f"The database it replaced is saved in {saved}")
+    print(
+        "Agents, history and tool permissions are as they were at that time; review the "
+        "permissions if you changed any since. Paid spending is set to $0, and outside "
+        "providers need your approval again."
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Open Arogo's local messaging application.")
     parser.add_argument(
@@ -39,7 +80,16 @@ def main():
         help="An installed, explicitly selected local Ollama model",
     )
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument(
+        "--restore",
+        nargs="?",
+        const="",
+        metavar="FILE",
+        help="Replace the database with a backup while Arogo is closed; without FILE, list them",
+    )
     args = parser.parse_args()
+    if args.restore is not None:
+        return restore(default_database(), args.restore)
     if not args.model:
         parser.error(
             "Choose your installed local model with --model, for example qwen3.5:9b-q4_K_M."
@@ -51,6 +101,8 @@ def main():
             "Build the interface first: npm --prefix frontend ci && npm --prefix frontend run build"
         )
     refuse_second_server(args.port, default_database())
+    if default_database().exists():
+        upgrade(default_database())
     os.environ["AROGO_OLLAMA_MODEL"] = args.model
     print(f"Open Arogo at http://127.0.0.1:{args.port}", flush=True)
     uvicorn.run(create_app(), host="127.0.0.1", port=args.port, workers=1)

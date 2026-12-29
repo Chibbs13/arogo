@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #23 (`192f421`). Updated 2026-12-28.
+`main` includes PR #24. Updated 2026-12-28.
 
 ## Direction (accepted 2026-12-21)
 
@@ -102,10 +102,26 @@ Decided with it:
 - The control center is a separate future consideration, not part of the overhaul. Keep the main interface simple.
 - A Windows PC that can run the local 9B model is acceptable for initial technical testing.
 - Still deferred from before: direct ChatGPT sign-in.
+- **Arogo is local-first, not local-only** (clarifies milestone 2, not a new milestone). It must launch with no
+  inference provider. Onboarding offers local (Ollama), subscription (official programs, within their
+  distribution limits) or cloud (the user's own key and an approved spending limit), changeable later. Ollama and
+  model downloads are optional: offered only after choosing local, with the size shown and explicit consent.
+  Never switch providers silently or start paid inference. Reuse the provider code; billing, routing and
+  calibration stay frozen. Significant architectural changes for this need approval first.
 
 Milestones 4 and 5 each need an approved contract before code, and reuse the engine, identities,
 workspaces, permissions, verification and receipts; no second orchestration engine. The mockups stay outside
 this repository; the operator has them.
+
+## Current: milestone 2, portable installation, automatic backups and onboarding
+
+Plan approved 2026-12-28, as three pull requests, each reviewed before the next starts:
+
+1. **Automatic backups** (branch `automatic-backups`, in review). Verified copies before every upgrade and once a
+   day, and `--restore`. No schema change. Design: "Backups" in [architecture.md](architecture.md).
+2. **Portable installation:** one zip with the interface built in, shared privately with the pilot tester.
+3. **Onboarding:** provider choice, guided WSL setup with automatic detection and no administrator rights for
+   Arogo itself, and one confirmation for a folder that keeps both permission checks and records.
 
 ## Milestone 1: complete (PR #23, merged 2026-12-28, `192f421`)
 
@@ -126,7 +142,7 @@ not paged; changed tests are recognised by file name; agent search misses names 
 
 ## Exact next actions, in order
 
-1. The operator reviews the milestone 2 plan. No milestone 2 code before approval.
+1. The operator reviews the automatic backups pull request. Portable installation starts only after approval.
 2. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
 3. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
    model's load time. The operator can raise it to 120 seconds in that agent's settings.

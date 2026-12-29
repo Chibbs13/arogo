@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import workspace_view
+from . import backup, workspace_view
 from .architect import (
     DELEGATION,
     LEGACY_MASTER_TOOLS,
@@ -117,7 +117,10 @@ def create_app(
         path = db_path or default_database()
         async with AsyncExitStack() as resources:
             resources.enter_context(single_instance(path))
+            existed = path.exists()
             store = Store(path)
+            if existed:
+                backup.daily(path)
             app.state.auth = OperatorAuth()
             if app.state.auth.generated:
                 print(f"Local operator code: {app.state.auth.token}", flush=True)
