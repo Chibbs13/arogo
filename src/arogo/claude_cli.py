@@ -18,10 +18,11 @@ from uuid import uuid4
 from . import cli_tools
 from .cli_codec import PROTOCOL, conversation, listed
 from .cli_lockdown import anthropic_tool_call, fake_model
-from .cli_process import CliProcess, environment, home
+from .cli_process import OUTPUT_LIMIT, CliProcess, environment, home
 from .errors import ArogoError
 from .models import Message, ToolCall, Usage
 from .providers import Request
+from .streaming import allowance
 from .subscription_cli import SubscriptionCli, Turn, iso, policy, unexpected
 
 # Documented aliases; Claude Code has no command that lists models. The reply names the exact one.
@@ -34,13 +35,24 @@ SETTINGS = {
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     "CLAUDE_CODE_MAX_RETRIES": "0",
+    # Otherwise a reply that breaks off midway is silently requested a second time.
+    "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
     "DISABLE_AUTOUPDATER": "1",
     "ENABLE_TOOL_SEARCH": "false",  # Show the agent's tools directly.
 }
 LOCKED = (
     "-p --output-format stream-json --verbose --strict-mcp-config --permission-mode dontAsk "
-    "--disable-slash-commands --no-chrome --no-session-persistence --max-turns 1"
+    "--disable-slash-commands --no-chrome --no-session-persistence --max-turns 1 "
+    "--include-partial-messages"  # Shows that a long reply is still arriving.
 ).split() + ["--tools", "", "--setting-sources", ""]
+
+
+def _answers(event: dict) -> bool:
+    delta = (event.get("delta") or {}).get("type")
+    return event.get("type") == "content_block_delta" and delta in (
+        "text_delta",
+        "input_json_delta",
+    )
 
 
 class ClaudeCli(SubscriptionCli):
@@ -130,7 +142,15 @@ class ClaudeCli(SubscriptionCli):
     # One model turn
 
     async def _turn(
-        self, command, request: Request, profile: Path, extra: dict, *, escape="@", folder=None
+        self,
+        command,
+        request: Request,
+        profile: Path,
+        extra: dict,
+        *,
+        escape="@",
+        folder=None,
+        alive=lambda answering: None,
     ):
         with tempfile.TemporaryDirectory(
             prefix="arogo-", dir=folder, ignore_cleanup_errors=True
@@ -165,9 +185,10 @@ class ClaudeCli(SubscriptionCli):
                     **extra,
                 ),
                 cwd=work,
+                limit=allowance(OUTPUT_LIMIT, request.max_output_tokens),
             )
             turn = Turn()
-            started = finished = False
+            started = finished = answering = False
             async with process:
                 await process.send(conversation(request, escape), close=True)
                 async with aclosing(process.lines()) as lines:
@@ -175,6 +196,9 @@ class ClaudeCli(SubscriptionCli):
                         try:
                             event = json.loads(line)
                             kind = event.get("type")
+                            # Partial pieces only show progress; the finished message is used.
+                            answering |= kind == "stream_event" and _answers(event["event"])
+                            alive(answering)
                             if kind == "system" and event.get("subtype") == "init":
                                 self._check_start(event, request, bool(extra))
                                 started = True
@@ -286,9 +310,9 @@ class ClaudeCli(SubscriptionCli):
             event["subtype"] == "error_max_turns" and bool(turn.calls)
         )
 
-    async def _run(self, command, request):
+    async def _run(self, command, request, alive):
         self._require_login(self.account or await self.refresh(command))
-        return await self._turn(command, request, home(self.id), {})
+        return await self._turn(command, request, home(self.id), {}, alive=alive)
 
     # Account
 

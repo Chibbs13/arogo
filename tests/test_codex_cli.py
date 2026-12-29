@@ -307,12 +307,12 @@ def test_a_cut_off_request_is_counted_and_never_repeated(store, fake, config):
     assert (counted["requests"], counted["unknown_usage"], counted["output_tokens"]) == (1, 1, 0)
 
 
-def test_timeout_then_recovery(fake, monkeypatch):
+def test_stall_then_recovery(fake, monkeypatch):
     fake.set(turns=[{"hang": True}, {"reply": REPLY}])
     asyncio.run(fake.provider.verified("gpt-a"))
-    monkeypatch.setattr("arogo.subscription_cli.TURN_SECONDS", 2)
-    assert failure(fake.provider.complete(request())).code == "subscription_timeout"
-    monkeypatch.setattr("arogo.subscription_cli.TURN_SECONDS", 60)
+    monkeypatch.setattr("arogo.streaming.START_SECONDS", 2)
+    assert failure(fake.provider.complete(request())).code == "provider_stalled"
+    monkeypatch.setattr("arogo.streaming.START_SECONDS", 60)
     assert asyncio.run(fake.provider.complete(request())).content == "Hello."
 
 

@@ -15,8 +15,8 @@ from .errors import ArogoError
 from .models import ProviderResponse, Usage
 from .providers import Capabilities, Request
 from .routing import ModelProfile
+from .streaming import watch
 
-TURN_SECONDS = 300
 LOGIN_SECONDS = 600
 
 
@@ -93,7 +93,7 @@ class SubscriptionCli:
     async def _lockdown(self, command, model: str) -> None:
         raise NotImplementedError
 
-    async def _run(self, command, request: Request) -> Turn:
+    async def _run(self, command, request: Request, alive) -> Turn:
         raise NotImplementedError
 
     async def refresh(self, command) -> dict:
@@ -179,14 +179,8 @@ class SubscriptionCli:
         self._check_hold()
         command = await self.verified(request.model)
         try:
-            async with asyncio.timeout(TURN_SECONDS):
-                turn = await self._run(command, request)
-        except TimeoutError as exc:
-            raise ArogoError(
-                "subscription_timeout",
-                f"{self.service} took too long to answer; the request was stopped.",
-                504,
-            ) from exc
+            async with watch(self.service) as alive:
+                turn = await self._run(command, request, alive)
         except ArogoError as exc:
             if exc.code == "provider_login":
                 self.account = None

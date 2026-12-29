@@ -79,7 +79,7 @@ def test_discovery_chat_normalization_and_limits():
         assert reply.usage.cost_usd == 0
         payload = json.loads(seen[-1].content)
         assert payload["options"] == {"num_predict": 64, "num_ctx": 32_768, "temperature": 0}
-        assert payload["stream"] is False and payload["think"] is False
+        assert payload["stream"] is True and payload["think"] is False
         assert not seen[-1].headers.get("authorization")
         assert provider.count_input_tokens(request()) > len(request().context_bytes())
 

@@ -107,6 +107,11 @@ if "raw" in turn:
     print(turn["raw"], end="", flush=True)
     sys.exit()
 emit(init | turn.get("init", {}))
+for _ in range(turn.get("drip", 0)):  # Only sent with --include-partial-messages.
+    if "--include-partial-messages" in sys.argv:
+        delta = {"type": "text_delta", "text": "x"}
+        emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": delta}})
+    time.sleep(turn.get("every", 0.5))
 if "limit" in turn:
     emit({"type": "rate_limit_event", "rate_limit_info": turn["limit"]})
 if turn.get("crash"):

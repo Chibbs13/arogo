@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import httpx2 as httpx
 import uvicorn
+from cloud_stream import streamed
 
 from arogo.api import create_app
 from arogo.architect import master_config
@@ -328,7 +329,7 @@ def new_installation(directory: Path) -> None:
         usage = {"input_tokens": 1000, "output_tokens": 100}
         usage["input_tokens_details"] = {"cached_tokens": 0, "cache_write_tokens": 0}
         reply = {"id": "r", "model": body["model"], "status": "completed", "output": output}
-        return httpx.Response(200, json=reply | {"usage": usage})
+        return streamed("openai", reply | {"usage": usage})
 
     def serve(request):
         if request.url.host == "api.openai.com":
@@ -391,9 +392,9 @@ def main():
                     await asyncio.sleep(0.05)
             if args.unavailable.exists():
                 return httpx.Response(503, text="Test provider unavailable")
-            return httpx.Response(
-                200,
-                json={
+            return streamed(
+                "openai",
+                {
                     "id": "mock_response",
                     "model": "mock-cloud",
                     "status": "completed",

@@ -17,10 +17,11 @@ from uuid import uuid4
 
 from .cli_codec import PROTOCOL, conversation, listed
 from .cli_lockdown import fake_model, openai_items
-from .cli_process import CliProcess, environment, home
+from .cli_process import OUTPUT_LIMIT, CliProcess, environment, home
 from .errors import ArogoError
 from .models import Message, ToolCall, Usage
 from .providers import Request
+from .streaming import allowance
 from .subscription_cli import SubscriptionCli, Turn, iso, policy, unexpected
 
 OFF = (
@@ -217,9 +218,11 @@ class CodexCli(SubscriptionCli):
 
     # One model turn
 
-    def _process(self, command, profile: Path, cwd: Path, extra=()) -> CliProcess:
+    def _process(
+        self, command, profile: Path, cwd: Path, extra=(), limit=OUTPUT_LIMIT
+    ) -> CliProcess:
         env = environment(CODEX_HOME=str(profile), **({"AROGO_CHECK": "offline"} if extra else {}))
-        return CliProcess([*command, *LOCKED, *extra], env=env, cwd=cwd)
+        return CliProcess([*command, *LOCKED, *extra], env=env, cwd=cwd, limit=limit)
 
     async def _open(self, process: CliProcess) -> Session:
         session = Session(process)
@@ -230,14 +233,23 @@ class CodexCli(SubscriptionCli):
         await process.send(json.dumps({"method": "initialized"}) + "\n")
         return session
 
-    async def _run(self, command, request):
-        return await self._turn(command, request, home(self.id))
+    async def _run(self, command, request, alive):
+        return await self._turn(command, request, home(self.id), alive=alive)
 
-    async def _turn(self, command, request: Request, profile: Path, offline=()) -> Turn:
+    async def _turn(
+        self,
+        command,
+        request: Request,
+        profile: Path,
+        offline=(),
+        *,
+        alive=lambda answering: None,
+    ) -> Turn:
         turn = Turn()
+        limit = allowance(OUTPUT_LIMIT, request.max_output_tokens)
         with tempfile.TemporaryDirectory(prefix="arogo-", ignore_cleanup_errors=True) as work:
             try:
-                async with self._process(command, profile, Path(work), offline) as process:
+                async with self._process(command, profile, Path(work), offline, limit) as process:
                     session = await self._open(process)
                     async with aclosing(session.lines):
                         if not offline:
@@ -272,6 +284,7 @@ class CodexCli(SubscriptionCli):
                         turn.request_id = str(thread)[:128] or "unknown"
                         ending = False
                         while not self._event(await session.event(), request, turn):
+                            alive(turn.received > 0)
                             if turn.calls and not turn.streaming and not ending:
                                 # Unanswered, so Codex cannot go on to another request. Ending
                                 # it while the reply still streams would lose the usage.

@@ -42,6 +42,8 @@ class Request:
 
 
 class Provider(Protocol):
+    """A provider that answers one request at a time also has `queue`, an `asyncio.Lock`."""
+
     capabilities: Capabilities
 
     def model_capabilities(self, model: str) -> Capabilities:
@@ -57,7 +59,8 @@ class Provider(Protocol):
         ...
 
     async def complete(self, request: Request) -> ProviderResponse:
-        """Honor output limit and cancellation; raise ArogoError with a sanitized message."""
+        """Honor output limit and cancellation, and stop a silent reply (`streaming.watch`).
+        Raise ArogoError with a sanitized message."""
         ...
 
 

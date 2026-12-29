@@ -103,6 +103,9 @@ def turn(params):
         note("thread/tokenUsage/updated", tokenUsage={"total": counts})
     for extra in step.get("events", []):
         emit(extra)
+    for _ in range(step.get("drip", 0)):
+        note("item/agentMessage/delta", delta="x")
+        time.sleep(step.get("every", 0.5))
     for _ in range(step.get("lookups", 0)):
         note("rawResponseItem/completed", item={"type": "custom_tool_call"})
         note("rawResponse/completed")

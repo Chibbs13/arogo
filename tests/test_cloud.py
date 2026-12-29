@@ -9,6 +9,7 @@ from importlib.resources import files
 
 import httpx2 as httpx
 import pytest
+from cloud_stream import streamed
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -123,7 +124,7 @@ def cloud_engine(request, store):
 
     def handler(req):
         requests.append(req)
-        return httpx.Response(200, json=raw_response(provider, tool=len(requests) == 1))
+        return streamed(provider, raw_response(provider, tool=len(requests) == 1))
 
     client = httpx.AsyncClient(
         transport=httpx.MockTransport(handler), headers={"Authorization": "Bearer TEST_ONLY"}
@@ -333,7 +334,7 @@ def test_failure_usage_is_settled_or_held_honestly(cloud_engine, failure):
         if failure == "tool_denied":
             items = raw["output" if provider == "openai" else "content"]
             items[0]["name"] = "delete_files"
-        return httpx.Response(200, json=raw)
+        return streamed(provider, raw)
 
     engine.providers[provider].client._transport = httpx.MockTransport(handler)
     with pytest.raises(ArogoError) as caught:
@@ -392,7 +393,7 @@ def test_host_configuration_does_not_discover_or_assume_models(tmp_path, monkeyp
 
 def test_operator_api_requires_exact_approval_and_keeps_text_default(tmp_path):
     client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=raw_response("openai")))
+        transport=httpx.MockTransport(lambda _: streamed("openai", raw_response("openai")))
     )
     provider = CloudProvider("openai", [model()], client)
     with TestClient(
@@ -553,7 +554,7 @@ def test_signed_continuation_is_preserved_only_within_its_run(cloud_engine):
         raw = raw_response(provider, tool=len(requests) == 1)
         if len(requests) == 1:
             raw["output" if provider == "openai" else "content"].insert(0, state)
-        return httpx.Response(200, json=raw)
+        return streamed(provider, raw)
 
     engine.providers[provider].client._transport = httpx.MockTransport(handler)
     asyncio.run(engine.send("pip", "add numbers"))
@@ -696,7 +697,7 @@ def test_unapproved_openai_billing_cannot_settle_as_free(store, problem):
             raw["service_tier"] = "priority"
         else:
             raw["prompt_cache_options"] = {"ttl": "12h"}
-        return httpx.Response(200, json=raw)
+        return streamed("openai", raw)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     engine = Engine(
@@ -722,7 +723,7 @@ def test_enabled_transport_is_secure_and_configuration_never_sends_on_startup(
 
     def handler(request):
         calls.append(request)
-        return httpx.Response(200, json=raw_response("openai"))
+        return streamed("openai", raw_response("openai"))
 
     def client(**options):
         kwargs.append(options)

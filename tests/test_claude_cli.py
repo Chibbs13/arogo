@@ -287,7 +287,7 @@ def test_stop_and_timeout_end_the_whole_process_tree(claude_engine, fake, monkey
     consent(claude_engine)
     pids = fake.folder / "pids"
     if how == "timeout":
-        monkeypatch.setattr("arogo.subscription_cli.TURN_SECONDS", 3)
+        monkeypatch.setattr("arogo.streaming.START_SECONDS", 3)
 
     async def scenario():
         await fake.provider.verified("haiku")
