@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #22 (`22b074e`). Updated 2026-12-28.
+`main` includes PR #23 (`192f421`). Updated 2026-12-28.
 
 ## Direction (accepted 2026-12-21)
 
@@ -79,13 +79,13 @@ from schema 12 to 13 on 2026-12-28: all 25 tables identical to the backup, integ
 
 The third and last fix, audit finding 7. `read_catalog` finds any agent by ID or name, pages past 20 and
 reports exact counts. No schema change. A final review of all eight findings on `22b074e` found no regressions;
-the defects it left are in the current milestone.
+the defects it left were fixed in milestone 1.
 
 ## Authoritative roadmap (operator decision, 2026-12-28)
 
 This replaces every earlier order. Do not expand or reorder it without the operator's approval.
 
-1. **Known defect cleanup and the adaptive learning keyword fix.**
+1. **Known defect cleanup and the adaptive learning keyword fix.** Complete, 2026-12-28.
 2. **Portable installation, automatic backups and onboarding.**
 3. **Internal technical pilot.**
 4. **Sequential and coordinated parallel delegation.**
@@ -107,9 +107,10 @@ Milestones 4 and 5 each need an approved contract before code, and reuse the eng
 workspaces, permissions, verification and receipts; no second orchestration engine. The mockups stay outside
 this repository; the operator has them.
 
-## Current: milestone 1 (branch `known-defects`, in review)
+## Milestone 1: complete (PR #23, merged 2026-12-28, `192f421`)
 
-Acceptance: each fix has a test that failed first; lessons are rerun on the local model; all suites pass.
+Each fix had a test that failed first, all 18 live lesson cases passed on the local model, and CI on `main` is
+green. After the restart the real database was identical to its backup.
 
 - A reply that changed files without the operator's check always says so. Running some other program no
   longer hides it. `executed_after_change` is gone.
@@ -125,7 +126,7 @@ not paged; changed tests are recognised by file name; agent search misses names 
 
 ## Exact next actions, in order
 
-1. The operator reviews the milestone 1 pull request. Milestone 2 starts only after approval.
+1. The operator reviews the milestone 2 plan. No milestone 2 code before approval.
 2. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
 3. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
    model's load time. The operator can raise it to 120 seconds in that agent's settings.
@@ -143,7 +144,8 @@ migration 011. All suites were rerun on PR #17: Windows 646 passed, 15 skipped; 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 13. Backups: `.local/backup/before-pr22-schema-13/` (current), `.local/backup/before-lifecycle-schema-12/`,
+database is at schema 13. Backups: `.local/backup/before-pr23-schema-13/` (current),
+`.local/backup/before-pr22-schema-13/`, `.local/backup/before-lifecycle-schema-12/`,
 `.local/backup/after-pr19-schema-12/`, `.local/backup/before-handoffs-schema-11/`,
 `.local/backup/after-pr17-merge/` and `.local/backup/before-learning-schema-10/`. Develop branches in a separate Git worktree: the running
 app serves its interface from this checkout, and restarting it from a branch would migrate the real
