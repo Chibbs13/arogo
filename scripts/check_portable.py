@@ -47,6 +47,7 @@ def main(archive: Path) -> None:
             "TEMP": temporary,
             "TMP": temporary,
             "AROGO_OLLAMA_URL": "http://127.0.0.1:9",
+            "AROGO_CODEX_PATH": "",  # Never a real program on the computer running this.
             "BROWSER": f'"{python}" "{recorder.as_posix()}" "{opened.as_posix()}" "%s"',
         }
         installed = local / "Programs/Arogo"
@@ -115,11 +116,17 @@ def main(archive: Path) -> None:
             assert request("/", code)[0] == 200
             agents = [agent["id"] for agent in json.loads(request("/agents", code)[1])]
             health = json.loads(request("/health", code)[1])
-            assert agents == ["arogo", "pip"] and health["providers"] == ["deterministic"], health
+            assert agents == ["arogo", "pip"], agents
+            assert health["providers"] == ["deterministic", "codex"], health  # Offered only.
             assert health["provider_error"]["code"] == "provider_not_chosen"
             status, body = request("/agents/arogo/messages", code, {"content": "Hello"})
             assert status == 503 and b"provider_not_chosen" in body, body
             assert request("/agents/pip/messages", code, {"content": "Hello"})[0] == 200
+            # Setup works with nothing installed: keys can be kept, and Ollama is only looked for.
+            assert json.loads(request("/cloud-keys", code)[1])["storage"] is True
+            assert json.loads(request("/local-setup", code)[1])["running"] is False
+            plan = json.loads(request("/subscriptions/codex", code)[1])
+            assert plan["installed"] is False, plan
             history = request("/agents/pip/messages", code)
             for _ in range(80):
                 if opened.exists():

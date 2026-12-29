@@ -390,7 +390,15 @@ def test_program_lookup_and_environment_are_explicit(tmp_path, monkeypatch):
     monkeypatch.delenv("AROGO_CLAUDE_PATH")
     monkeypatch.setenv("PATH", "." + os.pathsep + str(tmp_path))
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("arogo.cli_process._registered_path", lambda: [".", "relative"])
     assert find("claude") is None
+    # A program installed while Arogo is open is found without restarting it.
+    program = tmp_path / "new" / ("claude.exe" if os.name == "nt" else "claude")
+    program.parent.mkdir()
+    program.write_text("")
+    program.chmod(0o755)
+    monkeypatch.setattr("arogo.cli_process._registered_path", lambda: [str(program.parent)])
+    assert find("claude") == str(program)
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     assert "OPENAI_API_KEY" not in environment()
 

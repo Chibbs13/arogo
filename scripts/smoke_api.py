@@ -27,6 +27,7 @@ def server(db_path: Path, port: int, model: str | None = None):
     env = {key: value for key, value in os.environ.items() if key not in excluded}
     env["AROGO_DB_PATH"] = str(db_path)
     env["AROGO_OPERATOR_TOKEN"] = TEST_TOKEN
+    env["AROGO_SUBSCRIPTIONS"] = ""
     if model is not None:
         env["AROGO_OLLAMA_MODEL"] = model
     process = subprocess.Popen(

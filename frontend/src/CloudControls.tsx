@@ -37,7 +37,7 @@ export default function CloudControls({ agent, spending, onSaved }: {
       {grant?.active ? <p>Authorized: {grant.provider} / {grant.model}, up to ${agent.limits.max_cost_usd} per run.
         {grant.profile_digest !== spending.profiles[agent.id] && ' Configuration changed; renewed approval is required.'}
         <button type="button" disabled={pending} onClick={() => { void act(`/agents/${encodeURIComponent(agent.id)}/cloud-authorization`, undefined, 'DELETE'); }}>Revoke cloud authorization</button></p> : <p>No cloud authorization for {agent.name}.</p>}
-      {!spending.models.length ? <p>No cloud adapters are configured. API keys alone cannot enable spending.</p> : <fieldset disabled={pending}>
+      {!spending.models.length ? <p>No cloud provider is set up. Add an API key under Providers.</p> : <fieldset disabled={pending}>
         <legend>Authorize {agent.name}</legend>
         <label htmlFor={`cloud-model-${agent.id}`}>Cloud model</label><select id={`cloud-model-${agent.id}`} value={choice} onChange={e => { setChoice(e.target.value); setConsent(null); }}>
           <option value="">Choose a provider and model</option>

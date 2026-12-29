@@ -18,7 +18,7 @@ MODEL = "qwen3.5:9b-q4_K_M"
 
 @pytest.fixture(autouse=True)
 def nothing_configured(monkeypatch):
-    for name in ("AROGO_OLLAMA_MODEL", "AROGO_SUBSCRIPTIONS", "AROGO_CLOUD_MODELS_PATH"):
+    for name in ("AROGO_OLLAMA_MODEL", "AROGO_CLOUD_MODELS_PATH"):
         monkeypatch.delenv(name, raising=False)
 
     def refuse(request):

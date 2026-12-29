@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { errorText, request } from './api';
+import Folder from './Folder';
 import type { Agent, ToolCatalog, ToolDefinition, ToolGrant, ToolProposal } from './api';
 
 type Level = 'read' | 'write' | 'execute';
@@ -125,6 +126,7 @@ export default function Capabilities({ agent, catalog, onSaved }: { agent: Agent
   const [readOnly, setReadOnly] = useState(true);
   const [approved, setApproved] = useState(false);
   const [mcp, setMcp] = useState('');
+  const [sharing, setSharing] = useState(false);
   const lock = useRef(false);
   const tool = catalog?.tools.find(t => t.name === toolId);
   const scopes = catalog?.resources.filter(r => r.active && r.kind === tool?.resource_kind && (!tool.resource_id || r.id === tool.resource_id)) ?? [];
@@ -159,6 +161,8 @@ export default function Capabilities({ agent, catalog, onSaved }: { agent: Agent
         {(grant || definition?.assignable) && <button className="quiet" disabled={pending} onClick={() => { void act(() => request(`/agents/${encodeURIComponent(agent.id)}/tools/${encodeURIComponent(name)}`, undefined, 'DELETE'), 'Permission revoked.'); }}>Revoke {name}</button>}
       </li>;
     })}</ul>
+    {agent.id !== 'arogo' && <details onToggle={event => setSharing(event.currentTarget.open)}><summary>Share a folder</summary>
+      {sharing && <Folder agent={agent} onSaved={onSaved} />}</details>}
     <WorkspaceAccessForm agent={agent} catalog={catalog} pending={pending} act={(action, success) => { void act(action, success); }} />
     <details><summary>Propose an additional capability</summary>
       <label>Tool<select aria-label="Capability tool" value={toolId} onChange={event => { setToolId(event.target.value); setScope([]); }}>

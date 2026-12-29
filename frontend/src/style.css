@@ -124,6 +124,34 @@ h1, h2, h3, p { margin: 0; }
 .provider-notice button { color: var(--accent); text-decoration: underline; }
 .profile-panel dl > dd > select, .subscription-model select { display: block; width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); color: var(--ink); font: inherit; }
 .subscription-model .cloud-consent { display: block; margin: 10px 0; }
+.setup { max-width: 560px; margin: 0 auto; padding: 48px 24px; display: flex; flex-direction: column; align-items: center; text-align: center; font-size: 14px; line-height: 1.6; }
+.setup h2 { font-family: Georgia, 'Times New Roman', serif; font-weight: 400; font-size: 32px; letter-spacing: -.6px; margin: 18px 0 8px; }
+.setup-lead { color: var(--muted); }
+.setup-choices { display: grid; gap: 12px; width: 100%; margin: 24px 0 12px; }
+.setup-choices button { text-align: left; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.setup-choices button:hover { border-color: var(--accent); }
+.setup-choices strong, .setup-choices span { display: block; }
+.setup-choices strong { font-size: 15px; font-weight: 600; margin-bottom: 3px; }
+.setup-choices span { color: var(--muted); font-size: 13px; }
+.setup-step { width: 100%; text-align: left; margin: 20px 0 8px; padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.setup-step h3 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
+.setup-step p, .setup-step ol, .folder-form ol, .provider-card ol { margin: 10px 0; }
+.setup-step ol, .folder-form ol, .provider-card ol { padding-left: 20px; }
+.setup-step label, .folder-form label, .provider-card form label, .proposal-consent label { display: block; margin: 12px 0; }
+.setup-step select, .setup-step input:not([type="checkbox"]), .folder-form input:not([type]), .provider-card form input, .proposal-consent input:not([type="checkbox"]) { display: block; width: 100%; margin-top: 5px; padding: 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--ink); font: inherit; }
+.setup a, .provider-card a { color: var(--accent); }
+.setup progress { width: 100%; accent-color: var(--accent); }
+.setup details, .share-folder { margin-top: 14px; }
+.setup summary, .share-folder summary { cursor: pointer; color: var(--muted); }
+.folder-form { text-align: left; font-size: 13px; line-height: 1.6; }
+.folder-form fieldset { margin: 12px 0; padding: 0; border: 0; min-width: 0; }
+.folder-form legend { font-weight: 600; padding: 0; }
+.folder-form fieldset label { margin: 6px 0; }
+.folder-form small, .proposal-consent small { display: block; color: var(--muted); }
+.folder-form strong { overflow-wrap: anywhere; }
+.share-folder { width: 100%; max-width: 440px; }
+.copy-command { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.copy-command code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 8px; border-radius: 6px; background: var(--user); font-size: 12px; }
 .operator-login { max-width: 420px; margin: 12vh auto; padding: 24px; }
 .operator-login label, .operator-login input { display: block; width: 100%; margin: 12px 0; }
 .operator-login input { padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); }

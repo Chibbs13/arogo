@@ -5,7 +5,22 @@ and Anthropic Messages use the same engine and tool registry. No cloud discovery
 token-counting call, retry, fallback or paid automatic routing runs in the background.
 No credentials were provisioned and no live cloud calls were made to verify this phase.
 
+## Setup inside Arogo (Windows)
+
+Choose **An API key** on the first screen or **Providers → API keys**. The key goes to Windows Credential Manager
+under your account (`Arogo/<provider>-api-key`) and nowhere else: not the database, backups, logs, files or the page.
+If Credential Manager is unavailable the key is refused. A key in the environment is not used by itself, because
+other programs set the same variables. Removing a key withdraws every approval for that provider.
+
+The models offered are in `src/arogo/cloud_models.json`: official standard prices read on 2026-12-29, for prompts
+under the providers' long-prompt thresholds, expiring on 2027-04-01. After that date they are refused until an update
+reviews them. A key is not tested when saved; its first use is the first real request. No live request was made
+to verify this. If a long reply has to drop its oldest messages midway, Claude models can reject the next step
+because their earlier thinking no longer matches; the reply then fails visibly and nothing is retried.
+
 ## Host configuration
+
+This still works and takes precedence, provider by provider.
 
 Only configure this after separately authorizing an API account and paid use.
 Consumer subscriptions do not establish API access. Keep keys and personal model
@@ -86,7 +101,8 @@ under **Model** to use it. **Profile model** and **Automatic (local)** retain lo
 behavior. Cloud failures stop visibly; nothing retries or silently changes providers.
 Revoke blocks subsequent cloud requests, including a tool-result continuation.
 It cannot undo a dispatched request. Switching to local remains possible when funds
-are held or exhausted. Agents created by Arogo always start free, with $0 run caps.
+are held or exhausted. New agents always start with a $0 run cap. One proposed on an outside
+provider can send nothing until you approve it, on its proposal or later.
 
 The loopback/same-origin API has the application's existing same-user trust boundary,
 not authentication or protection against a malicious process running as that user.

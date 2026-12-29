@@ -12,16 +12,23 @@ Install
 You need no administrator rights, no Python and no AI model to install or open Arogo.
 Next time, open Arogo from the Start menu.
 
-Choose a model
---------------
-Arogo opens without a model, but it cannot reply until you choose one. Pip, the offline
-demonstration, always works. In this version a model is chosen when Arogo starts; the
-next version will let you do it inside Arogo. In a Command Prompt:
+Choose how Arogo thinks
+-----------------------
+Arogo asks this on its first screen. Pick one; you can change it later under Providers.
 
-  "%LOCALAPPDATA%\Programs\Arogo\Start Arogo.cmd" --model MODEL
+  On this computer   Private and free, best with a strong graphics card. Needs Ollama and a
+                     6.6 GB download, which starts only if you agree.
+  My ChatGPT plan    Uses a plan you already pay for, through OpenAI's free Codex program.
+  An API key         Your own OpenAI or Anthropic key, up to a limit you set. The key is
+                     kept in Windows Credential Manager.
 
-MODEL is a model you already installed with Ollama (https://ollama.com). Arogo remembers
-it. Arogo never downloads a model or uses an outside provider by itself.
+Nothing is sent, downloaded or paid for until you say so. Each new agent asks separately
+before it uses your plan or key.
+
+Files and programs
+------------------
+Open an agent and choose "Share a folder" to let it work with files there and nowhere else.
+Running programs also needs WSL, a free part of Windows. Arogo shows you the steps.
 
 Your data
 ---------
@@ -43,4 +50,4 @@ Remove
 ------
 Close Arogo, then delete %LOCALAPPDATA%\Programs\Arogo and the Arogo entry in the Start
 menu. To also delete your agents, history, backups and provider sign-ins, delete
-%LOCALAPPDATA%\Arogo.
+%LOCALAPPDATA%\Arogo. Remove API keys under Providers first, or in Windows Credential Manager.

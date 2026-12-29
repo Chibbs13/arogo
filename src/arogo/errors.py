@@ -22,6 +22,6 @@ def reject(code, message, *, recoverable=False):
 def provider_not_chosen() -> ArogoError:
     return ArogoError(
         "provider_not_chosen",
-        "Arogo has no model yet, so it cannot reply. See “Choose a model” in the read me.",
+        "Arogo has no model yet, so it cannot reply. Choose one under Providers.",
         503,
     )

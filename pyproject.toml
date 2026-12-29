@@ -27,7 +27,7 @@ voice = ["vosk==0.3.45"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-arogo = ["demo.json", "migrations/*.sql", "web/index.html", "web/assets/*"]
+arogo = ["demo.json", "cloud_models.json", "migrations/*.sql", "web/index.html", "web/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

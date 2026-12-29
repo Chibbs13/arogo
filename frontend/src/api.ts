@@ -108,7 +108,15 @@ export interface SkillAssignment {
 }
 export interface SkillCatalog { revisions: SkillRevision[]; assignments: SkillAssignment[] }
 export type SubscriptionId = 'claude' | 'codex';
-export type ProviderId = 'openai' | 'anthropic' | SubscriptionId;
+export type CloudId = 'openai' | 'anthropic';
+export type ProviderId = CloudId | SubscriptionId;
+// Where a key is, never any part of it: set up outside Arogo, saved in Arogo, or absent.
+export interface CloudKeys { storage: boolean; providers: Record<CloudId, 'host' | 'saved' | null> }
+export interface LocalSetup {
+  running: boolean; models: { model: string; size_bytes: number }[]; memory_bytes: number | null;
+  recommended: { model: string; size_bytes: number; installed: boolean };
+  download: { state: 'downloading' | 'done' | 'failed'; completed: number; error: string | null } | null;
+}
 export interface SubscriptionStatus {
   installed: boolean; safety_check: 'passed' | 'failed' | null;
   account: { connected: boolean; method: string; plan: string | null } | null;

@@ -279,6 +279,96 @@ def stand_ins(directory: Path) -> dict:
     return result
 
 
+def new_installation(directory: Path) -> None:
+    """A new installation whose surroundings the browser test controls: Ollama runs while the
+    `ollama` file exists and lists the models named in it. Nothing real is reached or changed."""
+    from arogo import api, credentials
+
+    keys = {}
+
+    class Vault:
+        CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE = 1, 2
+
+        class error(Exception):
+            winerror = 1168
+
+        def CredRead(self, target, kind):
+            if target not in keys:
+                raise self.error()
+            return {"CredentialBlob": keys[target].encode("utf-16-le")}
+
+        def CredWrite(self, credential):
+            keys[credential["TargetName"]] = credential["CredentialBlob"]
+
+        def CredDelete(self, target, kind):
+            del keys[target]
+
+    vault, installed = Vault(), directory / "ollama"
+    credentials._store = lambda: (vault, vault.error)
+
+    async def pull():
+        for done in (1, 3, 6):
+            event = {"digest": "a", "total": 6_600_000_000, "completed": done * 10**9}
+            yield json.dumps(event).encode() + b"\n"
+            await asyncio.sleep(0.6)
+        installed.write_text("qwen3.5:9b-q4_K_M")
+        yield b'{"status": "success"}'
+
+    def cloud(request):
+        """OpenAI's reply format: Arogo creates Moss, then both answer in one sentence."""
+        body = json.loads(request.content)
+        arogo = body["instructions"].startswith("Arogo\n")
+        text = {"type": "output_text", "text": "Here is Moss." if arogo else "Hello from Moss."}
+        output = [{"type": "message", "content": [text]}]
+        if arogo and body["input"][-1].get("type") != "function_call_output":
+            moss = {"id": "moss", "name": "Moss", "purpose": "Write.", "personality": "Calm."}
+            moss |= {"instructions": "Write clearly.", "provider": "none", "model": "none"}
+            call = {"type": "function_call", "call_id": "c1", "name": "create_agent"}
+            output = [call | {"arguments": json.dumps({"config": moss})}]
+        usage = {"input_tokens": 1000, "output_tokens": 100}
+        usage["input_tokens_details"] = {"cached_tokens": 0, "cache_write_tokens": 0}
+        reply = {"id": "r", "model": body["model"], "status": "completed", "output": output}
+        return httpx.Response(200, json=reply | {"usage": usage})
+
+    def serve(request):
+        if request.url.host == "api.openai.com":
+            return cloud(request)
+        if request.url.host != "127.0.0.1" or not installed.exists():
+            raise httpx.ConnectError("Not reachable in tests", request=request)
+        if request.url.path == "/api/pull":
+            return httpx.Response(200, content=pull())
+        if request.url.path == "/api/tags":
+            names = [
+                {"name": n, "size": 6_600_000_000, "digest": "d"}
+                for n in installed.read_text().split()
+            ]
+            return httpx.Response(200, json={"models": names})
+        return httpx.Response(
+            200,
+            json={
+                "details": {"format": "gguf"},
+                "model_info": {"general.architecture": "q", "q.context_length": 32768},
+                "capabilities": ["completion", "tools"],
+            },
+        )
+
+    client = httpx.AsyncClient
+    api.httpx.AsyncClient = lambda **kw: client(transport=httpx.MockTransport(serve), **kw)
+    codex = stand_ins(directory)["codex"]
+    api.SUBSCRIPTIONS["codex"] = lambda: codex
+    home = directory / "home"
+    home.mkdir(exist_ok=True)
+    Path.home = lambda: home
+
+    async def missing(self, *args):
+        return "wsl"
+
+    async def refused(self):
+        return {"available": False, "reason": "WSL is not installed."}
+
+    ExecutionBackend.diagnose, ExecutionBackend.verify = missing, refused
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path, required=True)
@@ -290,6 +380,7 @@ def main():
     parser.add_argument("--cloud-test", action="store_true")
     parser.add_argument("--evidence", action="store_true")
     parser.add_argument("--subscription-test", action="store_true")
+    parser.add_argument("--onboarding", action="store_true")
     args = parser.parse_args()
     providers = {"deterministic": BrowserProvider(args.unavailable)}
     if args.cloud_test:
@@ -356,10 +447,12 @@ def main():
         return None  # Browser tests never launch WSL; execution stays disabled.
 
     ExecutionBackend.startup_check = no_probe
+    if args.onboarding:
+        new_installation(args.db.parent)
     app = create_app(
         args.db,
-        providers=providers,
-        master=master_config("deterministic", "deterministic-v1"),
+        providers=None if args.onboarding else providers,
+        master=None if args.onboarding else master_config("deterministic", "deterministic-v1"),
         speech=BrowserSpeech(None) if args.speech_test else None,
     )
     if args.evidence and not args.db.exists():

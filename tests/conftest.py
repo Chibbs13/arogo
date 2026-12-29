@@ -22,6 +22,7 @@ def operator_client(monkeypatch):
     Auth tests pass explicit constructor headers={} to exercise unauthenticated access.
     """
     monkeypatch.setenv("AROGO_OPERATOR_TOKEN", TEST_TOKEN)
+    monkeypatch.setenv("AROGO_SUBSCRIPTIONS", "")  # Never the developer's own programs.
     original = TestClient.__init__
 
     def init(self, *args, headers=None, **kwargs):
@@ -92,3 +93,35 @@ def store(tmp_path, config):
 @pytest.fixture
 def engine(store):
     return Engine(store, {"deterministic": DeterministicProvider()}, default_registry())
+
+
+class Vault:
+    """Windows Credential Manager's interface over a dictionary, so no test touches the real one."""
+
+    CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE = 1, 2
+
+    class error(Exception):
+        def __init__(self, winerror):
+            self.winerror = winerror
+
+    def __init__(self):
+        self.saved = {}
+
+    def CredRead(self, target, kind):
+        if target not in self.saved:
+            raise self.error(1168)
+        return {"CredentialBlob": self.saved[target].encode("utf-16-le")}
+
+    def CredWrite(self, credential):
+        self.saved[credential["TargetName"]] = credential["CredentialBlob"]
+
+    def CredDelete(self, target, kind):
+        if self.saved.pop(target, None) is None:
+            raise self.error(1168)
+
+
+@pytest.fixture(autouse=True)
+def vault(monkeypatch):
+    fake = Vault()
+    monkeypatch.setattr("arogo.credentials._store", lambda: (fake, fake.error))
+    return fake

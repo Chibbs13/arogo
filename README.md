@@ -9,12 +9,13 @@ light and dark themes, and a compact agent sidebar. **Arogo**, the conversationa
 master, proposes specialist agents and can propose handing one task to an existing one.
 A user reviews and approves the exact proposal before an agent or permission is
 activated. Specialists share the same engine and have independent persistent chats.
-Local Ollama inference remains the default. An agent can instead use your own ChatGPT
-subscription through the official Codex program, connected under **Providers** and approved
-per agent. The same support exists for Claude Code but is off by default and only for the
+On first start Arogo asks how it should think: with a local Ollama model, your own ChatGPT
+subscription through the official Codex program, or your own OpenAI or Anthropic API key. None is
+required to open it, none is chosen for you, and each agent needs its own approval before anything is
+sent outside this computer. The same support exists for Claude Code but is off by default and only for the
 operator's personal use: it is not offered to other Arogo users unless Anthropic confirms that is
-allowed (see [provider terms](docs/provider-plan.md#5-provider-terms-read-2026-12-23)). Optional OpenAI and Anthropic API inference requires host configuration, explicit context authorization, a cumulative budget,
-a per-run limit and explicit model selection. Both spending limits default to **$0**.
+allowed (see [provider terms](docs/provider-plan.md#5-provider-terms-read-2026-12-23)). API use needs a key, which Arogo keeps only in Windows Credential Manager, explicit
+context authorization, a cumulative budget, a per-run limit and explicit model selection. Both spending limits default to **$0**.
 Pip's deterministic offline demonstration remains available without a model.
 Automatic selection stays local. There are no agent teams, task chains, scheduling or desktop packaging.
 
@@ -86,7 +87,11 @@ python -m arogo --model qwen3.5:9b-q4_K_M
 ```
 
 Later starts can leave out `--model`: Arogo keeps the model it has. Without any model it still opens and Pip works,
-but Arogo cannot reply until you choose one. It never picks a provider itself.
+but Arogo cannot reply until you choose one on its first screen, later under **Providers**. It never picks a
+provider itself.
+
+To let an agent work with files, open it and choose **Share a folder**: one confirmation covers the folder and what
+the agent may do there. Running programs also needs WSL; Arogo shows the missing step and never installs anything.
 
 Open **http://127.0.0.1:8000**, unlock with the console code, and say “Create a mathematics tutor named Euclid.” Review
 the proposed identity, purpose, model and tools; expand **Full configuration** to
