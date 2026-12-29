@@ -198,7 +198,9 @@ def test_search_and_complete_file_pagination(engine, workspace):
             engine, "file_read", {"workspace": "work", "path": "lesson.txt", "offset": offset}
         )
         content += result["text"]
-        offset = result["next_offset"]
+        following = result["next_offset"]
+        assert following is None or following > offset  # Always onward, so this loop ends.
+        offset = following
     assert content == directory.joinpath("lesson.txt").read_text()
 
 

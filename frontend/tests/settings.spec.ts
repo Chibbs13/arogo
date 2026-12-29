@@ -60,6 +60,24 @@ test('unlocking a tab left open across an update loads the current interface', a
   } finally { await server.close(); }
 });
 
+test('running a program is not a check: the warning stays until your check runs', async ({ page }) => {
+  const server = await startServer(undefined, false, false, false, false, true);
+  try {
+    // What the backend reports when any program, even `ls` elsewhere, ran after the change.
+    await page.route('**/agents/pip/messages*', async route => {
+      const response = await route.fetch();
+      const rows = await response.json() as { run_evidence: { verification: object | null } }[];
+      await route.fulfill({ response, json: rows.map(row => ({ ...row, run_evidence: { ...row.run_evidence, executed_after_change: true } })) });
+    });
+    await page.goto(server.url);
+    await page.getByLabel('Operator code').fill(token);
+    await page.getByRole('button', { name: 'Unlock Arogo' }).click();
+    const unverified = page.locator('.message-agent').filter({ hasText: 'All tests pass.' });
+    await expect(unverified.locator('.evidence-note')).toHaveText('Files changed, but no check ran on them. Claims in this reply are not verified.');
+    await page.unrouteAll({ behavior: 'wait' });
+  } finally { await server.close(); }
+});
+
 test('answers show what actually ran, not what the model claimed', async ({ page }) => {
   const server = await startServer(undefined, false, false, false, false, true);
   try {
@@ -67,7 +85,7 @@ test('answers show what actually ran, not what the model claimed', async ({ page
     await page.getByLabel('Operator code').fill(token);
     await page.getByRole('button', { name: 'Unlock Arogo' }).click();
     const unverified = page.locator('.message-agent').filter({ hasText: 'All tests pass.' });
-    await expect(unverified.locator('.evidence-note')).toHaveText('Changed files were not run or tested in this reply.');
+    await expect(unverified.locator('.evidence-note')).toHaveText('Files changed, but no check ran on them. Claims in this reply are not verified.');
     const verified = page.locator('.message-agent').filter({ hasText: 'Fixed the area function.' });
     await expect(verified.locator('.evidence-note.passed summary')).toHaveText('Checked with python3 -m unittest: passed.');
     await expect(page.locator('.message-agent')).toHaveCount(2);  // Tool-call steps are not answers.

@@ -66,7 +66,7 @@ export interface HistoryRow {
 // `passed` is only the command's own result. `verdict` is the backend's one answer to whether it verifies the work.
 export type Verdict = 'passed' | 'failed' | 'outdated' | 'not_run' | 'unchecked' | 'outside' | 'altered';
 export interface RunEvidence {
-  changed_files: boolean; executed_after_change: boolean;
+  changed_files: boolean;
   verification: { command: string | null; workspace: string | null; passed: boolean; return_code: number | null; output: string;
     verdict: Verdict; altered: string[]; unchecked: string[] } | null;
   files: { workspace: string | null; path: string }[]; omitted_files: number;

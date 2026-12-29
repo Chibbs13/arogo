@@ -100,7 +100,7 @@ def test_failed_verification_returns_to_the_model_until_it_passes(engine, store)
     assert [r["call_id"][:7] for r in receipts if r["tool"] == "execution_run"] == ["verify-"] * 2
     evidence = result["run"]["evidence"]
     assert evidence["verification"]["passed"] and evidence["verification"]["return_code"] == 0
-    assert evidence["changed_files"] and evidence["executed_after_change"]
+    assert evidence["changed_files"]
 
 
 def test_a_pass_ends_the_reply_without_another_model_call(engine, store):
@@ -124,7 +124,6 @@ def test_no_change_means_no_verification(engine, store):
     result = asyncio.run(engine.send("pip", "Just answer"))
     assert runs == [] and result["run"]["evidence"] == {
         "changed_files": False,
-        "executed_after_change": False,
         "verification": None,
         "files": [],
         "omitted_files": 0,
@@ -184,7 +183,6 @@ def test_unverified_changes_are_reported_from_receipts(engine, store):
     result = asyncio.run(engine.send("pip", "Fix it"))
     assert result["run"]["evidence"] == {
         "changed_files": True,
-        "executed_after_change": False,
         "verification": None,
         "files": [],
         "omitted_files": 0,
@@ -302,14 +300,15 @@ def test_files_published_by_an_execution_count_as_unchecked_changes():
     tested = receipt("c2", "execute", {"return_code": 0, "changed_files": []})
     assert evidence([wrote]) | {"verification": None} == {
         "changed_files": True,
-        "executed_after_change": False,
         "verification": None,
         "files": [{"workspace": None, "path": "a.py"}],
         "omitted_files": 0,
         "changed_workspaces": ["unknown"],
         "outside": [],
     }
-    assert evidence([wrote, tested])["executed_after_change"]
+    # A program that ran afterwards, whatever it was, is not the operator's check.
+    assert evidence([wrote, tested])["changed_workspaces"] == ["unknown"]
+    assert evidence([wrote, tested])["verification"] is None
     # The operator's own check never invalidates itself, even if it wrote files.
     check = receipt(
         "verify-1",

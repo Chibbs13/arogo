@@ -150,7 +150,7 @@ def evidence(receipts, earlier=(), task=None) -> dict:
     """What a run actually did, from its receipts in order; never from the model's text.
     `earlier` holds the receipts of the attempts it revises: their changes remain.
     `task` is the approval digest of the workspace its task named, if any."""
-    changed = executed = False
+    changed = False
     verification = checked = None
     files = {}  # Changed workspace files, in order, for the operator to review.
     for receipt in receipts:
@@ -162,15 +162,14 @@ def evidence(receipts, earlier=(), task=None) -> dict:
         if receipt["tool"] in FILE_WRITERS and isinstance(arguments.get("path"), str):
             files[(arguments.get("workspace"), arguments["path"])] = None
         if receipt["effects"] == "local_write":
-            changed, executed = True, False
+            changed = True
             if verification:
                 verification["current"] = False  # Files changed after the last check.
         elif receipt["effects"] == "execute" and receipt["status"] == "succeeded":
-            executed = True
             published = [] if receipt["call_id"].startswith(VERIFY) else published_files(receipt)
             files.update(dict.fromkeys((arguments.get("workspace"), p) for p in published))
-            if published:  # The program wrote files; nothing has run against them since.
-                changed, executed = True, False
+            if published:  # The program wrote files; no check has run against them since.
+                changed = True
                 if verification:
                     verification["current"] = False
         if receipt["call_id"].startswith(VERIFY):
@@ -206,7 +205,6 @@ def evidence(receipts, earlier=(), task=None) -> dict:
         verification["conclusive"] = verdict(verification | {"passed": True}, outside) == "passed"
     return {
         "changed_files": changed,
-        "executed_after_change": executed,
         "verification": verification,
         # A shortened list for display; everything above and below used every receipt.
         "files": [{"workspace": w, "path": p} for w, p in list(files)[:20]],
