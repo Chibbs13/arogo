@@ -124,6 +124,7 @@ def test_the_launcher_starts_without_a_model(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AROGO_DB_PATH", str(tmp_path / "a.sqlite3"))
     monkeypatch.setattr(sys, "argv", ["arogo", "--port", "18619"])
     monkeypatch.setattr(launcher.Path, "is_file", lambda self: True)
+    monkeypatch.setattr(launcher, "create_app", lambda: None)  # The interface may be unbuilt.
     monkeypatch.setattr(launcher, "refuse_second_server", lambda port, database: None)
     monkeypatch.setattr(launcher.uvicorn, "run", lambda app, **kw: ran.append(kw["port"]))
     launcher.main()
