@@ -51,9 +51,17 @@ path or Python environment is missing. `.env.example` is documentation, not a
 configuration file automatically loaded by Arogo. See the
 [startup verification](docs/startup-verification.md) for the diagnosed failure.
 
+## Install on another Windows PC
+
+`python scripts/build_portable.py` (on Windows, after the interface build) writes `dist/Arogo-<version>-windows.zip`.
+It contains Python, the dependencies and the interface, so the other PC needs none of them, nor Ollama, a model or
+administrator rights. Extract it and run **Install Arogo**; [Read me](portable/Read%20me.txt) has the steps for the
+user. `python scripts/check_portable.py <zip>` installs and uses it in a temporary Windows profile. The build is for
+private testing: it is not signed or published.
+
 ## New installation and general launch
 
-Requires Python 3.12+, Node.js 22.12+ and local Ollama with an installed tool-capable
+Requires Python 3.12+ and Node.js 22.12+. To use a local model, also install Ollama and a tool-capable
 model. Use native Windows Python and Node when Ollama runs on Windows loopback.
 From the repository root:
 
@@ -76,6 +84,9 @@ the application with one command:
 ```sh
 python -m arogo --model qwen3.5:9b-q4_K_M
 ```
+
+Later starts can leave out `--model`: Arogo keeps the model it has. Without any model it still opens and Pip works,
+but Arogo cannot reply until you choose one. It never picks a provider itself.
 
 Open **http://127.0.0.1:8000**, unlock with the console code, and say “Create a mathematics tutor named Euclid.” Review
 the proposed identity, purpose, model and tools; expand **Full configuration** to

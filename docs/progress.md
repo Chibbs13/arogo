@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #24. Updated 2026-12-28.
+`main` includes PR #25. Updated 2026-12-29.
 
 ## Direction (accepted 2026-12-21)
 
@@ -117,11 +117,15 @@ this repository; the operator has them.
 
 Plan approved 2026-12-28, as three pull requests, each reviewed before the next starts:
 
-1. **Automatic backups** (branch `automatic-backups`, in review). Verified copies before every upgrade and once a
-   day, and `--restore`. No schema change. Design: "Backups" in [architecture.md](architecture.md).
-2. **Portable installation:** one zip with the interface built in, shared privately with the pilot tester.
-3. **Onboarding:** provider choice, guided WSL setup with automatic detection and no administrator rights for
-   Arogo itself, and one confirmation for a folder that keeps both permission checks and records.
+1. **Automatic backups** (PR #25, merged 2026-12-29, `68c7b16`; the real database was identical after the
+   restart). Verified copies before every upgrade and once a day, and `--restore`. No schema change. Design: "Backups" in [architecture.md](architecture.md).
+2. **Portable installation and starting without a provider** (branch `portable-install`, in review). One zip with
+   Python and the interface built in, shared privately with the pilot tester. CI installs and uses it with no
+   Ollama, model or provider. Design: "Starting without a provider" in [architecture.md](architecture.md).
+3. **Onboarding:** provider choice and setup inside Arogo; API keys only in Windows Credential Manager, failing
+   safely without it, never in SQLite, backups, logs, browser storage or files; new agents may use a provider the
+   user set up, but send nothing before the user approves it and keep $0 spending; guided WSL setup with
+   automatic detection and no administrator rights for Arogo itself; and one confirmation for a folder that keeps both permission checks and records.
 
 ## Milestone 1: complete (PR #23, merged 2026-12-28, `192f421`)
 
@@ -142,7 +146,7 @@ not paged; changed tests are recognised by file name; agent search misses names 
 
 ## Exact next actions, in order
 
-1. The operator reviews the automatic backups pull request. Portable installation starts only after approval.
+1. The operator reviews the portable installation pull request. Onboarding starts only after approval.
 2. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
 3. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
    model's load time. The operator can raise it to 120 seconds in that agent's settings.

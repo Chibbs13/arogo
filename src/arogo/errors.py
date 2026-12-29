@@ -17,3 +17,11 @@ class ArogoError(Exception):
 
 def reject(code, message, *, recoverable=False):
     raise ArogoError(code, message, no_effect=True, recoverable=recoverable)
+
+
+def provider_not_chosen() -> ArogoError:
+    return ArogoError(
+        "provider_not_chosen",
+        "Arogo has no model yet, so it cannot reply. See “Choose a model” in the read me.",
+        503,
+    )

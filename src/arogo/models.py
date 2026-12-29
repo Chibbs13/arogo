@@ -63,6 +63,10 @@ class Verification(Model):
     command: Annotated[str, Field(min_length=1, max_length=1_000, pattern=r"\S")]
 
 
+# The provider and model of an agent whose operator has not chosen one. Nothing answers to it.
+NOT_CHOSEN = "none"
+
+
 class AgentConfig(Model):
     version: Literal[1] = 1
     id: Identifier

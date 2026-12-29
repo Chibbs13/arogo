@@ -19,7 +19,8 @@ export async function startServer(liveModel?: string, history = false, speech = 
   const unavailable = path.join(directory, 'unavailable');
   let child: ChildProcess | undefined;
   const url = `http://127.0.0.1:${port}`;
-  const args = liveModel ? ['-m', 'arogo', '--model', liveModel, '--port', String(port)] :
+  // An empty model starts the real launcher with no provider, as on a new installation.
+  const args = liveModel !== undefined ? ['-m', 'arogo', ...(liveModel ? ['--model', liveModel] : []), '--port', String(port)] :
     [path.join(root, 'tests/browser_server.py'), '--db', path.join(directory, 'state.sqlite3'),
       '--unavailable', unavailable, '--port', String(port), ...(history ? ['--history'] : []),
       ...(speech ? ['--speech-test'] : []), ...(full ? ['--full'] : []), ...(cloud ? ['--cloud-test'] : []),

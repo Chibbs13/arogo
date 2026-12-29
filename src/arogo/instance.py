@@ -9,6 +9,11 @@ def default_database() -> Path:
     return Path(os.environ.get("AROGO_DB_PATH", "data/arogo.sqlite3"))
 
 
+def command() -> str:
+    """How this copy of Arogo is started, for messages that tell the operator what to run."""
+    return os.environ.get("AROGO_COMMAND", "python -m arogo")
+
+
 @contextmanager
 def single_instance(db_path: Path):
     """An OS-released lock prevents recovery from touching another server's runs."""

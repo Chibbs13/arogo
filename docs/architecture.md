@@ -1165,3 +1165,23 @@ is written under a partial name and renamed when finished.
   therefore sets the spending limit to $0, deactivates every provider approval and records it. Local tool
   permissions return as they were; the command says so.
 - Copies end in `.sqlite3`, which file tools already refuse to open. They are not encrypted, like the database.
+
+## Starting without a provider, and the Windows zip (operator-approved, 2026-12-29)
+
+**Starting.** The model Arogo uses is, in order: the one named with `--model` or `AROGO_OLLAMA_MODEL`; the local
+model its saved profile already has; none. With none, its profile says provider `none`, a reserved name nothing
+answers to, so every request is refused with `provider_not_chosen` before anything is sent. No schema change and
+no second code path: the engine, consent and spending rules are the same. An approved subscription or cloud model
+for Arogo is a model preference, as before, and works with a `none` profile. Naming a local model later changes
+only the provider and model, and the sentence that repeats them. An enabled provider is never chosen by itself.
+
+**The zip.** `scripts/build_portable.py` packs the official embeddable Python (checksum pinned), the dependencies
+at the versions in `requirements-dev.txt`, Arogo and its built interface. Its Python ignores `PYTHONPATH` and the
+user's own packages. Three files in `portable/` are for the user: install, start and read me.
+
+- `arogo.install` copies the program to `%LOCALAPPDATA%\Programs\Arogo` and adds a Start menu entry. No administrator
+  rights. It takes the instance lock, so it refuses while Arogo runs; refuses a folder that is not Arogo; and swaps
+  the new version in only when completely copied, putting the earlier one back on failure.
+- Data is in `%LOCALAPPDATA%\Arogo`, where provider sign-ins already were. An update never touches it; the pre-upgrade
+  backup runs at the next start. This checkout's launcher and `data/` are unchanged and separate.
+- Voice, Ollama and models are not included. The build is not signed, and CI does not upload it.
