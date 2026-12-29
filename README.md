@@ -186,6 +186,27 @@ your shell to choose another file. `.env.example` documents the setting; Arogo
 does not automatically load `.env`. Keep databases private: they contain conversations
 and tool results. No credentials are needed or read by this implementation.
 
+### Backups
+
+Arogo keeps copies of its database in a `backups` folder beside it (`data/backups` here):
+
+- before every database upgrade; if the copy cannot be made and checked, the upgrade does not run;
+- once a day, when Arogo starts. The newest seven daily copies stay. The others are never removed
+  automatically.
+
+To go back to one, close Arogo and run these from this folder, with the Python environment that runs Arogo:
+
+```sh
+python -m arogo --restore          # list the backups
+python -m arogo --restore FILE     # replace the database with one of them
+```
+
+The database being replaced is saved first. Agents, history and tool permissions return to how they
+were, so review permissions you have changed since. Paid spending is set to $0 and outside providers
+need your approval again. Backups contain your conversations and tool results, and they are not encrypted.
+They are on the same disk, so copy them elsewhere to protect against losing the computer. Workspace
+files, provider sign-ins and installed models are not included.
+
 ## Create an agent through conversation
 
 Install Ollama and explicitly pull a local model that supports tools. Then enable

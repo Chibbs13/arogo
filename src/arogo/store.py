@@ -5,6 +5,7 @@ from importlib.resources import files
 from pathlib import Path
 from uuid import uuid4
 
+from .backup import before_upgrade
 from .errors import ArogoError
 from .models import (
     AgentConfig,
@@ -18,6 +19,22 @@ from .money import usd
 from .runs import VERIFY, decoded, evidence, folder
 from .skills import encode, split_ref
 
+MIGRATIONS = (
+    "001_initial.sql",
+    "002_agent_proposals.sql",
+    "003_voice_preferences.sql",
+    "004_runtime_skills.sql",
+    "005_model_selection.sql",
+    "006_context_starts.sql",
+    "007_prompt_calibration.sql",
+    "008_spending.sql",
+    "009_tools.sql",
+    "010_subscriptions.sql",
+    "011_learning.sql",
+    "012_handoffs.sql",
+    "013_repeated_reviews.sql",
+)
+
 
 class Store:
     """Short, atomic transactions; never hold a DB transaction across inference."""
@@ -26,33 +43,30 @@ class Store:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            migrations = (
-                "001_initial.sql",
-                "002_agent_proposals.sql",
-                "003_voice_preferences.sql",
-                "004_runtime_skills.sql",
-                "005_model_selection.sql",
-                "006_context_starts.sql",
-                "007_prompt_calibration.sql",
-                "008_spending.sql",
-                "009_tools.sql",
-                "010_subscriptions.sql",
-                "011_learning.sql",
-                "012_handoffs.sql",
-                "013_repeated_reviews.sql",
-            )
-            if version > len(migrations):
+            if version > len(MIGRATIONS):
                 raise ArogoError(
                     "schema_version", "Database version unsupported; use matching Arogo."
                 )
-            for target, name in enumerate(migrations, start=1):
-                if version < target:
-                    sql = files("arogo").joinpath(f"migrations/{name}").read_text()
-                    db.executescript(
-                        "BEGIN IMMEDIATE;\n" + sql + f"\nPRAGMA user_version={target};\nCOMMIT;"
-                    )
+            saved = before_upgrade(path, version) if 0 < version < len(MIGRATIONS) else None
+            db.execute("PRAGMA journal_mode=WAL")
+            try:
+                for target, name in enumerate(MIGRATIONS, start=1):
+                    if version < target:
+                        sql = files("arogo").joinpath(f"migrations/{name}").read_text()
+                        db.executescript(
+                            "BEGIN IMMEDIATE;\n" + sql + f"\nPRAGMA user_version={target};\nCOMMIT;"
+                        )
+            except sqlite3.Error as exc:
+                if saved is None:
+                    raise
+                raise ArogoError(
+                    "upgrade_failed",
+                    f"The database upgrade did not finish: {exc}. Starting Arogo again continues "
+                    f"it. Your data from before is in {saved}. To go back to it, run: "
+                    f"python -m arogo --restore {saved.name}",
+                    500,
+                ) from exc
 
     @contextmanager
     def connect(self):

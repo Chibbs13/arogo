@@ -1147,3 +1147,21 @@ on `runs`, one management tool and four routes, and no second engine or run mana
   of connections does not grow. SQLite was not the limit.
 - **Upgrade.** An existing Arogo gains the tool, and only the exact sentence that ruled out delegation is
   replaced. This changes its profile, so an Arogo on a subscription asks for consent once more.
+
+## Backups (operator-approved, 2026-12-28)
+
+`backup.py` copies the database with SQLite's own backup call, which includes changes still in the write-ahead
+log. A copy counts only if its version and row counts match the source and its integrity check passes. It
+is written under a partial name and renamed when finished.
+
+- **Before an upgrade**, inside `Store`, so no caller can skip it. If the copy fails, no migration runs and nothing
+  is written. A failed upgrade names its copy. Retrying keeps that copy instead of adding identical ones.
+- **Daily**, at startup under the instance lock. A failure prints a warning and never stops the start; old
+  copies are removed only after a new one succeeds. A server left running for days makes no copy until it restarts.
+- **Restore** is a command, not a route, so neither a model nor a browser page can start it. It takes the
+  instance lock, checks the chosen file, saves the current database (as raw files if it is damaged), prepares
+  the replacement beside it and swaps it in with one rename.
+- **Approvals.** An older copy may lack later spending and still hold consent withdrawn since. A restore
+  therefore sets the spending limit to $0, deactivates every provider approval and records it. Local tool
+  permissions return as they were; the command says so.
+- Copies end in `.sqlite3`, which file tools already refuse to open. They are not encrypted, like the database.
