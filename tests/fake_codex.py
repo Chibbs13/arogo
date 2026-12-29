@@ -94,17 +94,24 @@ def turn(params):
     STATE.write_text(json.dumps(state))
     if step.get("hang"):
         time.sleep(60)
+    if step.get("writes"):
+        Path(step["writes"]).write_text("x")
+    counts = {"inputTokens": 90, "cachedInputTokens": 30, "outputTokens": 9}
+    counts |= {"reasoningOutputTokens": 2}
+    when = step.get("usage")  # "before" or "after" all reply text, or "never".
+    if when == "before":
+        note("thread/tokenUsage/updated", tokenUsage={"total": counts})
     for extra in step.get("events", []):
         emit(extra)
     for _ in range(step.get("lookups", 0)):
         note("rawResponseItem/completed", item={"type": "custom_tool_call"})
         note("rawResponse/completed")
-    counts = {"inputTokens": 90, "cachedInputTokens": 30, "outputTokens": 9}
-    counts |= {"reasoningOutputTokens": 2}
-    if "calls" not in step or call_tools(step["calls"]):
+    if ("calls" not in step or call_tools(step["calls"])) and when is None:
         note("thread/tokenUsage/updated", tokenUsage={"total": counts})
     if "reply" in step:
         item("agentMessage", text=step["reply"])
+    if when == "after":
+        note("thread/tokenUsage/updated", tokenUsage={"total": counts})
     error = {"message": "x", "codexErrorInfo": step["error"]} if "error" in step else None
     status = "failed" if error else "interrupted" if "calls" in step else "completed"
     note("turn/completed", turn={"status": status, "error": error})

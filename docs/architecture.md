@@ -1049,7 +1049,9 @@ never repaired or retried.
   exact reviewed list, for each model. `gpt-5.5` fails it and is refused. `$name` in a message
   loaded that skill's file, so `$` is escaped as well. Its limits are read before each request:
   a reached limit, an unknown limit or purchased credits all stop the request. It has no output
-  limit; Arogo stops reading an oversized reply. Its model list is Codex's own.
+  limit, so Arogo stops a reply that passes 8 bytes per allowed token. That is a safety cutoff, not a token
+  count: usage arrives only after a reply, so a cut-off request is recorded with unknown usage and fails as
+  `output_limit`, which is never retried. Its model list is Codex's own.
 - **UI.** The Providers panel connects accounts and shows the safety check, plan limit and usage.
   Under About, each agent has one provider, model and consent control; it calls the same consent
   and model routes as before. Changing an agent invalidates its consent, and the control asks again.

@@ -144,3 +144,45 @@ test('ChatGPT lists its own models and shows its limit after sign-in', async ({ 
     await expect(page.getByLabel('ChatGPT model for Arogo').locator('option')).toHaveText(['Choose a ChatGPT model', 'gpt-a', 'gpt-b']);
   } finally { await server.close(); }
 });
+
+test('a reply stopped at the cutoff says what happened, what to change and that usage is unknown', async ({ page }) => {
+  const server = await start();
+  try {
+    await page.goto(`${server.url}/?agent=pip`);
+    await page.getByRole('button', { name: 'Providers', exact: true }).click();
+    const service = page.getByRole('region', { name: 'ChatGPT subscription' });
+    await service.getByRole('button', { name: 'Connect ChatGPT' }).click();
+    await expect(service).toContainText('Connected', { timeout: 15000 });
+    await page.getByRole('dialog', { name: 'Providers' }).getByRole('button', { name: 'Close' }).click();
+    await page.getByLabel('About Pip', { exact: true }).click();
+    await page.getByLabel('Provider for Pip').selectOption('codex');
+    await page.getByLabel('ChatGPT model for Pip').selectOption('gpt-a');
+    await page.getByRole('checkbox', { name: /^Send Pip’s conversation/ }).check();
+    await page.getByRole('button', { name: 'Use gpt-a for Pip' }).click();
+    await expect(page.getByText('Pip uses ChatGPT / gpt-a.')).toBeVisible();
+
+    // As in the pilot: the reply outgrows the limit before Codex reports any usage.
+    const state = path.join(server.directory, 'codex/state.json');
+    const long = { method: 'item/agentMessage/delta', params: { delta: 'x'.repeat(20_000) } };
+    await writeFile(state, JSON.stringify({ ...JSON.parse(await readFile(state, 'utf8')) as object,
+      turns: [{ usage: 'after', events: [long], reply: 'Never shown.' }] }));
+    await page.goto(server.url);
+    const message = page.getByRole('textbox', { name: 'Message Arogo', exact: true });
+    await message.fill('/handoff'); await message.press('Enter');
+    const task = page.getByRole('region', { name: 'Task for Pip' });
+    await task.getByRole('button', { name: /^Approve and send to/ }).click();
+    await expect(task.locator('.eyebrow')).toHaveText('Failed', { timeout: 20000 });
+    await expect(task).toContainText('stopped this reply after it passed 16,384 bytes, its safety cutoff for the 2,048 output tokens');
+    await expect(task).toContainText('The incomplete reply was discarded and nothing was retried.');
+    await expect(task).toContainText('raise “Output tokens per model call” in this agent’s settings');
+    await expect(task).toContainText('1 request with unknown usage');
+    await expect(task).not.toContainText('0 tokens');
+    await page.screenshot({ path: path.join(shots, '05-cutoff-card.png'), animations: 'disabled' });
+
+    await task.getByRole('button', { name: 'Open Pip' }).click();
+    await expect(page.getByRole('alert').last()).toContainText('safety cutoff');
+    await page.locator('.run-details').last().locator('summary').first().click();
+    await expect(page.locator('.run-details').last()).toContainText('1 attempted, 1 with unknown usage');
+    await page.screenshot({ path: path.join(shots, '06-cutoff-details.png'), animations: 'disabled' });
+  } finally { await server.close(); }
+});

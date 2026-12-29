@@ -249,7 +249,9 @@ class Store:
                 "'estimated_input_tokens', sum(estimated_input_tokens), "
                 "'duration_ms', sum(duration_ms), 'costs', json_group_array(cost_nanos)) "
                 "FROM provider_calls p WHERE p.run_id=r.id) "
-                "AS run_usage, (SELECT count(*) FROM messages e JOIN runs er ON er.id=e.run_id "
+                "AS run_usage, (SELECT count(*) FROM cloud_attempts a WHERE a.run_id=r.id "
+                "AND a.status='uncertain') AS unknown_usage, "
+                "(SELECT count(*) FROM messages e JOIN runs er ON er.id=e.run_id "
                 "WHERE e.agent_id=r.agent_id AND er.status='succeeded' AND e.run_id<>r.id "
                 "AND COALESCE(er.learned_from, er.handoff_id, er.reviews_handoff, "
                 "r.learned_from, r.handoff_id, r.reviews_handoff) IS NULL "
@@ -279,6 +281,7 @@ class Store:
             usage = json.loads(row["run_usage"])
             usage["cost_usd"] = usd(sum(usage.pop("costs")))
             usage["held_usd"] = usd(row["held_nanos"])
+            usage["unknown_usage"] = row["unknown_usage"]
             result.append(
                 {
                     **dict(row),
@@ -567,6 +570,11 @@ class Store:
                 f"WHERE run_id IN ({marks}) GROUP BY run_id",
                 run_ids,
             ).fetchall()
+            unknown = db.execute(
+                "SELECT run_id, count(*) AS requests FROM cloud_attempts "
+                f"WHERE run_id IN ({marks}) AND status='uncertain' GROUP BY run_id",
+                run_ids,
+            ).fetchall()
             # With max(), SQLite takes the other columns from that same newest row.
             replies = db.execute(
                 f"SELECT run_id, payload, max(id) FROM messages WHERE run_id IN ({marks}) "
@@ -574,6 +582,7 @@ class Store:
                 run_ids,
             ).fetchall()
         used = {row["run_id"]: row["tokens"] for row in tokens}
+        unreported = {row["run_id"]: row["requests"] for row in unknown}
         said = {r["run_id"]: Message.model_validate_json(r["payload"]).content for r in replies}
         return {
             run["handoff_id"]: dict(run)
@@ -581,6 +590,7 @@ class Store:
                 "evidence": evidences[run["id"]],
                 "uncertain": any(r["status"] == "uncertain" for r in by_run[run["id"]]),
                 "tokens": used.get(run["id"], 0),
+                "unknown_usage": unreported.get(run["id"], 0),
                 "reply": said.get(run["id"], ""),
             }
             for run in runs

@@ -92,7 +92,8 @@ export function RunDetails({ row }: { row: HistoryRow }) {
       <dt>Difficulty signals</dt><dd>{selection.signals.join(', ') || 'none'}</dd>
       {selection.escalations.map(e => <div key={`${e.from}-${e.to}`}><dt>Escalation</dt>
         <dd>{e.from} → {e.to}: {e.cause}</dd></div>)}
-      <dt>Model requests</dt><dd>{usage.calls}</dd>
+      <dt>Model requests</dt><dd>{usage.unknown_usage > 0 ?
+        `${usage.calls + usage.unknown_usage} attempted, ${usage.unknown_usage} with unknown usage` : usage.calls}</dd>
       <dt>Tokens (measured)</dt><dd>{count(usage.input_tokens)} in, {count(usage.output_tokens)} out</dd>
       <dt>Input estimate (preflight bound)</dt><dd>{count(usage.estimated_input_tokens)}</dd>
       <dt>Inference time (measured)</dt><dd>{seconds ? `${seconds} s` : 'not recorded'}</dd>

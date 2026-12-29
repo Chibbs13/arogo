@@ -210,19 +210,101 @@ def test_parallel_calls_are_returned_unanswered(fake):
 
 def test_oversized_tool_call_is_not_run(fake):
     fake.set(turns=[{"calls": [("add", {"a": "x" * 9_000})]}])
-    response = asyncio.run(fake.provider.complete(request(tools=ADD_TOOL)))
-    assert (response.finish_reason, response.tool_calls) == ("length", ())
+    error = failure(fake.provider.complete(request(tools=ADD_TOOL)))
+    assert (error.code, len(fake.requests())) == ("output_limit", 1)
+    assert "8,192 bytes" in error.message
+    assert error.metered.usage.output_tokens == 9  # That reply finished, so its usage is known.
+    assert "had not reported" not in error.message
 
 
-def test_oversized_reply_is_interrupted(fake):
-    delta = {"method": "item/agentMessage/delta", "params": {"delta": "x" * 9_000}}
-    usage = {"inputTokens": 1, "cachedInputTokens": 0, "outputTokens": 1}
-    counted = {
-        "method": "thread/tokenUsage/updated",
-        "params": {"tokenUsage": {"total": usage | {"reasoningOutputTokens": 0}}},
-    }
-    fake.set(turns=[{"events": [counted, delta], "hang": False, "reply": REPLY}])
-    assert asyncio.run(fake.provider.complete(request())).finish_reason == "length"
+def text(size):
+    return {"method": "item/agentMessage/delta", "params": {"delta": "x" * size}}
+
+
+@pytest.mark.parametrize("usage", ["before", "after", "never"])
+def test_an_overlong_reply_is_cut_off_whenever_usage_arrives(fake, usage):
+    """The pilot failure of 2026-12-29: the cutoff was reported as "Codex reported no usage"."""
+    fake.set(turns=[{"usage": usage, "events": [text(5_000), text(4_000)], "reply": REPLY}])
+    error = failure(fake.provider.complete(request()))
+    assert (error.code, len(fake.requests())) == ("output_limit", 1)
+    # The configured limit and the byte cutoff are told apart, and no token count is claimed.
+    assert "8,192 bytes" in error.message and "1,024 output tokens" in error.message
+    assert "had not reported how many tokens" in error.message
+    assert "incomplete reply was discarded" in error.message
+    # Usage seen before the text covers only earlier requests, so it is not this reply's usage.
+    assert error.metered is None
+
+
+@pytest.mark.parametrize("usage", ["before", "after", None])
+def test_a_reply_within_the_cutoff_is_kept_whenever_usage_arrives(fake, usage):
+    fake.set(turns=[{"usage": usage, "events": [text(8_192)], "reply": REPLY}])
+    response = asyncio.run(fake.provider.complete(request()))
+    assert (response.content, response.finish_reason) == (REPLY, "stop")
+    assert (response.usage.input_tokens, response.usage.output_tokens) == (90, 9)
+
+
+def test_a_finished_reply_without_usage_is_still_refused(fake):
+    fake.set(turns=[{"usage": "never", "events": [text(8_192)], "reply": REPLY}])
+    error = failure(fake.provider.complete(request()))
+    assert (error.code, error.message) == ("provider_protocol", "Codex reported no usage.")
+
+
+@pytest.mark.parametrize(
+    ("turn", "code"),
+    [
+        ({"events": [ITEM, text(9_000)]}, "provider_policy"),
+        ({"events": [APPROVAL, text(9_000)]}, "provider_policy"),
+        ({"events": [REROUTE, text(9_000)]}, "provider_policy"),
+        ({"events": [RETRY, text(9_000)]}, "provider_failed"),
+        ({"events": [text(9_000)], "writes": "left.txt"}, "provider_policy"),
+        ({"events": [text(100)], "error": "unauthorized"}, "provider_login"),
+        ({"events": [text(100)], "error": "usageLimitExceeded"}, "usage_limit"),
+        ({"events": [text(100)], "error": "contextWindowExceeded"}, "context_limit"),
+        ({"events": [text(100)], "error": {"httpConnectionFailed": {}}}, "provider_failed"),
+    ],
+)
+def test_the_cutoff_does_not_hide_other_errors(fake, turn, code):
+    fake.set(turns=[turn | {"usage": "never"}])
+    assert failure(fake.provider.complete(request())).code == code
+    assert len(fake.requests()) == 1
+
+
+def codex_engine(store, fake, config, **limits):
+    """Pip, whose own profile uses Codex, approved for it."""
+    limits = config.limits.model_copy(update=limits)
+    changes = {"provider": "codex", "model": "gpt-a", "limits": limits}
+    with store.connect() as db:
+        db.execute(
+            "UPDATE agents SET config=? WHERE id='pip'",
+            (config.model_copy(update=changes).model_dump_json(),),
+        )
+    providers = {"deterministic": DeterministicProvider(), "codex": fake.provider}
+    engine = Engine(store, providers, default_registry())
+    engine.billing.authorize_subscription(
+        "pip",
+        SubscriptionApproval(
+            provider="codex",
+            model="gpt-a",
+            profile_digest=engine.billing.digest(store.agent("pip")),
+            approve=True,
+            share_context=True,
+        ),
+    )
+    return engine
+
+
+def test_a_cut_off_request_is_counted_and_never_repeated(store, fake, config):
+    engine = codex_engine(store, fake, config, max_output_tokens=1_024)
+    fake.set(turns=[{"usage": "after", "events": [text(9_000)], "reply": REPLY}])
+    error = failure(engine.send("pip", "Hello"))
+    assert (error.code, len(fake.requests())) == ("output_limit", 1)
+    assert "\u201cOutput tokens per model call\u201d" in error.message
+    row = store.history("pip")[-1]
+    assert (row["run_status"], row["run_error_message"]) == ("failed", error.message)
+    usage = row["run_usage"]
+    assert (usage["calls"], usage["unknown_usage"], usage["output_tokens"]) == (0, 1, None)
+    counted = engine.billing.status()["subscriptions"]["codex"]
+    assert (counted["requests"], counted["unknown_usage"], counted["output_tokens"]) == (1, 1, 0)
 
 
 def test_timeout_then_recovery(fake, monkeypatch):
