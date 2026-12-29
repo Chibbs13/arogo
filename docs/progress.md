@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #27. Updated 2026-12-29.
+`main` includes PR #28. Updated 2026-12-29.
 
 ## Direction (accepted 2026-12-21)
 
@@ -133,7 +133,7 @@ Plan approved 2026-12-28, as three pull requests, each reviewed before the next 
 
 ## Internal pilot findings
 
-**1. The first live handoff failed with the wrong reason** (2026-12-29; fix on branch `reply-cutoff`, in review).
+**1. The first live handoff failed with the wrong reason** (2026-12-29; fixed by PR #28, `fdc174d`, deployed the same day; the real database was identical after the restart).
 Senior Software Engineer, on ChatGPT, was asked for a written plan of about 1,500 words with a limit of 2,048 output
 tokens. Codex was still sending text when Arogo stopped it, and the card said "Codex reported no usage" and
 "Model requests: 0".
@@ -146,6 +146,8 @@ tokens. Codex was still sending text when Arogo stopped it, and the card said "C
 - Fix: the cutoff is reported as such, with the setting to raise. The request counts as attempted with unknown usage. A
   finished reply over its limit now also states its measured tokens. Limits and budgets are unchanged, and nothing is retried.
 - Not included: recovering the partial reply.
+- **Backlog:** a failed request to a local model is not counted. Only subscription and paid requests are recorded before
+  they are sent, so a local request that fails or times out shows as "Model requests: 0". Successful ones are counted correctly.
 
 **For milestones 4 and 5:** Arogo planned that task without seeing the receiver's limits; its catalogue does not list them.
 Planning and delegating should consider the receiving agent's execution limits (output tokens per call, total tokens,
@@ -170,7 +172,8 @@ not paged; changed tests are recognised by file name; agent search misses names 
 
 ## Exact next actions, in order
 
-1. The operator reviews the reply cutoff pull request. Deploying it needs separate approval.
+1. The operator continues the internal pilot. All further development is on hold (2026-12-29), including automatic
+   resource limits, whose design was reviewed but not approved, and sequential delegation.
 2. The sequential delegation contract needs the operator's approval before it is written, including whether one approval covers a whole sequence.
 3. Not verified yet: a real API request with a saved key, and a PC that never had Arogo's tools.
 
@@ -187,7 +190,7 @@ migration 011. All suites were rerun on PR #17: Windows 646 passed, 15 skipped; 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 13. Backups: `.local/backup/before-pr27-schema-13/` (current), `.local/backup/before-pr26-schema-13/`, `.local/backup/before-pr23-schema-13/`,
+database is at schema 13. Backups: `.local/backup/before-pr28-schema-13/` (current), `.local/backup/before-pr27-schema-13/`, `.local/backup/before-pr26-schema-13/`, `.local/backup/before-pr23-schema-13/`,
 `.local/backup/before-pr22-schema-13/`, `.local/backup/before-lifecycle-schema-12/`,
 `.local/backup/after-pr19-schema-12/`, `.local/backup/before-handoffs-schema-11/`,
 `.local/backup/after-pr17-merge/` and `.local/backup/before-learning-schema-10/`. Develop branches in a separate Git worktree: the running
