@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #28. Updated 2026-12-29.
+`main` includes PR #29. Updated 2026-12-29.
 
 ## Direction (accepted 2026-12-21)
 
@@ -153,6 +153,21 @@ tokens. Codex was still sending text when Arogo stopped it, and the card said "C
 Planning and delegating should consider the receiving agent's execution limits (output tokens per call, total tokens,
 time, steps and tool calls), so a task is sized to fit, split, or shown to the operator with the limit it is likely to reach.
 
+## Automatic resource limits (approved 2026-12-29, before milestone 4)
+
+Agents should use what their model can do, within approved spending, without the operator setting numbers.
+
+1. **Streaming and stalls** (branch `streaming-stalls`, in review): only silence ends a request, and local requests
+   queue. Fixes the hidden 120-second limit on every local and paid reply, which reported a busy Ollama as not
+   running. Design: "Slow or stalled replies" in [architecture.md](architecture.md).
+   Real checks without any account: Claude Code and Codex pass the offline safety check with the new settings;
+   `qwen3.5:9b` finished a 38-second reply and a tool call with a 3-second client timeout, and two agents took turns.
+   Not verified live: Claude, ChatGPT and paid API replies.
+2. **Automatic limits:** output sized by model, context and approved money; better input estimates; loop protection.
+3. **Approval rule, Advanced settings and a one-time offer to switch existing agents.**
+
+Limits, budgets and approvals are unchanged by PR 1. There is no database change.
+
 ## Milestone 1: complete (PR #23, merged 2026-12-28, `192f421`)
 
 Each fix had a test that failed first, all 18 live lesson cases passed on the local model, and CI on `main` is
@@ -172,8 +187,8 @@ not paged; changed tests are recognised by file name; agent search misses names 
 
 ## Exact next actions, in order
 
-1. The operator continues the internal pilot. All further development is on hold (2026-12-29), including automatic
-   resource limits, whose design was reviewed but not approved, and sequential delegation.
+1. The operator reviews automatic resource limits, PR 1 (streaming and stalls). Deploying it needs separate
+   approval. PR 2 follows after review.
 2. The sequential delegation contract needs the operator's approval before it is written, including whether one approval covers a whole sequence.
 3. Not verified yet: a real API request with a saved key, and a PC that never had Arogo's tools.
 

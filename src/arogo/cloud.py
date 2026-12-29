@@ -14,6 +14,7 @@ from .models import Model, ModelName, ProviderResponse, ToolCall, Usage
 from .money import USD, Price, nanos
 from .providers import Capabilities, Request
 from .routing import ModelProfile
+from .streaming import STREAMED, allowance, lines, watch
 
 
 class Rates(Model):
@@ -78,6 +79,17 @@ def configured_models() -> list[CloudModel]:
         raise ArogoError(
             "cloud_configuration", "Review AROGO_CLOUD_MODELS_PATH: invalid models or pricing."
         ) from exc
+
+
+HELD = "Its cost is unknown, so the amount reserved for it stays held."
+# The answer itself, as opposed to thinking, which may pause for longer.
+ANSWER = {
+    "text_delta",
+    "input_json_delta",
+    "response.output_text.delta",
+    "response.function_call_arguments.delta",
+}
+DELTAS = {"text_delta": "text", "thinking_delta": "thinking", "signature_delta": "signature"}
 
 
 class CloudProvider:
@@ -159,6 +171,7 @@ class CloudProvider:
                 "store": False,
                 "include": ["reasoning.encrypted_content"],
                 "service_tier": "default",
+                "stream": True,
             }
         messages = []
         for message in request.messages:
@@ -198,6 +211,7 @@ class CloudProvider:
             ],
             "max_tokens": request.max_output_tokens,
             "service_tier": "standard_only",
+            "stream": True,
         }
 
     def usage(self, raw: dict) -> Usage:
@@ -240,6 +254,60 @@ class CloudProvider:
             reasoning_tokens=usage.get("output_tokens_details", {}).get("thinking_tokens", 0),
         )
 
+    async def _read(self, response, request: Request, alive) -> dict:
+        """The finished reply, in the shape either service returns when it does not stream."""
+        limit = allowance(1_000_000, request.max_output_tokens)
+        too_large = ArogoError("provider_protocol", f"{self.id}'s reply is too large. {HELD}", 502)
+        message, answering = {}, False
+        blocks: dict[int, dict] = {}
+        inputs: dict[int, str] = {}
+        async for line in lines(response, limit, too_large):
+            alive(answering)  # Keep-alive lines count: some models think without sending text.
+            if not line.startswith(b"data:"):
+                continue
+            event = json.loads(line[5:])
+            kind = event["type"]
+            if kind in {"error", "response.failed"}:
+                raise ArogoError(
+                    "cloud_request_failed",
+                    f"{self.id} reported an error while answering; the reply was discarded and "
+                    f"nothing was retried. {HELD}",
+                    502,
+                )
+            answering |= (
+                event["delta"]["type"] if kind == "content_block_delta" else kind
+            ) in ANSWER
+            if self.id == "openai":
+                if kind in {"response.completed", "response.incomplete"}:
+                    return event["response"]
+            elif kind == "message_start":
+                message = event["message"]
+            elif kind == "content_block_start":
+                blocks[event["index"]] = event["content_block"]
+            elif kind == "content_block_delta":
+                block, delta = blocks[event["index"]], event["delta"]
+                if delta["type"] == "input_json_delta":
+                    inputs[event["index"]] = inputs.get(event["index"], "") + delta["partial_json"]
+                elif delta["type"] in DELTAS:
+                    key = DELTAS[delta["type"]]
+                    block[key] = (block.get(key) or "") + delta[key]
+                else:
+                    block["type"] = "unsupported"  # Refused below, after its usage is recorded.
+            elif kind == "message_delta":
+                message |= event["delta"]
+                counts = {k: v for k, v in (event.get("usage") or {}).items() if v is not None}
+                if counts:
+                    message["usage"] = message.get("usage", {}) | counts
+            elif kind == "message_stop":
+                for index, text in inputs.items():
+                    if text:
+                        try:
+                            blocks[index]["input"] = json.loads(text)
+                        except ValueError:
+                            blocks[index]["input"] = text  # Unusable, and refused as a tool call.
+                return message | {"content": [blocks[index] for index in sorted(blocks)]}
+        raise ValueError("The stream ended before the reply did")
+
     async def complete(self, request: Request) -> ProviderResponse:
         offer = self.offer(request.model)
         payload = self.payload(request)
@@ -250,7 +318,12 @@ class CloudProvider:
         )
         headers = {} if self.id == "openai" else {"anthropic-version": offer.api_version}
         try:
-            async with self.client.stream("POST", path, json=payload, headers=headers) as response:
+            async with (
+                watch(self.id, f" {HELD}") as alive,
+                self.client.stream(
+                    "POST", path, json=payload, headers=headers, timeout=STREAMED
+                ) as response,
+            ):
                 if response.status_code != 200:
                     raise ArogoError(
                         "cloud_request_failed",
@@ -259,16 +332,7 @@ class CloudProvider:
                         "Billing may be uncertain; no retry.",
                         502,
                     )
-                data = bytearray()
-                async for chunk in response.aiter_bytes():
-                    data.extend(chunk)
-                    if len(data) > 1_000_000:
-                        raise ArogoError(
-                            "provider_protocol",
-                            "Cloud response exceeds 1 MB; billing remains reserved.",
-                            502,
-                        )
-            raw = json.loads(data)
+                raw = await self._read(response, request, alive)
             if raw.get("model") != request.model:
                 raise ValueError("Unexpected response model")
             usage = self.usage(raw)
@@ -281,13 +345,17 @@ class CloudProvider:
         except Exception as exc:
             raise ArogoError(
                 "cloud_request_failed",
-                "Cloud request failed or usage is unknown; inspect held spending before retrying.",
+                f"The request to {self.id} did not finish; nothing was retried. {HELD}",
                 502,
             ) from exc
         try:
             calls = []
             texts = []
             items = raw["output"] if self.id == "openai" else raw["content"]
+            cut = "incomplete" if self.id == "openai" else "max_tokens"
+            if raw["status" if self.id == "openai" else "stop_reason"] == cut:
+                # Its last tool call may be cut in half; the engine discards the whole reply.
+                return metered.model_copy(update={"finish_reason": "length"})
             for item in items:
                 kind = item["type"]
                 if self.id == "openai":
@@ -315,15 +383,11 @@ class CloudProvider:
                 elif kind not in {"thinking", "redacted_thinking"}:
                     raise ValueError("Unsupported output")
             if self.id == "openai":
-                status = raw["status"]
-                if status not in {"completed", "incomplete"}:
+                if raw["status"] != "completed":
                     raise ValueError("Unexpected response status")
-                finish = "length" if status == "incomplete" else "tool_calls" if calls else "stop"
+                finish = "tool_calls" if calls else "stop"
             else:
-                reason = raw["stop_reason"]
-                finish = {"max_tokens": "length", "tool_use": "tool_calls", "end_turn": "stop"}[
-                    reason
-                ]
+                finish = {"tool_use": "tool_calls", "end_turn": "stop"}[raw["stop_reason"]]
             return ProviderResponse(
                 request_id=metered.request_id,
                 content="\n".join(texts),

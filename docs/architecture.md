@@ -160,8 +160,8 @@ unknown capabilities stop visibly. A trusted local Ollama process and its model
 configuration remain part of the operator's trust boundary.
 
 The adapter maps system/history messages, tool schemas, function arguments and
-tool-result names to Ollama's native protocol. It uses non-streaming responses with
-a 1 MiB transport bound, explicit `num_predict`, a context cap of at most 32,768
+tool-result names to Ollama's native protocol. It streams responses (see "Slow or stalled replies") with
+a bounded size, explicit `num_predict`, a context cap of at most 32,768
 tokens, and cooperative deadlines/cancellation. Thinking is disabled only when
 the model explicitly advertises `false` as supported. For thinking-only models,
 bounded thinking data is retained in assistant history for tool-turn continuity;
@@ -1207,3 +1207,24 @@ existing provider, consent and spending routes; there is no onboarding state, sc
   with its own checks and record. If the second is refused, the first is revoked and a folder just created is removed.
   An approved folder with another mode gets a new identifier, so other agents' access never changes.
 - **Programs.** `GET /execution/setup` names the missing part of WSL. Arogo shows the command and never runs it.
+
+## Slow or stalled replies
+
+How long a reply takes does not show whether it is stuck, so silence ends a request, not duration.
+Every provider is read as it arrives, through one rule in `streaming.py`:
+
+- Up to 10 minutes until the first words (loading a model, reading a long conversation, thinking), then up to
+  5 minutes between pieces. A stalled request ends as `provider_stalled` and is never retried or escalated.
+- Connecting and sending keep a 120-second limit. The agent's own time limit still ends the whole run, and
+  Stop works at any moment. Received bytes are bounded in proportion to the output tokens allowed.
+- **Local:** Ollama sends nothing while it writes a tool call (measured: 12 seconds for 4 KB on a fast GPU), so
+  with tools the silence allowed is at least the output limit at 5 tokens a second.
+- **Paid:** a reply that does not finish keeps its reserved amount held, as before. Keep-alive events count as
+  signs of life because some models think without sending anything else.
+- **Claude:** `--include-partial-messages` shows progress only; the finished message is what is used. Claude
+  Code's own second, non-streaming request after a broken stream is turned off, because Arogo could not count it.
+- **Codex:** already reported progress; its size cutoff is unchanged.
+
+Local models answer one request at a time, because they share one computer. The others wait in order,
+and waiting uses none of the run's time limit and is not reported as inference time. The interface does not yet show that a reply
+is waiting. Replies are still shown when finished, not word by word.

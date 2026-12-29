@@ -192,8 +192,8 @@ export function errorText(error: unknown): string {
     if (error.code === 'context_limit')
       return 'This reply grew larger than what this agent can read at once. ' +
         'Ask for a smaller step, or start a new conversation from the header.';
-    // output_limit and token_limit messages say what was reached and which setting to raise.
-    if (['step_limit', 'execution_timeout'].includes(error.code))
+    // output_limit, token_limit and execution_timeout messages say what was reached and which setting to raise.
+    if (error.code === 'step_limit')
       return 'The reply reached its execution limit. Try a shorter or simpler request.';
     if (error.code === 'agent_busy') return 'This agent is still working. Please wait for its reply.';
     if (error.code === 'tool_arguments') return 'That request could not be completed. Try rephrasing it.';

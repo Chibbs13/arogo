@@ -1,8 +1,10 @@
 """Ollama's local native API. Cloud models, redirects and credentials are excluded."""
 
+import asyncio
 import json
 import os
 import re
+from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -13,6 +15,7 @@ from .errors import ArogoError
 from .models import ModelName, ProviderResponse, ToolCall, Usage
 from .providers import Capabilities, Request
 from .routing import ModelProfile
+from .streaming import STREAMED, allowance, lines, watch
 
 
 def local_url(value: str) -> str:
@@ -36,6 +39,10 @@ def estimate_tokens(request: Request) -> int:
     # Conservative byte-based preflight with chat-template headroom. Actual usage is reconciled.
     return len(request.context_bytes()) + 1024 + 128 * len(request.messages)
 
+
+# Ollama sends nothing while a tool call is written, however long it is, so its silence is only
+# a stall once a slow computer would have finished. The run's own time limit still applies.
+SLOWEST_TOKENS_PER_SECOND = 5
 
 # Measured exceptions to "reasoning off when a model offers it": without reasoning this one
 # often describes a tool call in prose instead of making it (docs/local-model-evaluation.md).
@@ -71,13 +78,15 @@ class OllamaProvider:
         self.details: dict = {}
         self.size: int | None = None
 
-    async def _json(self, path: str, payload: dict | None = None) -> dict:
+    @asynccontextmanager
+    async def _open(self, path: str, payload: dict | None, **options):
         try:
             async with self.client.stream(
                 "GET" if payload is None else "POST",
                 path,
                 json=payload,
                 follow_redirects=False,
+                **options,
             ) as response:
                 if response.status_code != 200:
                     raise ArogoError(
@@ -85,15 +94,7 @@ class OllamaProvider:
                         "Ollama rejected the request; check local service and model installation.",
                         503,
                     )
-                parts = bytearray()
-                async for chunk in response.aiter_bytes():
-                    parts.extend(chunk)
-                    if len(parts) > 1_048_576:
-                        raise ArogoError("provider_protocol", "Ollama response exceeds 1 MiB.", 502)
-                data = json.loads(parts)
-                if not isinstance(data, dict):
-                    raise ValueError("Expected JSON object")
-                return data
+                yield response
         except httpx.TimeoutException as exc:
             raise ArogoError(
                 "provider_timeout", "Ollama timed out; inspect the run before retrying.", 504
@@ -104,6 +105,46 @@ class OllamaProvider:
             ) from exc
         except (ValueError, TypeError) as exc:
             raise ArogoError("provider_protocol", "Ollama returned invalid JSON.", 502) from exc
+
+    async def _json(self, path: str, payload: dict | None = None) -> dict:
+        async with self._open(path, payload) as response:
+            parts = bytearray()
+            async for chunk in response.aiter_bytes():
+                parts.extend(chunk)
+                if len(parts) > 1_048_576:
+                    raise ArogoError("provider_protocol", "Ollama response exceeds 1 MiB.", 502)
+            data = json.loads(parts)
+            if not isinstance(data, dict):
+                raise ValueError("Expected JSON object")
+            return data
+
+    async def _chat(self, payload: dict, max_output_tokens: int) -> dict:
+        """One streamed reply, joined into the shape Ollama returns when it does not stream."""
+        message: dict = {}
+        limit = allowance(1_048_576, max_output_tokens)
+        too_large = ArogoError("provider_protocol", "Ollama's reply is too large.", 502)
+        writing = max_output_tokens / SLOWEST_TOKENS_PER_SECOND if payload.get("tools") else 0
+        async with (
+            watch("Ollama", patience=writing) as alive,
+            self._open("/api/chat", payload, timeout=STREAMED) as response,
+        ):
+            async for line in lines(response, limit, too_large):
+                piece = json.loads(line)
+                if piece.get("error"):
+                    raise ArogoError(
+                        "provider_failed",
+                        "Ollama reported an error while answering; the reply was discarded.",
+                        502,
+                    )
+                if piece["model"] != self.model or piece["message"]["role"] != "assistant":
+                    raise ValueError("Unexpected model or role")
+                for key, value in piece["message"].items():
+                    if key in ("content", "thinking", "tool_calls") and value:
+                        message[key] = message[key] + value if key in message else value
+                alive(bool(message.get("content") or message.get("tool_calls")))
+                if piece["done"] is True:
+                    return piece | {"message": message}
+        raise ArogoError("provider_protocol", "Ollama stopped before finishing its reply.", 502)
 
     async def verify(self) -> None:
         """Discover installed model/capabilities; never pull or select a fallback."""
@@ -215,7 +256,7 @@ class OllamaProvider:
         payload = {
             "model": self.model,
             "messages": self._messages(request),
-            "stream": False,
+            "stream": True,
             "options": {
                 "num_predict": request.max_output_tokens,
                 "num_ctx": self.capabilities.context_tokens,
@@ -236,14 +277,8 @@ class OllamaProvider:
             ]
         if self.think is not None:
             payload["think"] = self.think
-        data = await self._json("/api/chat", payload)
         try:
-            if (
-                data["done"] is not True
-                or data["model"] != self.model
-                or data["message"]["role"] != "assistant"
-            ):
-                raise ValueError("Unexpected model or incomplete response")
+            data = await self._chat(payload, request.max_output_tokens)
             calls = tuple(
                 ToolCall(
                     id=str(uuid4()),
@@ -265,7 +300,7 @@ class OllamaProvider:
                     input_tokens=data["prompt_eval_count"], output_tokens=data["eval_count"]
                 ),
             )
-        except (KeyError, TypeError, ValueError, ValidationError) as exc:
+        except (AttributeError, KeyError, TypeError, ValueError, ValidationError) as exc:
             raise ArogoError(
                 "provider_protocol", "Ollama returned an invalid chat response or usage.", 502
             ) from exc
@@ -333,6 +368,7 @@ class LocalModels:
         self.memory_source = "configured" if memory_limit else "detected system memory"
         self.adapters: dict[str, OllamaProvider] = {}
         self.unavailable: dict[str, str] = {}
+        self.queue = asyncio.Lock()  # Local models share one computer, so they take turns.
         self.capabilities = Capabilities((), False, 0, "unknown", inference=True)
 
     async def verify(self) -> None:

@@ -20,6 +20,7 @@ from .routing import assess, escalate, select
 from .runs import VERIFY
 from .skills import active, split_ref
 from .store import Store
+from .streaming import queued
 from .tools import ToolRegistry
 
 # Providers that run outside this computer; everything else is local or a test stand-in.
@@ -51,8 +52,8 @@ class Engine:
         agent = self.store.agent(agent_id)
         run_id = self.store.start(agent_id, content, learned_from, **link)
         try:
-            async with asyncio.timeout(agent.limits.timeout_seconds):
-                text = await self._loop(agent, run_id, content)
+            async with asyncio.timeout(agent.limits.timeout_seconds) as deadline:
+                text = await self._loop(agent, run_id, content, deadline)
         except asyncio.CancelledError:
             self.store.finish(
                 run_id,
@@ -65,7 +66,11 @@ class Engine:
                 error = exc
             elif isinstance(exc, TimeoutError):
                 error = ArogoError(
-                    "execution_timeout", "Run timed out; inspect it before retrying.", 504
+                    "execution_timeout",
+                    f"This reply reached its limit of {agent.limits.timeout_seconds:g} seconds and "
+                    "was stopped; nothing was retried. Ask for less, or raise \u201cTime limit per "
+                    "reply\u201d in this agent\u2019s settings.",
+                    504,
                 )
             else:
                 error = ArogoError(
@@ -221,7 +226,9 @@ class Engine:
             return conservative, prompt
         return calibrated, prompt | {"basis": "calibrated"}
 
-    async def _loop(self, agent: AgentConfig, run_id: str, content: str) -> str:
+    async def _loop(
+        self, agent: AgentConfig, run_id: str, content: str, deadline: asyncio.Timeout
+    ) -> str:
         preference = self.store.model_preference(agent.id)
         provider_id = preference.provider or agent.provider
         provider = self.provider(agent, provider_id)
@@ -365,9 +372,10 @@ class Engine:
             )
             try:
                 # Model request and output validation only: no tool has run in this block.
-                response = await self._complete(
-                    agent, run_id, step, provider_id, provider, request, input_tokens, prompt
-                )
+                async with queued(provider, deadline):
+                    response = await self._complete(
+                        agent, run_id, step, provider_id, provider, request, input_tokens, prompt
+                    )
                 used_tokens += response.usage.input_tokens + response.usage.output_tokens
                 if response.usage.output_tokens > remaining:
                     raise ArogoError(
