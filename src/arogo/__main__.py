@@ -5,6 +5,9 @@ import os
 import socket
 import sqlite3
 import sys
+import threading
+import time
+import webbrowser
 from pathlib import Path
 
 import uvicorn
@@ -12,7 +15,7 @@ import uvicorn
 from . import backup
 from .api import create_app
 from .errors import ArogoError
-from .instance import default_database, single_instance
+from .instance import command, default_database, single_instance
 from .store import Store
 
 
@@ -44,7 +47,7 @@ def upgrade(database: Path) -> None:
     except sqlite3.DatabaseError as exc:
         sys.exit(
             f"The database {database} cannot be read: {exc}. "
-            "To see your backups, run: python -m arogo --restore"
+            f"To see your backups, run: {command()} --restore"
         )
 
 
@@ -55,7 +58,7 @@ def restore(database: Path, choice: str) -> None:
         for file in found:
             print(f"  {file.name}")
         if found:
-            print("Close Arogo, then run: python -m arogo --restore FILE")
+            print(f"Close Arogo, then run: {command()} --restore FILE")
         return
     try:
         saved = backup.restore(database, choice)
@@ -72,14 +75,26 @@ def restore(database: Path, choice: str) -> None:
     )
 
 
+def open_browser(port: int) -> None:
+    for _ in range(240):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+        except OSError:
+            time.sleep(0.25)
+        else:
+            webbrowser.open(f"http://127.0.0.1:{port}")
+            return
+
+
 def main():
     parser = argparse.ArgumentParser(description="Open Arogo's local messaging application.")
     parser.add_argument(
         "--model",
         default=os.environ.get("AROGO_OLLAMA_MODEL"),
-        help="An installed, explicitly selected local Ollama model",
+        help="An installed local Ollama model; without it, Arogo keeps the one it already uses",
     )
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--open", action="store_true", help="Open the browser once Arogo is ready")
     parser.add_argument(
         "--restore",
         nargs="?",
@@ -90,10 +105,6 @@ def main():
     args = parser.parse_args()
     if args.restore is not None:
         return restore(default_database(), args.restore)
-    if not args.model:
-        parser.error(
-            "Choose your installed local model with --model, for example qwen3.5:9b-q4_K_M."
-        )
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535.")
     if not (Path(__file__).parent / "web/index.html").is_file():
@@ -103,8 +114,11 @@ def main():
     refuse_second_server(args.port, default_database())
     if default_database().exists():
         upgrade(default_database())
-    os.environ["AROGO_OLLAMA_MODEL"] = args.model
+    if args.model:
+        os.environ["AROGO_OLLAMA_MODEL"] = args.model
     print(f"Open Arogo at http://127.0.0.1:{args.port}", flush=True)
+    if args.open:
+        threading.Thread(target=open_browser, args=(args.port,), daemon=True).start()
     uvicorn.run(create_app(), host="127.0.0.1", port=args.port, workers=1)
 
 

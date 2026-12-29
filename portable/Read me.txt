@@ -1,0 +1,46 @@
+Arogo for Windows
+=================
+
+Install
+-------
+1. Right-click the zip and choose Extract All.
+2. Open the extracted folder and double-click "Install Arogo".
+   Windows may warn that the publisher is unknown, because this test version is not
+   signed. Continue only if you got the zip directly from the person who invited you.
+3. Arogo opens in your browser. Type the "Local operator code" from the Arogo window.
+
+You need no administrator rights, no Python and no AI model to install or open Arogo.
+Next time, open Arogo from the Start menu.
+
+Choose a model
+--------------
+Arogo opens without a model, but it cannot reply until you choose one. Pip, the offline
+demonstration, always works. In this version a model is chosen when Arogo starts; the
+next version will let you do it inside Arogo. In a Command Prompt:
+
+  "%LOCALAPPDATA%\Programs\Arogo\Start Arogo.cmd" --model MODEL
+
+MODEL is a model you already installed with Ollama (https://ollama.com). Arogo remembers
+it. Arogo never downloads a model or uses an outside provider by itself.
+
+Your data
+---------
+Agents, history and automatic backups are in %LOCALAPPDATA%\Arogo. They stay on this
+computer and are not encrypted.
+
+Update
+------
+Close Arogo and run "Install Arogo" from the new zip. Your data is kept and backed up
+before any upgrade.
+
+Go back to a backup
+-------------------
+Close Arogo. This lists the backups; add a file name to restore one:
+
+  "%LOCALAPPDATA%\Programs\Arogo\Start Arogo.cmd" --restore
+
+Remove
+------
+Close Arogo, then delete %LOCALAPPDATA%\Programs\Arogo and the Arogo entry in the Start
+menu. To also delete your agents, history, backups and provider sign-ins, delete
+%LOCALAPPDATA%\Arogo.

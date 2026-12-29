@@ -13,7 +13,7 @@ def client_for(tmp_path, **kwargs):
 def test_public_api_and_restart(tmp_path):
     with client_for(tmp_path) as client:
         assert client.get("/health").json()["live_inference"] is False
-        assert client.get("/agents").json()[0]["id"] == "pip"
+        assert [a["id"] for a in client.get("/agents").json()] == ["arogo", "pip"]
         hello = client.post("/agents/pip/messages", json={"content": "Hello"})
         assert hello.status_code == 200
         assert hello.json()["response"] == "Offline demo: Hello"

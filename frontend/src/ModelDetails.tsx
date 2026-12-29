@@ -209,7 +209,7 @@ function LocalModelControl({ agent, catalog, spending, onSaved }: {
     <select id={`model-${agent.id}`} value={value} disabled={state.pending || !catalog}
       onChange={event => { void save(event.target.value); }}>
       {leaving && <option value="" disabled>Choose a local model to switch</option>}
-      <option value="profile">Profile model ({agent.model})</option>
+      <option value="profile">{agent.provider === 'none' ? 'No model chosen' : `Profile model (${agent.model})`}</option>
       <option value="auto">Automatic (local)</option>
       {choices.map(m => <option key={m.model} value={`model:${m.model}`}>Always {m.model}</option>)}
       {cloudChoices.map(m => <option key={`${m.provider}/${m.model}`} value={`cloud:${m.provider}/${m.model}`}>{m.provider} / {m.model} (paid)</option>)}

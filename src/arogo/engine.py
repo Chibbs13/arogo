@@ -5,8 +5,16 @@ import time
 from dataclasses import replace
 
 from .billing import Billing
-from .errors import ArogoError
-from .models import AgentConfig, Message, ProviderResponse, SendMessage, Skill, ToolCall
+from .errors import ArogoError, provider_not_chosen
+from .models import (
+    NOT_CHOSEN,
+    AgentConfig,
+    Message,
+    ProviderResponse,
+    SendMessage,
+    Skill,
+    ToolCall,
+)
 from .providers import Provider, Request
 from .routing import assess, escalate, select
 from .runs import VERIFY
@@ -70,6 +78,8 @@ class Engine:
 
     def provider(self, agent: AgentConfig, provider_id: str | None = None) -> Provider:
         provider = self.providers.get(provider_id or agent.provider)
+        if provider is None and (provider_id or agent.provider) == NOT_CHOSEN:
+            raise provider_not_chosen()
         if provider is None:
             raise ArogoError(
                 "provider_unavailable",

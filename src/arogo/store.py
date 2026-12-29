@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from .backup import before_upgrade
 from .errors import ArogoError
+from .instance import command
 from .models import (
     AgentConfig,
     Message,
@@ -64,7 +65,7 @@ class Store:
                     "upgrade_failed",
                     f"The database upgrade did not finish: {exc}. Starting Arogo again continues "
                     f"it. Your data from before is in {saved}. To go back to it, run: "
-                    f"python -m arogo --restore {saved.name}",
+                    f"{command()} --restore {saved.name}",
                     500,
                 ) from exc
 

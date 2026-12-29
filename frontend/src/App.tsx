@@ -188,7 +188,7 @@ export default function App() {
     .filter(id => toolCatalog?.resources.some(r => r.id === id && r.active)))].sort();
   const panelShown = Boolean(agent && workspaces.length && !panelHidden[activeId]);
   const activeModel = agent ? (modelCatalog?.preferences[agent.id]?.mode === 'auto' ? 'Automatic model' :
-    modelCatalog?.preferences[agent.id]?.model ?? agent.model) : '';
+    modelCatalog?.preferences[agent.id]?.model ?? (agent.provider === 'none' ? 'No model chosen' : agent.model)) : '';
   const activeProvider = agent ? modelCatalog?.preferences[agent.id]?.provider : undefined;
   const onSubscription = isSubscription(activeProvider);
   const sending = Boolean(busy[activeId] || handed.has(activeId));

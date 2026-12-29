@@ -94,7 +94,7 @@ def smoke():
         path = Path(directory) / "state.sqlite3"
         with server(path, port):
             assert request("/health")["live_inference"] is False
-            assert request("/agents")[0]["id"] == "pip"
+            assert [a["id"] for a in request("/agents")] == ["arogo", "pip"]
             hello = request("/agents/pip/messages", {"content": "Hello"})
             assert hello["response"] == "Offline demo: Hello"
             addition = request("/agents/pip/messages", {"content": "/add 2 3"})

@@ -37,12 +37,13 @@ from .claude_cli import ClaudeCli
 from .cloud import CloudProvider, configured_models
 from .codex_cli import CodexCli
 from .engine import Engine
-from .errors import ArogoError
+from .errors import ArogoError, provider_not_chosen
 from .execution import ExecutionBackend
 from .handoffs import ChangeRequest, HandoffDecision
 from .instance import default_database, single_instance
 from .mcp_tools import MCPIntegration, ServerApproval
 from .models import (
+    NOT_CHOSEN,
     AgentConfig,
     BudgetApproval,
     CloudApproval,
@@ -176,6 +177,13 @@ def create_app(
             waiting_provider = None
             app.state.provider_error = None
             selected = os.environ.get("AROGO_OLLAMA_MODEL") if providers is None else None
+            if providers is None and master is None and not selected:
+                # No model was named: keep the one Arogo already uses, or open without any.
+                known = {agent.id: agent for agent in store.agents()}.get("arogo")
+                if known is not None and known.provider == "ollama":
+                    selected = known.model
+                elif known is None or known.provider == NOT_CHOSEN:
+                    configured_master = master_config(NOT_CHOSEN, NOT_CHOSEN)
             if selected:
                 client = await resources.enter_async_context(
                     httpx.AsyncClient(
@@ -224,21 +232,26 @@ def create_app(
             if configured_master is not None:
                 if configured_master.id != "arogo":
                     raise ArogoError("master_identity", "Master must have the stable ID arogo.")
-                if waiting_provider is None:
+                if waiting_provider is None and configured_master.provider != NOT_CHOSEN:
                     engine.validate_agent(configured_master)
                 store.seed(configured_master)
                 saved = store.agent("arogo")
-                if (
+                first_choice = saved.provider == NOT_CHOSEN != configured_master.provider
+                if first_choice or (
                     waiting_provider is None
                     and saved.provider == configured_master.provider == "ollama"
                     and saved.model != configured_master.model
                 ):
-                    # The operator selected another verified local model. Only the model
-                    # changes, here and where the instructions name it for new agents.
+                    # The operator selected a first model, or another verified local one. Only
+                    # the model changes, here and where the instructions name it for new agents.
                     adopted = saved.model_copy(
                         update={
+                            "provider": configured_master.provider,
                             "model": configured_master.model,
                             "instructions": saved.instructions.replace(
+                                f"provider {NOT_CHOSEN} and",
+                                f"provider {configured_master.provider} and",
+                            ).replace(
                                 f"exact model {saved.model};",
                                 f"exact model {configured_master.model};",
                             ),
@@ -406,12 +419,19 @@ def create_app(
     async def health(request: Request):
         if not request.app.state.auth.authenticated(request):
             return {"status": "locked"}
-        enabled = request.app.state.engine.providers
+        engine = request.app.state.engine
+        enabled = engine.providers
+        problem = request.app.state.provider_error
+        master = {agent.id: agent for agent in engine.store.agents()}.get("arogo")
+        if master is not None and master.provider == NOT_CHOSEN:
+            if engine.store.model_preference("arogo").provider is None:
+                missing = provider_not_chosen()
+                problem = {"code": missing.code, "message": missing.message}
         return {
             "status": "ok",
             "providers": list(enabled),
             "live_inference": any(p.capabilities.inference for p in enabled.values()),
-            "provider_error": request.app.state.provider_error,
+            "provider_error": problem,
             "cloud_error": request.app.state.cloud_error,
         }
 
