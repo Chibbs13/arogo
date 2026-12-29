@@ -9,13 +9,15 @@ from typing import Annotated
 
 import httpx2 as httpx
 from fastapi import FastAPI, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import backup, workspace_view
+from . import backup, credentials, folders, workspace_view
 from .architect import (
     DELEGATION,
     LEGACY_MASTER_TOOLS,
@@ -29,22 +31,25 @@ from .architect import (
     LearnRequest,
     SkillApproval,
     master_config,
+    on_local_model,
     public_proposal,
     public_skill,
 )
 from .auth import COOKIE, Login, OperatorAuth
 from .claude_cli import ClaudeCli
-from .cloud import CloudProvider, configured_models
+from .cloud import CloudProvider, configured_models, reviewed_models
 from .codex_cli import CodexCli
 from .engine import Engine
 from .errors import ArogoError, provider_not_chosen
 from .execution import ExecutionBackend
 from .handoffs import ChangeRequest, HandoffDecision
 from .instance import default_database, single_instance
+from .local_setup import DownloadApproval, LocalChoice, LocalSetup
 from .mcp_tools import MCPIntegration, ServerApproval
 from .models import (
     NOT_CHOSEN,
     AgentConfig,
+    ApiKey,
     BudgetApproval,
     CloudApproval,
     ModelPreference,
@@ -90,11 +95,13 @@ def local_model_settings() -> dict:
 
 
 SUBSCRIPTIONS = {"claude": ClaudeCli, "codex": CodexCli}
+CLOUD_KEYS = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
 
 
 def subscriptions() -> set[str]:
-    """Subscription programs the host enables; none by default."""
-    chosen = {x.strip() for x in os.environ.get("AROGO_SUBSCRIPTIONS", "").split(",")} - {""}
+    """Subscription programs offered: ChatGPT unless the host says otherwise. Claude needs the
+    host's own choice, because it may not be offered to other users (docs/provider-plan.md)."""
+    chosen = {x.strip() for x in os.environ.get("AROGO_SUBSCRIPTIONS", "codex").split(",")} - {""}
     if chosen - set(SUBSCRIPTIONS):
         raise ArogoError(
             "subscription_configuration", "AROGO_SUBSCRIPTIONS accepts: claude, codex."
@@ -137,16 +144,39 @@ def create_app(
             )
             configured_master = master
             app.state.cloud_error = None
+
+            async def enable_cloud(provider_id: str, key: str, offers: list) -> None:
+                headers = {"Authorization": f"Bearer {key}"}
+                if provider_id == "anthropic" and os.environ.get("ANTHROPIC_WORKSPACE_ID"):
+                    headers["anthropic-workspace-id"] = os.environ["ANTHROPIC_WORKSPACE_ID"]
+                cloud_client = await resources.enter_async_context(
+                    httpx.AsyncClient(
+                        headers=headers,
+                        timeout=120.0,
+                        trust_env=False,
+                        follow_redirects=False,
+                    )
+                )
+                enabled[provider_id] = CloudProvider(provider_id, offers, cloud_client)
+
+            async def use_saved_key(provider_id: str) -> bool:
+                """Offer the reviewed models with the key the operator saved in Arogo."""
+                key = await run_in_threadpool(credentials.read, provider_id)
+                if key:
+                    offers = [m for m in reviewed_models() if m.provider == provider_id]
+                    await enable_cloud(provider_id, key, offers)
+                return bool(key)
+
+            app.state.use_saved_key = use_saved_key
+            app.state.host_cloud = set()  # Set up outside Arogo, so not changed inside it.
             if providers is None:
                 try:
                     cloud_models = configured_models()
-                    for provider_id, variable in (
-                        ("openai", "OPENAI_API_KEY"),
-                        ("anthropic", "ANTHROPIC_API_KEY"),
-                    ):
+                    for provider_id, variable in CLOUD_KEYS.items():
                         offers = [m for m in cloud_models if m.provider == provider_id]
                         if not offers:
                             continue
+                        app.state.host_cloud.add(provider_id)
                         key = os.environ.get(variable)
                         if not key:
                             app.state.cloud_error = {
@@ -155,20 +185,15 @@ def create_app(
                                 "local chat remains available.",
                             }
                             continue
-                        headers = {"Authorization": f"Bearer {key}"}
-                        if provider_id == "anthropic" and os.environ.get("ANTHROPIC_WORKSPACE_ID"):
-                            headers["anthropic-workspace-id"] = os.environ["ANTHROPIC_WORKSPACE_ID"]
-                        cloud_client = await resources.enter_async_context(
-                            httpx.AsyncClient(
-                                headers=headers,
-                                timeout=120.0,
-                                trust_env=False,
-                                follow_redirects=False,
-                            )
-                        )
-                        enabled[provider_id] = CloudProvider(provider_id, offers, cloud_client)
+                        await enable_cloud(provider_id, key, offers)
                 except ArogoError as exc:
                     app.state.cloud_error = {"code": exc.code, "message": exc.message}
+                if credentials.available():
+                    for provider_id in CLOUD_KEYS.keys() - app.state.host_cloud:
+                        try:
+                            await use_saved_key(provider_id)
+                        except ArogoError as exc:
+                            app.state.cloud_error = {"code": exc.code, "message": exc.message}
             if providers is None:
                 enabled |= {name: SUBSCRIPTIONS[name]() for name in subscriptions()}
             for provider in enabled.values():
@@ -179,22 +204,27 @@ def create_app(
             selected = os.environ.get("AROGO_OLLAMA_MODEL") if providers is None else None
             if providers is None and master is None and not selected:
                 # No model was named: keep the one Arogo already uses, or open without any.
-                known = {agent.id: agent for agent in store.agents()}.get("arogo")
+                people = store.agents()
+                known = {agent.id: agent for agent in people}.get("arogo")
                 if known is not None and known.provider == "ollama":
                     selected = known.model
                 elif known is None or known.provider == NOT_CHOSEN:
                     configured_master = master_config(NOT_CHOSEN, NOT_CHOSEN)
-            if selected:
-                client = await resources.enter_async_context(
-                    httpx.AsyncClient(
-                        base_url=local_url(
-                            os.environ.get("AROGO_OLLAMA_URL", "http://127.0.0.1:11434")
-                        ),
-                        trust_env=False,
-                        follow_redirects=False,
-                        timeout=120.0,
-                    )
+                    # Another agent may still use a local model.
+                    selected = next((a.model for a in people if a.provider == "ollama"), None)
+            client = await resources.enter_async_context(
+                httpx.AsyncClient(
+                    base_url=local_url(
+                        os.environ.get("AROGO_OLLAMA_URL", "http://127.0.0.1:11434")
+                    ),
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=120.0,
                 )
+            )
+            app.state.local_setup = LocalSetup(client)
+            resources.push_async_callback(app.state.local_setup.cancel)
+            if selected:
                 provider = LocalModels(client, selected, **local_model_settings())
                 try:
                     await provider.verify()
@@ -208,7 +238,8 @@ def create_app(
                         raise
                     waiting_provider = provider
                     app.state.provider_error = {"code": exc.code, "message": exc.message}
-                configured_master = master_config("ollama", selected)
+                if configured_master is None or configured_master.provider != NOT_CHOSEN:
+                    configured_master = master_config("ollama", selected)
             engine = Engine(
                 store,
                 enabled,
@@ -244,18 +275,8 @@ def create_app(
                 ):
                     # The operator selected a first model, or another verified local one. Only
                     # the model changes, here and where the instructions name it for new agents.
-                    adopted = saved.model_copy(
-                        update={
-                            "provider": configured_master.provider,
-                            "model": configured_master.model,
-                            "instructions": saved.instructions.replace(
-                                f"provider {NOT_CHOSEN} and",
-                                f"provider {configured_master.provider} and",
-                            ).replace(
-                                f"exact model {saved.model};",
-                                f"exact model {configured_master.model};",
-                            ),
-                        }
+                    adopted = on_local_model(
+                        saved, configured_master.provider, configured_master.model
                     )
                     store.upgrade_agent(saved, adopted)
                     saved = adopted
@@ -390,6 +411,12 @@ def create_app(
         response.delete_cookie(COOKIE, path="/")
         return response
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        # Never repeat what was sent: it can be an API key or a sign-in code.
+        kept = [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(kept)})
+
     @app.exception_handler(ArogoError)
     async def expected_error(request: Request, exc: ArogoError):
         return JSONResponse(
@@ -424,6 +451,7 @@ def create_app(
         problem = request.app.state.provider_error
         master = {agent.id: agent for agent in engine.store.agents()}.get("arogo")
         if master is not None and master.provider == NOT_CHOSEN:
+            problem = None  # A local model's state is not Arogo's concern here.
             if engine.store.model_preference("arogo").provider is None:
                 missing = provider_not_chosen()
                 problem = {"code": missing.code, "message": missing.message}
@@ -616,6 +644,108 @@ def create_app(
     ):
         request.app.state.engine.billing.authorize_subscription(agent_id, approval)
         return await spending(request)
+
+    @app.get("/cloud-keys")
+    async def cloud_keys(request: Request):
+        """Whether a key is there, never any part of one."""
+        state = request.app.state
+        return {
+            "storage": credentials.available(),
+            "providers": {
+                name: "host"
+                if name in state.host_cloud
+                else "saved"
+                if name in state.engine.providers
+                else None
+                for name in CLOUD_KEYS
+            },
+        }
+
+    def own_key(request: Request, provider_id: str) -> None:
+        if provider_id not in CLOUD_KEYS:
+            raise ArogoError("provider_unavailable", "That provider is not supported.", 404)
+        if provider_id in request.app.state.host_cloud:
+            raise ArogoError(
+                "cloud_configuration",
+                "This provider is set up outside Arogo; change it there.",
+                409,
+            )
+
+    @app.post("/cloud-keys/{provider_id}")
+    async def save_key(provider_id: str, value: ApiKey, request: Request):
+        own_key(request, provider_id)
+        await run_in_threadpool(credentials.save, provider_id, value.key.get_secret_value())
+        await request.app.state.use_saved_key(provider_id)
+        return await cloud_keys(request)
+
+    @app.delete("/cloud-keys/{provider_id}")
+    async def remove_key(provider_id: str, request: Request):
+        own_key(request, provider_id)
+        await run_in_threadpool(credentials.delete, provider_id)
+        engine = request.app.state.engine
+        engine.providers.pop(provider_id, None)  # The next request, even mid-reply, is refused.
+        for agent_id, grant in engine.billing.status()["authorizations"].items():
+            if grant["active"] and grant["provider"] == provider_id:
+                engine.billing.revoke(agent_id)
+        return await cloud_keys(request)
+
+    @app.get("/local-setup")
+    async def local_setup(request: Request):
+        return await request.app.state.local_setup.status()
+
+    @app.post("/local-setup/download")
+    async def download_model(value: DownloadApproval, request: Request):
+        request.app.state.local_setup.download(value)
+        return await local_setup(request)
+
+    @app.delete("/local-setup/download")
+    async def cancel_download(request: Request):
+        await request.app.state.local_setup.cancel()
+        return await local_setup(request)
+
+    @app.post("/agents/{agent_id}/local-model", response_model=AgentConfig)
+    async def use_local_model(agent_id: str, value: LocalChoice, request: Request):
+        """Operator action: this agent runs on this installed local model from now on."""
+        state, engine = request.app.state, request.app.state.engine
+        agent = engine.store.agent(agent_id)
+        if agent.allowed_models and value.model not in agent.allowed_models:
+            raise ArogoError(
+                "model_restricted", "This agent's profile does not allow that model.", 403
+            )
+        local = LocalModels(state.local_setup.client, value.model, **local_model_settings())
+        await local.verify()
+        chosen = on_local_model(agent, "ollama", value.model)
+        schemas = engine.tools.schemas(chosen)
+        if schemas and not local.model_capabilities(value.model).supports_tools:
+            raise ArogoError("unsupported_tools", "Choose a local model that supports tools.")
+        if chosen != agent:
+            engine.store.upgrade_agent(agent, chosen, idle=True)
+        engine.store.save_model_preference(agent_id, ModelPreference(mode="profile"))
+        engine.providers["ollama"] = local
+        state.waiting_provider = state.provider_error = None
+        return chosen
+
+    @app.get("/agents/{agent_id}/folder")
+    async def folder_choices(agent_id: str, request: Request):
+        engine = request.app.state.engine
+        assignable = request.app.state.architect.specialist_tools()
+        return {
+            "suggested": str(folders.suggested(engine.store.agent(agent_id))),
+            "programs": all(
+                tool.name in assignable
+                for tool in engine.tools.tools.values()
+                if folders.level(tool) == "run"
+            ),
+        }
+
+    @app.post("/agents/{agent_id}/folder")
+    async def share_folder(agent_id: str, value: folders.FolderApproval, request: Request):
+        state = request.app.state
+        return folders.share(state.engine, state.architect.grants, agent_id, value)
+
+    @app.get("/execution/setup")
+    async def execution_setup(request: Request):
+        return {"state": await request.app.state.execution.diagnose()}
 
     def subscription(request: Request, provider_id: str) -> SubscriptionCli:
         provider = request.app.state.engine.providers.get(provider_id)

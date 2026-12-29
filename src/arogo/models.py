@@ -1,3 +1,4 @@
+import re
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -5,6 +6,8 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SecretStr,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -246,6 +249,17 @@ class SubscriptionApproval(Model):
     profile_digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
     approve: ApprovalTrue
     share_context: ApprovalTrue
+
+
+class ApiKey(Model):
+    key: Annotated[SecretStr, Field(min_length=20, max_length=512)]
+
+    @field_validator("key")
+    @classmethod
+    def _printable(cls, value: SecretStr) -> SecretStr:
+        if not re.fullmatch(r"[\x21-\x7e]+", value.get_secret_value()):
+            raise ValueError("Paste the key alone, without spaces")
+        return value
 
 
 class SignInCode(Model):

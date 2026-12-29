@@ -95,6 +95,26 @@ class ExecutionBackend:
     def unavailable(self):
         return self.reason
 
+    async def diagnose(self) -> str:
+        """Why programs cannot run yet, as one step the user can take. Changes nothing."""
+        if not self.reason:
+            return "ready"
+        if os.name != "nt":
+            return "blocked"
+        probe = (
+            "command -v bwrap python3 >/dev/null || { echo packages; exit; }; "
+            "systemctl --user show-environment >/dev/null 2>&1 || { echo systemd; exit; }; "
+            "echo complete"
+        )
+        try:
+            code, output = await self.utility(["/bin/sh", "-c", probe])
+        except (OSError, TimeoutError):
+            return "wsl"
+        found = output.strip()
+        if code or found not in {"packages", "systemd", "complete"}:
+            return "wsl"
+        return "blocked" if found == "complete" else found
+
     @staticmethod
     def environment():
         if os.name != "nt":

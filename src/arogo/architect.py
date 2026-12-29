@@ -7,7 +7,7 @@ from pydantic import Field, field_validator
 from .engine import Engine
 from .errors import ArogoError
 from .handoffs import HandoffRequest, HandoffResult, Handoffs
-from .models import AgentConfig, Identifier, Limits, Model, SkillDraft
+from .models import NOT_CHOSEN, AgentConfig, Identifier, Limits, Model, SkillDraft
 from .runs import summary
 from .skills import GENERAL, active, has_keyword, split_ref
 from .tool_proposals import GrantRequest, GrantResult, ToolProposals
@@ -187,6 +187,19 @@ def master_config(provider: str, model: str) -> AgentConfig:
     )
 
 
+def on_local_model(agent: AgentConfig, provider: str, model: str) -> AgentConfig:
+    """The same agent on another local model, also where its instructions name the model."""
+    return agent.model_copy(
+        update={
+            "provider": provider,
+            "model": model,
+            "instructions": agent.instructions.replace(
+                f"provider {NOT_CHOSEN} and", f"provider {provider} and"
+            ).replace(f"exact model {agent.model};", f"exact model {model};"),
+        }
+    )
+
+
 class Architect:
     """Arogo's trusted creation tools and human approval boundary; never a second loop."""
 
@@ -208,15 +221,13 @@ class Architect:
         }
 
     def validate(self, config: AgentConfig) -> None:
-        if (
-            config.limits.max_cost_usd != 0
-            or self.engine.provider(config).capabilities.cost != "free"
-        ):
-            raise ArogoError(
-                "spending_disabled",
-                "New agents must use a free provider with a $0 spending limit.",
-                403,
-            )
+        provider = self.engine.provider(config)
+        if config.limits.max_cost_usd != 0:
+            raise ArogoError("spending_disabled", "New agents must have a $0 spending limit.", 403)
+        if provider.capabilities.cost != "free" and config.model not in {
+            p.model for p in provider.profiles(config.provider) if p.available
+        }:
+            raise ArogoError("unsupported_model", "That provider does not offer this model now.")
         if config.id == "arogo" or any(
             t not in self.specialist_tools() for t in config.allowed_tools
         ):
@@ -229,8 +240,8 @@ class Architect:
             raise ArogoError("duplicate_assignment", "Tools and skills must be unique.")
         # Limits are a resource budget the operator approves with the proposal, not
         # authority; the schema bounds them and spending is checked above.
-        self.engine.validate_agent(config)
-        declared = self.engine.provider(config).capabilities.models
+        self.engine.validate_agent(config, proposed=True)
+        declared = provider.capabilities.models
         if any(m not in declared for m in config.allowed_models) or (
             config.allowed_models and config.model not in config.allowed_models
         ):
@@ -333,12 +344,16 @@ class Architect:
                         "tools": m.tools,
                         "tier": m.tier,
                         "parameters": m.parameters,
+                        "outside": p.capabilities.cost != "free",
                     }
                     for key, p in self.engine.providers.items()
-                    if p.capabilities.cost == "free"
+                    if p.capabilities.cost in {"free", "paid", "subscription"}
                     for m in p.profiles(key)
                     if m.available
                 ],
+                "your_model": dict(zip(("provider", "model"), self.own_model(), strict=True)),
+                "choosing_a_model": "Give new agents your_model unless the user asks for another. "
+                "With outside=true the agent can send nothing until the user approves it.",
                 "model_routing": "Set model to the default. Optionally restrict automatic "
                 "selection with allowed_models and set min_difficulty for demanding roles; "
                 "the operator decides whether automatic selection is on.",
@@ -347,9 +362,22 @@ class Architect:
             }
         )
 
+    def own_model(self) -> tuple[str, str]:
+        """The provider and model Arogo itself uses now."""
+        master = self.engine.store.agent("arogo")
+        chosen = self.engine.store.model_preference("arogo")
+        if chosen.provider:
+            return chosen.provider, chosen.model
+        return master.provider, master.model
+
     async def propose(self, args: CreationRequest) -> ProposalResult:
-        self.validate(args.config)
-        row = self.engine.store.propose(args.config, "arogo")
+        config = args.config
+        if config.provider == NOT_CHOSEN:
+            # Arogo's profile names no provider when the operator chose one outside this computer.
+            provider, model = self.own_model()
+            config = config.model_copy(update={"provider": provider, "model": model})
+        self.validate(config)
+        row = self.engine.store.propose(config, "arogo")
         return ProposalResult(
             proposal_id=row["id"],
             agent_id=row["agent_id"],

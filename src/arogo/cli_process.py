@@ -20,6 +20,27 @@ def environment(**extra: str) -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.upper() in KEEP} | extra
 
 
+def _registered_path() -> list[str]:
+    """Folders added to PATH since Arogo started, so a new installation needs no restart."""
+    if os.name != "nt":
+        return []
+    import winreg
+
+    machine = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+    folders = []
+    for root, key in (
+        (winreg.HKEY_LOCAL_MACHINE, machine),
+        (winreg.HKEY_CURRENT_USER, "Environment"),
+    ):
+        try:
+            with winreg.OpenKey(root, key) as opened:
+                value = winreg.QueryValueEx(opened, "Path")[0]
+        except OSError:
+            continue
+        folders += winreg.ExpandEnvironmentStrings(value).split(os.pathsep)
+    return folders
+
+
 def find(name: str) -> str | None:
     """The operator's installed program. `AROGO_<NAME>_PATH` overrides it; empty disables it."""
     override = os.environ.get(f"AROGO_{name.upper()}_PATH")
@@ -27,7 +48,7 @@ def find(name: str) -> str | None:
         return override if override and Path(override).is_file() else None
     # Not shutil.which: on Windows it also searches the current directory.
     filename = f"{name}.exe" if os.name == "nt" else name
-    for folder in os.environ.get("PATH", "").split(os.pathsep):
+    for folder in (*os.environ.get("PATH", "").split(os.pathsep), *_registered_path()):
         path = Path(folder.strip('"')) / filename
         if path.is_absolute() and path.is_file() and os.access(path, os.X_OK):
             return str(path)

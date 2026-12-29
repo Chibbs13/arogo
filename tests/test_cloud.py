@@ -736,9 +736,12 @@ def test_enabled_transport_is_secure_and_configuration_never_sends_on_startup(
     monkeypatch.setattr(api_module.httpx, "AsyncClient", client)
     with TestClient(create_app(tmp_path / "configured.db"), base_url="http://127.0.0.1") as api:
         assert not calls
-        assert len(kwargs) == 1
-        assert kwargs[0]["trust_env"] is False
-        assert kwargs[0]["follow_redirects"] is False
+        # The other client is the loopback one that looks for Ollama; it never holds a key.
+        assert [k.get("base_url") for k in kwargs] == [None, "http://127.0.0.1:11434"]
+        assert "headers" not in kwargs[1]
+        for options in kwargs:
+            assert options["trust_env"] is False
+            assert options["follow_redirects"] is False
         assert "SECRET_TEST_VALUE" not in api.get("/spending").text
         assert "SECRET_TEST_VALUE" not in api.get("/models").text
         assert (

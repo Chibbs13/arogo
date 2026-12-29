@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from importlib.resources import files
 from typing import Literal
 
 import httpx2 as httpx
@@ -45,6 +46,13 @@ class CloudModel(Model):
 
     def digest(self) -> str:
         return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
+
+
+def reviewed_models() -> list[CloudModel]:
+    """The models offered with a key saved in Arogo. Prices come from the providers' own pages
+    and expire; prompts are kept to a size below their long-prompt prices."""
+    rows = json.loads(files("arogo").joinpath("cloud_models.json").read_text(encoding="utf-8"))
+    return [CloudModel.model_validate(row) for row in rows]
 
 
 def configured_models() -> list[CloudModel]:

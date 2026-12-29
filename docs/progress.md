@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #25. Updated 2026-12-29.
+`main` includes PR #26. Updated 2026-12-29.
 
 ## Direction (accepted 2026-12-21)
 
@@ -119,10 +119,11 @@ Plan approved 2026-12-28, as three pull requests, each reviewed before the next 
 
 1. **Automatic backups** (PR #25, merged 2026-12-29, `68c7b16`; the real database was identical after the
    restart). Verified copies before every upgrade and once a day, and `--restore`. No schema change. Design: "Backups" in [architecture.md](architecture.md).
-2. **Portable installation and starting without a provider** (branch `portable-install`, in review). One zip with
+2. **Portable installation and starting without a provider** (PR #26, merged 2026-12-29, `8e986e8`; the real database was
+   identical after the restart, and the final zip passed the local-model and database-copy checks). One zip with
    Python and the interface built in, shared privately with the pilot tester. CI installs and uses it with no
    Ollama, model or provider. Design: "Starting without a provider" in [architecture.md](architecture.md).
-3. **Onboarding:** provider choice and setup inside Arogo; API keys only in Windows Credential Manager, failing
+3. **Onboarding** (branch `onboarding`, in review; design: "Onboarding" in [architecture.md](architecture.md)): provider choice and setup inside Arogo; API keys only in Windows Credential Manager, failing
    safely without it, never in SQLite, backups, logs, browser storage or files; new agents may use a provider the
    user set up, but send nothing before the user approves it and keep $0 spending; guided WSL setup with
    automatic detection and no administrator rights for Arogo itself; and one confirmation for a folder that keeps both permission checks and records.
@@ -146,7 +147,8 @@ not paged; changed tests are recognised by file name; agent search misses names 
 
 ## Exact next actions, in order
 
-1. The operator reviews the portable installation pull request. Onboarding starts only after approval.
+1. The operator reviews the onboarding pull request. After it, milestone 3 (the internal technical pilot) needs approval to start.
+   Not verified yet: a real API request with a saved key, and a PC that never had Arogo's tools.
 2. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
 3. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
    model's load time. The operator can raise it to 120 seconds in that agent's settings.
@@ -164,7 +166,7 @@ migration 011. All suites were rerun on PR #17: Windows 646 passed, 15 skipped; 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 13. Backups: `.local/backup/before-pr23-schema-13/` (current),
+database is at schema 13. Backups: `.local/backup/before-pr26-schema-13/` (current), `.local/backup/before-pr23-schema-13/`,
 `.local/backup/before-pr22-schema-13/`, `.local/backup/before-lifecycle-schema-12/`,
 `.local/backup/after-pr19-schema-12/`, `.local/backup/before-handoffs-schema-11/`,
 `.local/backup/after-pr17-merge/` and `.local/backup/before-learning-schema-10/`. Develop branches in a separate Git worktree: the running

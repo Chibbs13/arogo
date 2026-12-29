@@ -6,8 +6,11 @@ import AgentSettings from './AgentSettings';
 import Capabilities, { ToolApproval } from './Capabilities';
 import CloudControls from './CloudControls';
 import HandoffCard, { PastTasks } from './HandoffCard';
+import Folder from './Folder';
 import ProposalCard from './ProposalCard';
-import Providers, { isSubscription, services } from './Providers';
+import type { Consent } from './ProposalCard';
+import Providers, { isCloud, isOutside, providerName } from './Providers';
+import Setup from './Setup';
 import { LearnControl, SkillAssignmentCard, skillResults, SkillPicker, SkillRevisionCard } from './SkillCard';
 import { EvidenceNote, LocalModels, ModelControl, RunDetails, RunProgress } from './ModelDetails';
 import WorkspacePanel from './WorkspacePanel';
@@ -71,6 +74,7 @@ export default function App() {
   const [panelHidden, setPanelHidden] = useState<Record<string, boolean>>({});
   const [focus, setFocus] = useState<Focus | null>(null);
   const [showProviders, setShowProviders] = useState(false);
+  const [settingUp, setSettingUp] = useState<{ agent: string; used?: string } | null>(null);
   const voice = useVoice(activeId);
   const locks = useRef(new Set<string>());
   const decisionLocks = useRef(new Set<string>());
@@ -189,13 +193,19 @@ export default function App() {
   const panelShown = Boolean(agent && workspaces.length && !panelHidden[activeId]);
   const activeModel = agent ? (modelCatalog?.preferences[agent.id]?.mode === 'auto' ? 'Automatic model' :
     modelCatalog?.preferences[agent.id]?.model ?? (agent.provider === 'none' ? 'No model chosen' : agent.model)) : '';
-  const activeProvider = agent ? modelCatalog?.preferences[agent.id]?.provider : undefined;
-  const onSubscription = isSubscription(activeProvider);
+  const usedProvider = agent ? modelCatalog?.preferences[agent.id]?.provider ?? agent.provider : undefined;
+  const activeProvider = isOutside(usedProvider) ? usedProvider : undefined;
+  // Arogo cannot reply before its first model is chosen, so the choice takes the conversation's place.
+  const unset = activeId === 'arogo' && health?.provider_error?.code === 'provider_not_chosen';
+  const settingUpNow = Boolean(agent && (unset || settingUp?.agent === activeId));
+  const grant = spending?.authorizations[activeId];
+  const needsApproval = Boolean(activeProvider && spending && !(grant?.active && grant.provider === activeProvider &&
+    grant.model === activeModel && grant.profile_digest === spending.profiles[activeId]));
   const sending = Boolean(busy[activeId] || handed.has(activeId));
   const following = handed.size > 0 || handoffs.some(h => h.review_status === 'running') || handoffs.some(h => decisions[`handoff:${h.id}`]?.pending);
   // Where Arogo's own requests go; a lesson needs confirmation when that is not this computer.
   const arogoProvider = modelCatalog?.preferences.arogo?.provider;
-  const sendsTo = arogoProvider ? { id: arogoProvider, name: isSubscription(arogoProvider) ? services[arogoProvider].name : arogoProvider } : null;
+  const sendsTo = arogoProvider ? { id: arogoProvider, name: providerName(arogoProvider) } : null;
   const nameOf = (id: string) => agents.find(person => person.id === id)?.name ?? id;
   // The send request returns when the reply ends; poll meanwhile to show real progress.
   usePolling(running || sending, () => loadThread(activeId));
@@ -274,7 +284,7 @@ export default function App() {
     }
   }
 
-  async function decide(proposal: Proposal, approve: boolean) {
+  async function decide(proposal: Proposal, approve: boolean, consent?: Consent) {
     if (decisionLocks.current.has(proposal.id)) return;
     decisionLocks.current.add(proposal.id);
     setDecisions(old => ({ ...old, [proposal.id]: { pending: true } }));
@@ -285,9 +295,19 @@ export default function App() {
         throw new Error('This proposal changed. Review its configuration again before deciding.');
       }
       await request(`/agent-proposals/${proposal.id}/decision`, { approve });
+      if (approve && consent) {
+        // A separate, recorded approval for exactly the profile that was just added.
+        const { provider, model } = proposal.config;
+        const money = await request<Spending>('/spending');
+        const offer = money.models.find(m => m.provider === provider && m.model === model);
+        await request(`/agents/${encodeURIComponent(proposal.agent_id)}/${isCloud(provider) ? 'cloud' : 'subscription'}-authorization`, {
+          provider, model, profile_digest: money.profiles[proposal.agent_id], approve: true, share_context: true,
+          ...(isCloud(provider) ? { run_limit_usd: consent.run_limit_usd, offer_digest: offer?.digest } : {}) });
+      }
       await loadRegistry();
       setDecisions(old => ({ ...old, [proposal.id]: { pending: false } }));
     } catch (error) {
+      await loadRegistry().catch(() => undefined);
       setDecisions(old => ({ ...old, [proposal.id]: { pending: false, error: errorText(error) } }));
     } finally { decisionLocks.current.delete(proposal.id); }
   }
@@ -358,7 +378,7 @@ export default function App() {
   }
   const durableError = last && last.id > boundary && (last.run_status === 'failed' || last.run_status === 'cancelled') ?
     errorText(new ApiError(last.run_error_code ?? 'request_failed', last.run_error_message ?? 'The reply did not finish.')) : undefined;
-  const outage = activeId === 'arogo' && health?.provider_error ?
+  const outage = activeId === 'arogo' && health?.provider_error && !unset ?
     errorText(new ApiError(health.provider_error.code, health.provider_error.message)) : undefined;
   const problem = !working ? transient ?? durableError ?? outage ?? boot.error : undefined;
   const state: RobotState = working ? 'working' : problem ? 'error' : 'idle';
@@ -369,9 +389,9 @@ export default function App() {
     (row.payload.role === 'assistant' && row.run_status === 'succeeded' && !row.payload.tool_calls.length && row.payload.content)).length;
 
   function card(proposal: Proposal) {
-    return <ProposalCard key={proposal.id} proposal={proposal}
+    return <ProposalCard key={proposal.id} proposal={proposal} spending={spending}
       pending={decisions[proposal.id]?.pending ?? false} error={decisions[proposal.id]?.error}
-      onDecide={(p, approve) => { void decide(p, approve); }} onOpen={select} />;
+      onDecide={(p, approve, consent) => { void decide(p, approve, consent); }} onOpen={select} />;
   }
 
   function taskCard(task: Handoff) {
@@ -387,7 +407,8 @@ export default function App() {
 
   return <div className={`app-shell${panelShown ? ' with-panel' : ''}`}>
     {showProviders && <Providers enabled={health?.providers ?? []} agents={agents} catalog={modelCatalog} spending={spending}
-      onChanged={loadRegistry} onClose={() => { setShowProviders(false); refreshRegistry(); }} />}
+      onChanged={loadRegistry} onSetup={() => { setShowProviders(false); select('arogo'); setSettingUp({ agent: 'arogo' }); }}
+      onClose={() => { setShowProviders(false); refreshRegistry(); }} />}
     <aside className="sidebar" aria-label="Your agents">
       <div className="wordmark">arogo</div>
       <nav aria-label="Agent conversations">
@@ -419,8 +440,8 @@ export default function App() {
     <main className="conversation" aria-label={agent ? `Conversation with ${agent.name}` : 'Conversation'}>
       <header className="conversation-header"><div className="header-identity"><Robot id={activeId} state={state} size={44} />
         <div><h1>{agent?.name ?? 'Arogo'}</h1><p>{agent?.id === 'arogo' ? 'A little help, shaped around you.' : agent?.purpose}</p></div></div>
-        <div className="header-actions">{agent && (agent.id !== 'arogo' || onSubscription) && <span className="model-chip" title="Active model">
-          {isSubscription(activeProvider) && `${services[activeProvider].name} / `}{activeModel}</span>}
+        <div className="header-actions">{agent && (agent.id !== 'arogo' || activeProvider) && <span className="model-chip" title="Active model">
+          {activeProvider && `${providerName(activeProvider)} / `}{activeModel}</span>}
         {agent && workspaces.length > 0 && <button className="quiet header-button" aria-pressed={panelShown}
           onClick={() => setPanelHidden(old => ({ ...old, [activeId]: panelShown }))}>{panelShown ? 'Hide workspace' : 'Workspace'}</button>}
         {voice.speaking && <button className="quiet" onClick={voice.stop}>Stop speech</button>}
@@ -437,7 +458,7 @@ export default function App() {
         {agent && <details className="profile" name="header-panel" key={agent.id}><summary aria-label={`About ${agent.name}`}>About</summary>
           <div className="profile-panel"><Robot id={agent.id} size={56} /><h2>{agent.name}</h2>
             <p>{agent.purpose}</p><p>{agent.personality}</p><dl><dt>Model</dt><dd><ModelControl agent={agent} catalog={modelCatalog} spending={spending}
-              subscriptions={health?.providers ?? []} onSaved={loadRegistry} onConnect={() => setShowProviders(true)} /></dd>
+              subscriptions={health?.providers ?? []} onSaved={loadRegistry} onConnect={() => setShowProviders(true)} onSetup={() => setSettingUp({ agent: agent.id })} /></dd>
               <dt>Tools</dt><dd>{agent.allowed_tools.join(', ') || 'None'}</dd>
               <dt>Skills</dt><dd>{agent.skills.length ? <ul className="skill-list">{agent.skills.map(ref => {
                 const [skillId, revision] = ref.split('@');
@@ -457,7 +478,10 @@ export default function App() {
             <VoiceSettings voice={voice} name={agent.name} /></div>
         </details>}</div>
       </header>
-      <div className="messages" ref={scroll} onScroll={() => {
+      {settingUpNow && agent && <div className="messages"><Setup key={`${agent.id}/${settingUp?.used}`} agent={agent} used={settingUp?.used} enabled={health?.providers ?? []}
+        catalog={modelCatalog} spending={spending} onChanged={loadRegistry}
+        onDone={async () => { await loadRegistry(); setSettingUp(null); }} onCancel={unset ? undefined : () => setSettingUp(null)} /></div>}
+      <div className="messages" hidden={settingUpNow} ref={scroll} onScroll={() => {
         const element = scroll.current;
         if (element) nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 140;
       }}>
@@ -475,6 +499,8 @@ export default function App() {
             {activeId === 'arogo' && agent && <button className="starter" onClick={() => {
               setDrafts(old => ({ ...old, [activeId]: 'Create a mathematics tutor named Euclid.' })); composer.current?.focus();
             }}>Create a mathematics tutor <span aria-hidden="true">↗</span></button>}
+            {agent && activeId !== 'arogo' && !workspaces.length && <details className="share-folder"><summary>Share a folder with {agent.name}</summary>
+              <Folder agent={agent} onSaved={loadRegistry} /></details>}
           </div>}
           {thread.rows.map((row, index) => <Fragment key={row.id}>
             {showBoundary && index === boundaryIndex && <ContextBoundary name={agent?.name ?? 'this agent'} />}
@@ -532,6 +558,9 @@ export default function App() {
           {working && <div className="working"><Robot id={activeId} state="working" size={30} />
             {running && last ? <RunProgress runId={last.run_id} name={agent?.name ?? 'Agent'} /> :
               <span role="status">{agent?.name} is working<span className="working-dots" aria-hidden="true">…</span></span>}</div>}
+          {needsApproval && activeProvider && agent && !working && <div className="provider-card" role="group" aria-label="Approval needed">
+            <p>{agent.name} needs your approval to use {providerName(activeProvider)}. It is asked again whenever {agent.name}’s settings or access change.</p>
+            <button className="primary" onClick={() => setSettingUp({ agent: agent.id, used: activeProvider })}>Review and approve</button></div>}
           {problem && <div className="error-notice" role="alert"><p>{problem}</p>
             <button className="quiet" onClick={() => {
               setSendErrors(old => ({ ...old, [activeId]: undefined }));
@@ -545,7 +574,7 @@ export default function App() {
       <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         <label className="sr-only" htmlFor="message">Message {agent?.name ?? 'Arogo'}</label>
         <textarea id="message" ref={composer} rows={1} maxLength={16384} value={drafts[activeId] ?? ''}
-          disabled={!agent} placeholder={`Message ${agent?.name ?? 'Arogo'}…`}
+          disabled={!agent || unset} placeholder={unset ? 'Choose how Arogo thinks first' : `Message ${agent?.name ?? 'Arogo'}…`}
           onChange={event => setDrafts(old => ({ ...old, [activeId]: event.target.value }))}
           onInput={event => { event.currentTarget.style.height = 'auto'; event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 160)}px`; }}
           onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {

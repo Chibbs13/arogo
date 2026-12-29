@@ -699,7 +699,7 @@ def test_an_unavailable_provider_leaves_the_handoff_pending(external):
     use_claude(external, "bob")
     handoff = propose(external, workspace=None)
     del external.engine.providers["claude"]
-    assert code(decide(external, handoff, share_with="claude")) == (503, "provider_unavailable")
+    assert code(decide(external, handoff, share_with="claude")) == (503, "provider_not_set_up")
     assert current(external, handoff)["status"] == "pending" and not runs_of(external)
 
 

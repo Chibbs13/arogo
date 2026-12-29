@@ -655,7 +655,7 @@ wire normalization. They implement the existing provider contract and run throug
 `Engine._loop`, its token limits and tool registry. No SDK, second engine, routing
 inference or background service is needed. Explicit provider-qualified preferences
 reuse the existing selection flow. Profile/Automatic continue using the profile's
-original free provider. Agent creation cannot inherit a paid model or spending cap.
+original free provider. Agent creation cannot inherit a spending cap (nor, before onboarding, a paid model).
 
 Host configuration declares exact model IDs, text/tools/context/output capabilities,
 standard-tier prices and their expiry. No account access or capability is inferred
@@ -1053,7 +1053,7 @@ never repaired or retried.
 - **UI.** The Providers panel connects accounts and shows the safety check, plan limit and usage.
   Under About, each agent has one provider, model and consent control; it calls the same consent
   and model routes as before. Changing an agent invalidates its consent, and the control asks again.
-- Off by default: the host must set `AROGO_SUBSCRIPTIONS=claude,codex` (either or both). The
+- ChatGPT is offered by default since onboarding; Claude only where the host sets `AROGO_SUBSCRIPTIONS=claude,codex`. The
   Windows launcher reads it from the untracked `.local/local-settings.cmd`. See
   [provider-plan.md](provider-plan.md) for provider terms and limitations.
 
@@ -1185,3 +1185,23 @@ user's own packages. Three files in `portable/` are for the user: install, start
 - Data is in `%LOCALAPPDATA%\Arogo`, where provider sign-ins already were. An update never touches it; the pre-upgrade
   backup runs at the next start. This checkout's launcher and `data/` are unchanged and separate.
 - Voice, Ollama and models are not included. The build is not signed, and CI does not upload it.
+
+## Onboarding (operator-approved, 2026-12-29)
+
+One question, "How should Arogo think?", takes the place of the conversation while Arogo has no model. It uses the
+existing provider, consent and spending routes; there is no onboarding state, schema change or second engine.
+
+- **Local.** `local_setup.py` asks only the loopback Ollama address, and only when the user looks. A download needs the
+  exact model and size the user saw, stops if it grows past that size, and can be cancelled. `POST
+  /agents/{id}/local-model` verifies an installed model and changes only the profile's provider and model.
+- **Subscription.** ChatGPT is offered, not chosen. Claude stays limited to hosts that enable it. Programs installed
+  while Arogo runs are found through the PATH in the registry.
+- **API keys.** `credentials.py` is the only place that reads or writes a key. Validation errors no longer repeat
+  what was sent, for any route. Offered models: [cloud-inference.md](cloud-inference.md).
+- **New agents.** A proposal may name an outside provider that is set up. Where the model names none, the host fills
+  in the one Arogo itself uses. The $0 cap stays, and `validate_agent(proposed=True)` skips only the consent that cannot
+  exist yet; every request still checks it. The card's tick box makes the ordinary authorization call after adding.
+- **A folder.** `POST /agents/{id}/folder` runs the workspace approval and then the exact capability proposal, each
+  with its own checks and record. If the second is refused, the first is revoked and a folder just created is removed.
+  An approved folder with another mode gets a new identifier, so other agents' access never changes.
+- **Programs.** `GET /execution/setup` names the missing part of WSL. Arogo shows the command and never runs it.

@@ -22,6 +22,9 @@ from .skills import active, split_ref
 from .store import Store
 from .tools import ToolRegistry
 
+# Providers that run outside this computer; everything else is local or a test stand-in.
+OUTSIDE = {"openai", "anthropic", "claude", "codex"}
+
 
 class Engine:
     def __init__(
@@ -80,6 +83,13 @@ class Engine:
         provider = self.providers.get(provider_id or agent.provider)
         if provider is None and (provider_id or agent.provider) == NOT_CHOSEN:
             raise provider_not_chosen()
+        if provider is None and (provider_id or agent.provider) in OUTSIDE:
+            raise ArogoError(
+                "provider_not_set_up",
+                f"{agent.name}'s provider is not set up here any more. Set it up again under "
+                "Providers, or choose another model under About.",
+                503,
+            )
         if provider is None:
             raise ArogoError(
                 "provider_unavailable",
@@ -89,12 +99,20 @@ class Engine:
         return provider
 
     def validate_agent(
-        self, agent: AgentConfig, model: str | None = None, provider_id: str | None = None
+        self,
+        agent: AgentConfig,
+        model: str | None = None,
+        provider_id: str | None = None,
+        *,
+        proposed: bool = False,
     ) -> tuple[Provider, tuple[dict, ...]]:
-        """Shared capability validation for execution and profile proposals."""
+        """Shared capability validation for execution and profile proposals. A `proposed` agent
+        cannot have the operator's consent yet; it is checked before anything is sent."""
         provider = self.provider(agent, provider_id)
         capabilities = provider.model_capabilities(model or agent.model)
-        if capabilities.cost == "paid":
+        if proposed and capabilities.cost in {"paid", "subscription"}:
+            pass
+        elif capabilities.cost == "paid":
             self.billing.check(agent, provider_id or agent.provider, model or agent.model)
         elif capabilities.cost == "subscription":
             self.billing.check_subscription(
