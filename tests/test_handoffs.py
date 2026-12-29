@@ -28,7 +28,7 @@ from arogo.architect import (
 from arogo.errors import ArogoError
 from arogo.execution import ProgramResult, RunProgram
 from arogo.handoffs import check_state
-from arogo.models import Limits, ModelPreference, Verification
+from arogo.models import Limits, ModelPreference, SkillDraft, Verification
 from arogo.providers import DeterministicProvider
 from arogo.resources import WorkspaceApproval, approve_workspace, revoke_resource
 from arogo.store import Store
@@ -317,8 +317,9 @@ def test_agent_pages_reach_everyone_once(api, config):
             data = catalog(api, offset=offset, query=query)
             assert data["agent_count"] == 45 and len(data["agents"]) <= 20
             assert data["more_agents"] == (data["agent_catalog_next_offset"] is not None)
-            seen, offset = seen + ids(data), data["agent_catalog_next_offset"]
-            pages += 1
+            following = data["agent_catalog_next_offset"]
+            assert following in (None, offset + 20)  # Always onward, so this loop ends.
+            seen, offset, pages = seen + ids(data), following, pages + 1
         assert pages == 3 and sorted(seen) == [a.id for a in api.store.agents()]
     assert data["agent_matches"] == sum("maker" in i for i in seen) > 20
     assert ids(catalog(api, offset=60)) == []
@@ -332,6 +333,57 @@ def test_page_edges_have_exact_counts(api, config, count):
     assert data["agent_catalog_next_offset"] == (20 if count == 21 else None)
     assert bool(data["finding_agents"]) == (count == 21)  # The model is told how to search.
     assert data["agent_matches"] is None  # Nothing was searched for.
+
+
+def many_skills(api, count, decision=None, prefix="skill"):
+    for i in range(count):
+        draft = SkillDraft(id=f"{prefix}-{i:03}", description=f"Topic t{i}t", instructions="x")
+        row = api.store.propose_skill(draft, "arogo")
+        if decision is not None:
+            api.store.decide_skill(row["skill_id"], 1, decision, row["digest"])
+
+
+def refs(data):
+    return [s["ref"] for s in data["stored_skills"]]
+
+
+@pytest.mark.parametrize("rejected", [21, 201])
+def test_rejected_skills_do_not_hide_an_approved_one(api, rejected):
+    many_skills(api, 1, True, "kept")
+    many_skills(api, rejected, False)
+    data = catalog(api)
+    assert (refs(data), data["stored_skill_count"]) == (["kept-000@1"], 1)
+    assert data["stored_skill_next_offset"] is None
+    # The operator's list and lessons read the same rows.
+    assert "kept-000" in [r["skill_id"] for r in api.get("/skills").json()["revisions"]]
+
+
+def test_older_skills_are_reached_by_name_or_page(api):
+    many_skills(api, 45, True)
+    first = catalog(api)
+    assert (len(refs(first)), first["stored_skill_count"]) == (20, 45)
+    missing = next(f"skill-{i:03}@1" for i in range(45) if f"skill-{i:03}@1" not in refs(first))
+    assert refs(catalog(api, query=missing.partition("@")[0]))[0] == missing
+    number = int(missing[6:9])
+    assert refs(catalog(api, query=f"t{number}t topic"))[0] == missing
+    seen = refs(first)
+    for offset in (20, 40):
+        assert first["stored_skill_next_offset"] == offset
+        first = catalog(api, offset=offset)
+        seen += refs(first)
+    assert first["stored_skill_next_offset"] is None
+    assert len(seen) == len(set(seen)) == 45
+
+
+def test_a_learned_skill_is_not_found_by_its_withheld_description(api):
+    many_skills(api, 25, True)
+    everyone = refs(catalog(api))
+    hidden = next(f"skill-{i:03}@1" for i in range(25) if f"skill-{i:03}@1" not in everyone)
+    api.store.skill_sources = lambda: {hidden: {"run_id": "r", "agent_id": "bob"}}
+    number = int(hidden[6:9])
+    assert refs(catalog(api, query=f"t{number}t topic"))[0] != hidden
+    found = catalog(api, query=hidden.partition("@")[0])["stored_skills"][0]
+    assert found["ref"] == hidden and found["description"] == "Learned from a verified reply."
 
 
 def test_looking_for_a_tool_still_lists_the_agents(api, config):
@@ -1291,6 +1343,7 @@ def test_history_pages_reach_everything_once_newest_decision_first(api):
     seen = list(settled)
     while page := listed(api, before=seen[-1]):
         assert len(page) <= 50 and all(h["settled_at"] for h in page.values())
+        assert not set(page) & set(seen)  # Always onward, so this loop ends.
         seen += page
     assert len(seen) == len(set(seen)) == 120
     decide(api, old, False).raise_for_status()

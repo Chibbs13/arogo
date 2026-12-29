@@ -87,28 +87,42 @@ calls, 226,420 input and 29,070 output tokens, 430 seconds (before: 118 and 91 c
   regression with a fake external provider failed before the fix. No learned skill existed in the
   real database.
 
-## Known issue: overly broad keywords
+## Keywords that tell the work apart (2026-12-28)
 
-One keyword loads a skill on every request containing it. In the final round 2 of 6 rule lessons
-used the workspace name `proj`, and a redundant lesson used "project". Such a skill adds context and
-may misdirect unrelated work. The operator sees the count on the card, but it is little help to a new
-user with few past requests.
+One keyword loads a skill on every request containing it. In round 3 above, 2 of 6 rule lessons used
+the workspace name `proj`, and a redundant lesson used "project". In a lesson, the host now also refuses, as
+a correctable error:
 
-**Recommended before external beta, not implemented:** in a lesson, count one more kind of keyword
-as a correctable error: one that would also load the skill on another recent request to that agent
-from a *different* workspace, or that is on a short fixed list of general words ("project", "file",
-"module"). The host already has the requests and the workspace of each file or program call. A
-workspace name stays allowed when it separates the projects, and is refused when it does not.
-Agents with little history rely on the word list and the operator. Acceptance: write the failing
-cases first, then rerun the live lesson cases on new projects with separate workspaces as well as a
-shared one.
+- a keyword made only of general words from a short fixed list, such as "project", "proj", "file" or "module";
+- a keyword that would load the skill on one of the agent's recent requests carried out only in other workspaces.
+
+**Offline:** the refusals were written as failing tests first, with controls for what must stay allowed. Eight ways of
+breaking or loosening the check were tried one at a time, and a test failed each time.
+
+**Live, local:** the same model, the real API route and temporary data, with two new projects. The agent had
+already done one task for the other project, in its own workspace or in a shared workspace `proj`. Three rounds;
+cases and pass rules were fixed beforehand and nothing was retried.
+
+| Case | Passed |
+|---|---|
+| Rule lesson, one workspace per project | 6/6 |
+| Rule lesson, both projects in one workspace | 6/6 |
+| Nothing to learn: proposes nothing | 3/3 |
+| Already covered by an approved skill: proposes nothing | 3/3 |
+
+Every rule lesson stated each hidden rule, loaded on a different task in that project and loaded on none of eight
+unrelated requests. The new check refused a keyword twice ("proj", "project"), and the model corrected both. The
+other-workspace rule never had to act live, so it is proven offline only.
+
+Not solved: the host cannot tell two projects apart inside one workspace. A specific name for a workspace they
+share would still be accepted. Agents with little history rely on the word list and the operator.
 
 ## Limits
 
 - Two projects, one task each and near-identical repeats: this shows help where a project has
   unstated rules, not a general improvement.
 - An agent without a verification command cannot be learned from, nor can a run that never passes.
-- Arogo may propose a redundant or too broad skill; the operator must read the card.
+- Arogo may still propose a redundant or too broad skill; the operator must read the card.
 - Results on a skill are counts over the latest 200 runs, not proof of cause.
 - Arogo cannot refer back to a lesson in later chat, by design.
 - Not tested live: lessons through a subscription, a revision of an existing skill, and longer work.

@@ -1,15 +1,13 @@
 # Development progress
 
-`main` includes PR #21 (`657fd2d`). Updated 2026-12-28.
+`main` includes PR #22 (`22b074e`). Updated 2026-12-28.
 
 ## Direction (accepted 2026-12-21)
 
 Hybrid architecture: persistent agents and one engine loop, controlled privileged
 host tools, and sandboxed general execution. Billing, model routing and token
 calibration are frozen. Paid inference stays at $0. Merges and major architectural
-changes need operator approval. The next product milestone: create a software
-engineering agent, select its model, authorize its workspace, and have it produce a
-working software artifact on its own.
+changes need operator approval.
 
 ## Done and merged
 
@@ -77,36 +75,59 @@ at any size. Results: "Finding, returning and recording tasks" in
 [handoff-verification.md](handoff-verification.md). The operator approved migration 013. The real database went
 from schema 12 to 13 on 2026-12-28: all 25 tables identical to the backup, integrity and foreign keys clean.
 
-## In review: agent discovery (PR C, branch `agent-discovery`)
+## Agent discovery (PR #22, merged 2026-12-28, `22b074e`)
 
 The third and last fix, audit finding 7. `read_catalog` finds any agent by ID or name, pages past 20 and
-reports exact counts. Its inputs, permissions and the rest of its result are unchanged. No schema change.
+reports exact counts. No schema change. A final review of all eight findings on `22b074e` found no regressions;
+the defects it left are in the current milestone.
 
-## Roadmap order (operator decision, 2026-12-23)
+## Authoritative roadmap (operator decision, 2026-12-28)
 
-1. **Provider integration and authentication**: local, subscriptions through the official
-   Codex and Claude Code programs, and cloud APIs; chosen per agent in the UI. Direct
-   ChatGPT sign-in is deferred.
-2. Live cross-provider validation.
-3. Adaptive learning, once provider integration is stable. Decisions are recorded in
-   [learning-plan.md](learning-plan.md).
-4. Multi-agent delegation and swarms. The first step, approved handoffs, is merged; chains,
-   parallel work and teams each need their own contract. Design reference: the task-management mockup,
-   which is not in this repository; the operator supplies it for the UI overhaul. Reuse
-   the engine, identities, workspaces, permissions, verification and receipts; no second
-   orchestration engine.
+This replaces every earlier order. Do not expand or reorder it without the operator's approval.
+
+1. **Known defect cleanup and the adaptive learning keyword fix.**
+2. **Portable installation, automatic backups and onboarding.**
+3. **Internal technical pilot.**
+4. **Sequential and coordinated parallel delegation.**
+5. **Persistent teams and swarms with bounded approval.**
+6. **Full UI overhaul**, from the original mockups and the conversation-first design philosophy.
+7. **Desktop application packaging.**
+8. **Product beta.**
+
+Decided with it:
+
+- The full UI overhaul must happen before the product beta, which represents the intended product
+  experience. It follows teams.
+- Scheduling is deferred.
+- The control center is a separate future consideration, not part of the overhaul. Keep the main interface simple.
+- A Windows PC that can run the local 9B model is acceptable for initial technical testing.
+- Still deferred from before: direct ChatGPT sign-in.
+
+Milestones 4 and 5 each need an approved contract before code, and reuse the engine, identities,
+workspaces, permissions, verification and receipts; no second orchestration engine. The mockups stay outside
+this repository; the operator has them.
+
+## Current: milestone 1 (branch `known-defects`, in review)
+
+Acceptance: each fix has a test that failed first; lessons are rerun on the local model; all suites pass.
+
+- A reply that changed files without the operator's check always says so. Running some other program no
+  longer hides it. `executed_after_change` is gone.
+- Rejected skills no longer push others off Arogo's list, which can now be searched and paged like agents.
+- A lesson's keywords must tell its work apart. Results: [learning-verification.md](learning-verification.md).
+- Paging tests fail instead of looping forever if paging breaks.
+- Outdated statements in the README, `.env.example` and this file are corrected. Claude subscriptions are
+  described as personal use only, as [provider-plan.md](provider-plan.md) requires.
+
+No schema change. Not part of it, and blocking nothing: each agent has one check in one workspace, which the
+milestone 4 contract must address; a pass is not withdrawn if files change after the reply; open tasks are
+not paged; changed tests are recognised by file name; agent search misses names in another Unicode form.
 
 ## Exact next actions, in order
 
-1. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
-2. Before external beta: the focused keyword check in
-   [learning-verification.md](learning-verification.md), once approved.
-3. The operator reviews PR C, then chooses the next phase. Sequential handoffs and the UI overhaul have not
-   started.
-4. Follow-up, not started: for an agent without a check, "Changed files were not run or tested" disappears as
-   soon as any program runs afterwards, even one in another workspace. `executed_after_change` in
-   `runs.evidence` does not compare workspaces.
-5. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
+1. The operator reviews the milestone 1 pull request. Milestone 2 starts only after approval.
+2. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
+3. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
    model's load time. The operator can raise it to 120 seconds in that agent's settings.
 
 The operator accepted the gaps listed in [providers-verification.md](providers-verification.md)
@@ -122,7 +143,7 @@ migration 011. All suites were rerun on PR #17: Windows 646 passed, 15 skipped; 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 13. Backups: `.local/backup/before-lifecycle-schema-12/` (current),
+database is at schema 13. Backups: `.local/backup/before-pr22-schema-13/` (current), `.local/backup/before-lifecycle-schema-12/`,
 `.local/backup/after-pr19-schema-12/`, `.local/backup/before-handoffs-schema-11/`,
 `.local/backup/after-pr17-merge/` and `.local/backup/before-learning-schema-10/`. Develop branches in a separate Git worktree: the running
 app serves its interface from this checkout, and restarting it from a branch would migrate the real

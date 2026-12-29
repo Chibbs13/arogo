@@ -56,7 +56,16 @@ def api(tmp_path):
         yield client
 
 
-def finished(store, *codes, request=REQUEST, agent="pip", edit_after=False, status="succeeded"):
+def finished(
+    store,
+    *codes,
+    request=REQUEST,
+    agent="pip",
+    edit_after=False,
+    status="succeeded",
+    workspace="w",
+    folder=None,
+):
     """A finished run with one edit and one operator check per return code."""
     run = store.start(agent, request)
     steps = []
@@ -68,8 +77,10 @@ def finished(store, *codes, request=REQUEST, agent="pip", edit_after=False, stat
     if edit_after:
         steps.append(("file_edit", "edit-last", None))
     for tool, call_id, code in steps:
-        edit = {"workspace": "w", "path": "discount.py", "old": "a", "new": f"b {call_id}"}
-        arguments = edit if code is None else {"workspace": "w", "program": "python3 check.py"}
+        edit = {"workspace": workspace, "path": "discount.py", "old": "a", "new": f"b {call_id}"}
+        arguments = (
+            edit if code is None else {"workspace": workspace, "program": "python3 check.py"}
+        )
         result = {}
         if code is not None:
             outcome = "failed" if code else "succeeded"
@@ -77,8 +88,8 @@ def finished(store, *codes, request=REQUEST, agent="pip", edit_after=False, stat
             result = {"data": {"status": outcome, "return_code": code, "output": output}}
         with store.connect() as db:
             db.execute(
-                "INSERT INTO tool_receipts(run_id,call_id,tool,status,result,effects,arguments) "
-                "VALUES (?,?,?,'succeeded',?,?,?)",
+                "INSERT INTO tool_receipts(run_id,call_id,tool,status,result,effects,arguments,"
+                "resources) VALUES (?,?,?,'succeeded',?,?,?,?)",
                 (
                     run,
                     call_id,
@@ -86,6 +97,7 @@ def finished(store, *codes, request=REQUEST, agent="pip", edit_after=False, stat
                     json.dumps(result),
                     "local_write" if code is None else "execute",
                     json.dumps(arguments),
+                    json.dumps({workspace: folder} if folder else {}),
                 ),
             )
     store.append(agent, run, Message(role="assistant", content="Done."))
@@ -282,6 +294,73 @@ def test_a_lesson_can_correct_a_refused_skill(api, changes, message):
     assert message in provider.requests[2].messages[-1].content
 
 
+def propose_keywords(api, run, *keywords):
+    """The status of a lesson's proposal with these keywords, and what its model was told."""
+    read, good, _ = lesson(run, keywords=list(keywords))
+    provider = script(api, read, good)
+    return tools(learn(api, run))[-1][1], provider.requests[2].messages[-1].content
+
+
+@pytest.mark.parametrize(
+    "keyword", ["project", "file", "module", "the", "proj", "python module", "create"]
+)
+def test_a_general_keyword_is_refused_and_can_be_corrected(api, keyword):
+    request = "In workspace proj, the ledger project, create a file for the python module tax."
+    run = finished(api.store, 0, request=request)
+    read, bad, _ = lesson(run, keywords=["ledger", keyword])
+    provider = script(api, read, bad, lesson(run)[1])
+    assert [s for _, s in tools(learn(api, run))] == ["succeeded", "failed", "succeeded"]
+    assert f"Too general: {keyword}." in provider.requests[2].messages[-1].content
+
+
+def test_a_phrase_with_one_specific_word_is_allowed(api):
+    run = finished(api.store, 0)
+    assert propose_keywords(api, run, "ledger project")[0] == "succeeded"
+
+
+def test_a_keyword_that_loads_on_work_in_another_workspace_is_refused(api):
+    finished(api.store, 0, request="Secret plan: add a discount page.", workspace="shop")
+    run = finished(api.store, 0, request="In ledger, add a discount rule.", workspace="ledger")
+    status, told = propose_keywords(api, run, "ledger", "discount")
+    assert status == "failed" and "Too general: discount." in told
+    assert "Secret plan" not in told and "shop" not in told  # Another request's work.
+
+
+def test_a_workspace_name_is_allowed_only_while_it_separates_the_work(api):
+    finished(api.store, 0, request="In ledger, add tax.py.", workspace="ledger")  # Same place.
+    finished(api.store, 0, request="Add a page.", workspace="shop")
+    api.store.start("pip", "What does ledger mean?")  # A question that used no workspace.
+    with api.store.connect() as db:
+        db.execute("UPDATE runs SET status='succeeded' WHERE status='running'")
+    run = finished(api.store, 0, request="In ledger, add fees.py.", workspace="ledger")
+    assert propose_keywords(api, run, "ledger")[0] == "succeeded"
+    finished(api.store, 0, request="Copy the ledger style here.", workspace="shop")
+    run = finished(api.store, 0, request="In ledger, add rates.py.", workspace="ledger")
+    assert propose_keywords(api, run, "ledger")[0] == "failed"
+
+
+def test_two_names_for_one_folder_are_one_workspace(api):
+    finished(api.store, 0, request="Ledger: add tax.py.", workspace="old", folder="d1")
+    run = finished(api.store, 0, request="Ledger: add fees.py.", workspace="new", folder="d1")
+    assert propose_keywords(api, run, "ledger")[0] == "succeeded"
+    # Approving the same name again, with other access, is not another project either.
+    finished(api.store, 0, request="Invoice: add tax.py.", workspace="bills", folder="d2")
+    run = finished(api.store, 0, request="Invoice: add fees.py.", workspace="bills", folder="d3")
+    assert propose_keywords(api, run, "invoice")[0] == "succeeded"
+
+
+def test_naming_the_skill_in_other_work_does_not_make_its_keywords_general(api):
+    finished(api.store, 0, request="Use #ledger-rules here too.", workspace="shop")
+    run = finished(api.store, 0, request="In ledger, add tax.py.", workspace="ledger")
+    assert propose_keywords(api, run, "tax")[0] == "succeeded"
+
+
+def test_only_this_agents_other_work_counts(api, config):
+    api.store.seed(config.model_copy(update={"id": "euclid", "name": "Euclid"}))
+    finished(api.store, 0, request="Ledger page", agent="euclid", workspace="shop")
+    assert propose_keywords(api, finished(api.store, 0), "ledger")[0] == "succeeded"
+
+
 def test_one_skill_per_lesson_and_only_for_the_source_agent(api, config):
     api.store.seed(config.model_copy(update={"id": "euclid", "name": "Euclid"}))
     run = finished(api.store, 0)
@@ -295,7 +374,8 @@ def test_one_skill_per_lesson_and_only_for_the_source_agent(api, config):
 
 
 def test_ordinary_skill_proposals_keep_their_rules(api):
-    script(api, [call("propose_skill", **SKILL | {"instructions": "x" * 2_000})])
+    general = {"instructions": "x" * 2_000, "keywords": ["project"]}
+    script(api, [call("propose_skill", **SKILL | general)])
     reply = api.post("/agents/arogo/messages", json={"content": "Propose a skill"})
     assert tools(reply) == [("propose_skill", "succeeded")]
     assert api.get("/skills").json()["revisions"][0]["source"] is None

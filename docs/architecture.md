@@ -878,6 +878,8 @@ test run). The answer is evidence, not text analysis.
   `not_run`, `failed`, `outdated`, `unchecked` (files changed in a workspace the check did not
   cover), `outside` (checked, but not the workspace the task named) and `altered` (the check's own
   files changed). The card, the chat, learning and skill results all read it; none decides again.
+  Without a check there is no verdict, and the chat says no check ran on the changed files,
+  whatever else the agent ran.
   It never says the work itself is correct. `conclusive` says whether the result, pass or fail,
   speaks for exactly this work; only those count in skill results.
 - **Coverage.** `Store.evidence` supplies the attempts a run revises and the workspace its task named.
@@ -1076,14 +1078,20 @@ route; the contract is in [learning-plan.md](learning-plan.md).
   covers its own conversation, not another agent's work, so a lesson read locally must not be
   resent after Arogo moves to Claude. Lesson runs therefore start without earlier messages and are
   never resent. They remain in the visible history; Arogo cannot refer back to them. For the same
-  reason `read_catalog` lists a learned skill by ID, revision and status without its description. An
+  reason `read_catalog` lists a learned skill by ID, revision and status without its description, and
+  a search does not match that description. An
   approved skill's text still goes to whichever provider its own agent uses, and to Arogo's
   provider inside a later confirmed lesson from that agent. `read_run_evidence` names only the source
   agent's own skills: learned from it, or assigned to it and not learned from another agent.
 - **Rules on the proposal**, enforced by the host and correctable by the model: evidence seen
   first, one skill per lesson, at most 1,500 characters, one to four keywords, assignment only to
   the source agent. Every keyword must appear in the source request: live, the model added
-  "module" although told not to, and one general keyword loads a skill everywhere.
+  "module" although told not to, and one general keyword loads a skill everywhere. A keyword must also
+  tell the work apart. It is refused if it consists only of general words (`GENERAL` in `skills.py`), or
+  if it would load the skill on one of the agent's latest 200 requests whose own tool calls used
+  only other workspaces. Workspaces match by name or approved folder; a request that used none proves
+  nothing and is ignored. The refusal does not say which rule applied or name the other work, because
+  only one run was shared. Ordinary skill proposals keep their rules; the operator reads those keywords.
 - **Review.** `GET /skills` derives the source, how many other recent requests would load the
   skill, a diff against the newest approved revision, and per revision how many recent runs
   loaded it and passed their check. These are counts over the latest 200 runs, not proof of cause.

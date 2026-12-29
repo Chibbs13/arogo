@@ -9,7 +9,7 @@ from .errors import ArogoError
 from .handoffs import HandoffRequest, HandoffResult, Handoffs
 from .models import AgentConfig, Identifier, Limits, Model, SkillDraft
 from .runs import summary
-from .skills import active, split_ref
+from .skills import GENERAL, active, has_keyword, split_ref
 from .tool_proposals import GrantRequest, GrantResult, ToolProposals
 from .tools import Tool, ToolContext, ToolRegistry
 
@@ -51,7 +51,7 @@ LESSON = (
 )
 
 
-AGENT_PAGE = 20  # Agents listed in one catalog result.
+PAGE = 20  # Agents, and stored skills, listed in one catalog result.
 
 
 def ranked(agents: list[AgentConfig], query: str) -> tuple[list[AgentConfig], int]:
@@ -64,6 +64,13 @@ def ranked(agents: list[AgentConfig], query: str) -> tuple[list[AgentConfig], in
         return 0 if query in names else 1 if all(w in " ".join(names) for w in query.split()) else 2
 
     return sorted(agents, key=rank), sum(rank(agent) < 2 for agent in agents)
+
+
+def page(count: int, offset: int) -> tuple[int, int | None]:
+    """Where the page holding this offset starts, and the next one. Tool pages are shorter, so
+    their offsets stay within a page; a set that fits one page is always listed whole."""
+    start = offset // PAGE * PAGE if count > PAGE else 0
+    return start, start + PAGE if count > start + PAGE else None
 
 
 class Empty(Model):
@@ -233,10 +240,7 @@ class Architect:
 
     async def catalog(self, args: Empty) -> Catalog:
         agents, matches = ranked(self.engine.store.agents(), args.query)
-        # Tool pages are shorter, so their offsets stay within an agent page. A set that fits
-        # one page is always listed whole.
-        start = args.offset // AGENT_PAGE * AGENT_PAGE if len(agents) > AGENT_PAGE else 0
-        following = start + AGENT_PAGE if len(agents) > start + AGENT_PAGE else None
+        start, following = page(len(agents), args.offset)
         matching = [
             t
             for t in self.specialist_tools().values()
@@ -246,6 +250,23 @@ class Architect:
         # A learned skill's description was written from another agent's work, whose sharing
         # was confirmed for one lesson only, so it is not repeated in later conversations.
         learned = self.engine.store.skill_sources()
+        stored = [
+            {
+                "ref": (ref := f"{row['skill_id']}@{row['revision']}"),
+                "status": row["status"],
+                "description": "Learned from a verified reply."
+                if ref in learned
+                else SkillDraft.model_validate_json(row["draft"]).description,
+            }
+            for row in self.engine.store.skill_revisions()
+            if row["status"] != "rejected"
+        ]
+        # Like agents, those the query matches come first: every word of it in what is shown.
+        words = args.query.casefold().split()
+        stored.sort(
+            key=lambda s: not all(w in f"{s['ref']} {s['description']}".casefold() for w in words)
+        )
+        first_skill, next_skill = page(len(stored), args.offset)
         return Catalog(
             data={
                 "agents": [
@@ -256,7 +277,7 @@ class Architect:
                         "skills": a.skills,
                         "workspaces": list(self.handoffs.workspaces(a, resources)),
                     }
-                    for a in agents[start : start + AGENT_PAGE]
+                    for a in agents[start : start + PAGE]
                 ],
                 "agent_count": len(agents),
                 "agent_matches": matches if args.query.strip() else None,
@@ -264,7 +285,7 @@ class Architect:
                 "agent_catalog_next_offset": following,
                 "finding_agents": "Set query to an agent's id or name to list it first, or offset "
                 "to agent_catalog_next_offset for the next agents."
-                if len(agents) > AGENT_PAGE
+                if len(agents) > PAGE
                 else None,
                 "naming": "Preserve any user-specified name. Otherwise choose a short, memorable "
                 "original name distinct from the existing agents; avoid generic role labels "
@@ -301,17 +322,9 @@ class Architect:
                     {"id": key, "description": skill.description}
                     for key, skill in self.engine.skills.items()
                 ],
-                "stored_skills": [
-                    {
-                        "ref": (ref := f"{row['skill_id']}@{row['revision']}"),
-                        "status": row["status"],
-                        "description": "Learned from a verified reply."
-                        if ref in learned
-                        else SkillDraft.model_validate_json(row["draft"]).description,
-                    }
-                    for row in self.engine.store.skill_revisions()[:20]
-                    if row["status"] != "rejected"
-                ],
+                "stored_skills": stored[first_skill : first_skill + PAGE],
+                "stored_skill_count": len(stored),
+                "stored_skill_next_offset": next_skill,
                 "models": [
                     {
                         "provider": key,
@@ -449,11 +462,8 @@ class Architect:
         request = store.run_messages(lesson["learned_from"])[0].content
         # The model adds general words despite the instructions; one is enough to load a skill
         # everywhere, so each keyword must come from the request it was learned from.
-        stray = [
-            word
-            for word in draft.keywords
-            if not active(draft.model_copy(update={"keywords": (word,)}), request)
-        ]
+        stray = [word for word in draft.keywords if not has_keyword(request, word)]
+        broad = [] if stray else self._broad(draft, lesson["learned_from"])
         problem = None
         if EVIDENCE not in seen:
             problem = "Read the run's evidence first."
@@ -466,8 +476,30 @@ class Architect:
                 f"Not in the original request: {', '.join(stray)}. Use only specific words "
                 "from that request as keywords."
             )
+        elif broad:  # Says nothing about the other work, which was not shared for this lesson.
+            problem = (
+                f"Too general: {', '.join(broad)}. Each keyword alone loads the skill, so use "
+                "only words from the request that name this project or kind of work."
+            )
         if problem:
             raise ArogoError("lesson_rule", problem, no_effect=True, recoverable=True)
+
+    def _broad(self, draft: SkillDraft, source: str) -> list[str]:
+        """Keywords that do not tell this work apart: only general words, or also loading on a
+        recent request the same agent carried out entirely in other workspaces."""
+        store = self.engine.store
+        requests = store.requests(store.run(source)["agent_id"])
+        others = {run: text for run, text in requests if run != source and active(draft, text)}
+        used = store.workspaces_used([source, *others])
+        elsewhere = [
+            text for run, text in others.items() if used[run] and not used[run] & used[source]
+        ]
+        return [
+            word
+            for word in draft.keywords
+            if GENERAL.issuperset(word.split())
+            or any(has_keyword(text, word) for text in elsewhere)
+        ]
 
     def skill_catalog(self) -> dict:
         """Stored skills for the operator's review, with source, reach and recorded results."""

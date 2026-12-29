@@ -202,7 +202,7 @@ for (const [verdict, cardText, chatText] of [
   try {
     // test_handoffs.py proves the verdicts; here every file listed is in place, so only the backend's answer can warn.
     const files = Array.from({ length: 20 }, (_, i) => ({ workspace: 'shop', path: `n${i}.txt` }));
-    const evidence = { changed_files: true, executed_after_change: true, files, omitted_files: 1, changed_workspaces: ['shop', 'extra'], outside: ['extra'],
+    const evidence = { changed_files: true, files, omitted_files: 1, changed_workspaces: ['shop', 'extra'], outside: ['extra'],
       verification: { command: 'python3 check.py', workspace: 'work', passed: true, verdict, return_code: 0, output: 'OK',
         altered: [], unchecked: verdict === 'unchecked' ? ['extra'] : [] } };
     await page.route('**/handoffs', async route => {

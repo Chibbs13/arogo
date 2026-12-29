@@ -9,9 +9,11 @@ light and dark themes, and a compact agent sidebar. **Arogo**, the conversationa
 master, proposes specialist agents and can propose handing one task to an existing one.
 A user reviews and approves the exact proposal before an agent or permission is
 activated. Specialists share the same engine and have independent persistent chats.
-Local Ollama inference remains the default. An agent can instead use a Claude or ChatGPT
-subscription through the official Claude Code or Codex program, connected under
-**Providers** and approved per agent. Optional OpenAI and Anthropic API inference requires host configuration, explicit context authorization, a cumulative budget,
+Local Ollama inference remains the default. An agent can instead use your own ChatGPT
+subscription through the official Codex program, connected under **Providers** and approved
+per agent. The same support exists for Claude Code but is off by default and only for the
+operator's personal use: it is not offered to other Arogo users unless Anthropic confirms that is
+allowed (see [provider terms](docs/provider-plan.md#5-provider-terms-read-2026-12-23)). Optional OpenAI and Anthropic API inference requires host configuration, explicit context authorization, a cumulative budget,
 a per-run limit and explicit model selection. Both spending limits default to **$0**.
 Pip's deterministic offline demonstration remains available without a model.
 Automatic selection stays local. There are no agent teams, task chains, scheduling or desktop packaging.
@@ -173,8 +175,8 @@ Invoke-RestMethod http://127.0.0.1:8000/agents/pip/messages -Method Post `
 `src/arogo/demo.json` seeds **Pip**, an original paper-lantern keeper character.
 The database stores its validated configuration and persistent identity. Existing
 configuration is preserved on restart; editing the seed does not overwrite it.
-There is no general profile editing API; approved skill assignments and operator
-skill removal change only an agent's `skills`. Arogo creates new identities through proposals;
+The operator edits an agent's instructions, limits, verification command and approved skills
+under **About → Instructions and limits**; its ID cannot change. Arogo creates new identities through proposals;
 a trusted Python caller can also seed an `AgentConfig`. Every identity uses the
 same `Engine`. Existing master model preferences are preserved; changing the
 environment to a different model fails visibly rather than rewriting the profile.
@@ -268,6 +270,8 @@ skills to itself.
 if that check covered every workspace the reply changed, its own tests and setup were left alone, and
 the agent worked only in the workspace its task named, if any.
 Arogo then reads a bounded summary of that run and may propose one skill for that agent, or none.
+Its keywords must tell that work apart: general words, and words that would also load it on the agent's
+recent work in another workspace, are refused.
 Nothing is learned automatically, and both approvals above still apply. If Arogo uses a
 subscription or cloud provider, each lesson asks before sending the other agent's work there.
 
@@ -324,8 +328,9 @@ generation tokens; preflight uses a conservative byte-based estimate with templa
 headroom and stops on an overrun before executing tools. Actual usage is persisted.
 Local providers incur zero API charges. Cloud providers require separate explicit
 authorization and spending limits; unknown-cost providers are rejected.
-there is no provider fallback or automatic retry. Full history is kept, but requests
-that exceed context capacity stop explicitly rather than silently dropping history.
+There is no provider fallback or automatic retry. Full history is kept. When a conversation
+outgrows the context, its oldest exchanges are not sent and the reply says how many were left out;
+a single reply that is too large on its own stops explicitly.
 
 ## Test
 
@@ -415,7 +420,7 @@ spending and context approvals; live cloud integration remains unverified. See
 Phase 5A adds general-purpose tools and local operator authentication; see
 [tool setup and security limits](docs/phase5a-tools.md) and
 [Phase 5A verification](docs/phase5a-verification.md) for current evidence and outstanding checks.
-Phase 5B has not started.
+Current work and the roadmap are in [docs/progress.md](docs/progress.md).
 
 Licensed under [Apache-2.0](LICENSE). Arogo is independent of Axiom and has no Axiom
 dependency. Dr. Eggbot's conversational agent creation and selected Pstack engineering

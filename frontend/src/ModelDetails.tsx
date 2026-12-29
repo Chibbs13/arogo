@@ -25,8 +25,8 @@ export function EvidenceNote({ evidence }: { evidence: HistoryRow['run_evidence'
     return <details className={`evidence-note${check.verdict === 'passed' ? ' passed' : ''}`}><summary>{text}</summary>
       <pre>{check.output}</pre></details>;
   }
-  if (evidence.changed_files && !evidence.executed_after_change)
-    return <p className="evidence-note">Changed files were not run or tested in this reply.</p>;
+  if (evidence.changed_workspaces.length)
+    return <p className="evidence-note">Files changed, but no check ran on them. Claims in this reply are not verified.</p>;
   return null;
 }
 

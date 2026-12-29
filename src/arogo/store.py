@@ -15,7 +15,7 @@ from .models import (
     VoicePreference,
 )
 from .money import usd
-from .runs import evidence
+from .runs import VERIFY, decoded, evidence, folder
 from .skills import encode, split_ref
 
 
@@ -509,6 +509,20 @@ class Store:
             ).fetchall()
         return [(r["run_id"], Message.model_validate_json(r["payload"]).content) for r in rows]
 
+    def workspaces_used(self, run_ids: list[str]) -> dict[str, set[str]]:
+        """The workspaces each run's own calls used, by name and by approved folder."""
+        used = {run_id: set() for run_id in run_ids}
+        with self.connect() as db:
+            for receipt in db.execute(
+                "SELECT run_id, call_id, arguments, resources FROM tool_receipts "
+                f"WHERE status='succeeded' AND run_id IN ({','.join('?' * len(run_ids))})",
+                run_ids,
+            ):
+                name = decoded(receipt, "arguments").get("workspace")
+                if name and not receipt["call_id"].startswith(VERIFY):
+                    used[receipt["run_id"]] |= {name, folder(receipt)}
+        return used
+
     def isolated(self, run_id: str) -> bool:
         """A lesson, handoff or review: approved for one provider and one run only."""
         with self.connect() as db:
@@ -790,10 +804,11 @@ class Store:
         return SkillDraft.model_validate_json(row["draft"])
 
     def skill_revisions(self) -> list[dict]:
+        """The newest 200, rejected ones last so that they never crowd out the others."""
         with self.connect() as db:
             rows = db.execute(
-                "SELECT * FROM skill_revisions "
-                "ORDER BY created_at DESC, skill_id, revision DESC LIMIT 200"
+                "SELECT * FROM skill_revisions ORDER BY status='rejected', "
+                "created_at DESC, skill_id, revision DESC LIMIT 200"
             ).fetchall()
         return [dict(row) for row in rows]
 
