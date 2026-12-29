@@ -31,7 +31,8 @@ class Turn:
     complete: bool = False
     usage: Usage | None = None
     request_id: str = "unknown"
-    truncated: bool = False
+    truncated: bool = False  # The program itself says it reached the output limit.
+    cutoff: int | None = None  # The bytes at which Arogo stopped reading, if it did.
     received: int = 0  # Reply bytes seen so far.
     limit: dict = field(default_factory=dict)
 
@@ -198,6 +199,9 @@ class SubscriptionCli:
                     f"{self.service} reports a usage limit; try again later.",
                     429,
                 )
+            # Before the usage check: a reply stopped midway normally has none to report.
+            if turn.cutoff:
+                raise self._cut_off(turn, request)
             if turn.usage is None:
                 raise ArogoError("provider_protocol", f"{self.name} reported no usage.", 502)
             if turn.truncated:
@@ -207,6 +211,17 @@ class SubscriptionCli:
         except ArogoError as exc:
             exc.metered = turn.metered()
             raise
+
+    def _cut_off(self, turn: Turn, request: Request) -> ArogoError:
+        why = (
+            f"Arogo stopped this reply after it passed {turn.cutoff:,} bytes, its safety cutoff "
+            f"for the {request.max_output_tokens:,} output tokens this reply was allowed."
+        )
+        if turn.usage is None:
+            why += f" {self.name} had not reported how many tokens it used."
+        return ArogoError(
+            "output_limit", f"{why} The incomplete reply was discarded and nothing was retried."
+        )
 
     # Limits. A hold is saved so a restart cannot send requests into paid usage again.
 

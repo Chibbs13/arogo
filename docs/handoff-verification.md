@@ -187,4 +187,5 @@ What a check result does and does not show:
 - The operator reads the text for secrets; nothing scans it.
 - Arogo's catalogue lists 20 agents at a time. It finds others by ID, by words in the name, or by paging,
   not by purpose.
+- Arogo does not see the receiver's token, time or step limits when it proposes a task, so a task can be too large for them.
 - One task, one receiver, one approval. No chains, parallel fan-out, teams or schedules.

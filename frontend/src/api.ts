@@ -55,6 +55,7 @@ export interface HistoryRow {
     calls: number; input_tokens: number | null; output_tokens: number | null;
     estimated_input_tokens: number | null; duration_ms: number | null;
     cost_usd: 0 | string; held_usd: 0 | string;
+    unknown_usage: number;  // Requests that were stopped or lost before their usage arrived.
   };
   payload: {
     role: 'user' | 'assistant' | 'tool'; content: string;
@@ -89,7 +90,7 @@ export interface Handoff {
   review_status: 'running' | 'replaced' | 'no_task' | 'declined' | null;  // What asking for changes led to.
   run: {
     run_id: string; status: HistoryRow['run_status']; error_code: string | null; error_message: string | null;
-    evidence: RunEvidence; uncertain: boolean; reply: string; reply_cut: boolean; tokens: number;
+    evidence: RunEvidence; uncertain: boolean; reply: string; reply_cut: boolean; tokens: number; unknown_usage: number;
     check: Verdict | 'none';
   } | null;
 }
@@ -191,7 +192,8 @@ export function errorText(error: unknown): string {
     if (error.code === 'context_limit')
       return 'This reply grew larger than what this agent can read at once. ' +
         'Ask for a smaller step, or start a new conversation from the header.';
-    if (['output_limit', 'step_limit', 'token_limit', 'execution_timeout'].includes(error.code))
+    // output_limit and token_limit messages say what was reached and which setting to raise.
+    if (['step_limit', 'execution_timeout'].includes(error.code))
       return 'The reply reached its execution limit. Try a shorter or simpler request.';
     if (error.code === 'agent_busy') return 'This agent is still working. Please wait for its reply.';
     if (error.code === 'tool_arguments') return 'That request could not be completed. Try rephrasing it.';

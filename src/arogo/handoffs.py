@@ -253,6 +253,7 @@ class Handoffs:
                 "reply": reply[:REPLY_LIMIT],
                 "reply_cut": len(reply) > REPLY_LIMIT,
                 "tokens": run["tokens"],
+                "unknown_usage": run["unknown_usage"],
             }
         return shown | {
             "name": agent["name"],

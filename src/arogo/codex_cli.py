@@ -47,6 +47,9 @@ DIRECT = """
 
 Your tools are the functions described under `exec`. Call them there directly, one call per
 script; no lookup is needed. The host runs the call and gives you the result in the next turn."""
+# Codex has no output limit of its own and reports usage only after a reply, so an overlong one is
+# stopped by size. Text rarely needs this many bytes per token; it is a cutoff, not a count.
+CUTOFF_BYTES = 8
 MAX_REPLIES = 4  # Codex may ask its model again within one step; Arogo bounds that.
 # What Codex keeps visible. Each was tested to have no effect under the settings above; any
 # other name in a new version or model fails the safety check until it is reviewed.
@@ -323,7 +326,8 @@ class CodexCli(SubscriptionCli):
                 ToolCall(id=str(uuid4()), name=params["tool"], arguments=params["arguments"])
             )
             turn.received += len(json.dumps(params["arguments"]).encode())
-            turn.truncated = turn.received > 8 * request.max_output_tokens
+            if turn.received > (cutoff := CUTOFF_BYTES * request.max_output_tokens):
+                turn.cutoff = cutoff
         elif method == "rawResponseItem/completed":
             if params["item"]["type"] in ("custom_tool_call", "function_call"):
                 turn.streaming = True
@@ -335,10 +339,10 @@ class CodexCli(SubscriptionCli):
                     "provider_failed", "Codex kept working without answering; it was stopped.", 502
                 )
         elif method == "item/agentMessage/delta":
-            # Codex has no output limit. Even at 8 bytes per token this reply is over it.
             turn.received += len(params["delta"].encode())
-            if turn.received > 8 * request.max_output_tokens:
-                turn.truncated = True
+            if turn.received > (cutoff := CUTOFF_BYTES * request.max_output_tokens):
+                turn.cutoff = cutoff
+                turn.usage = None  # Any usage so far is from earlier requests, not this reply.
                 return True
         elif method == "thread/tokenUsage/updated":
             total = params["tokenUsage"]["total"]

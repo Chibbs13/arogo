@@ -128,7 +128,9 @@ export default function HandoffCard({ handoff, sendsTo, arogoBusy, pending, erro
         <button className="quiet" disabled={pending} onClick={() => setChanging(true)}>Ask for changes</button>
       </>}
       {run && <button className="quiet" onClick={() => onOpen(handoff.agent_id)}>Open {name}</button>}
-      {ended && <span className="spending">{run.tokens.toLocaleString()} tokens</span>}
+      {ended && <span className="spending">{run.unknown_usage > 0 ?
+        `${run.tokens ? `${run.tokens.toLocaleString()} tokens reported, ` : ''}${run.unknown_usage} request${run.unknown_usage === 1 ? '' : 's'} with unknown usage` :
+        `${run.tokens.toLocaleString()} tokens`}</span>}
     </div>
   </section>;
 }

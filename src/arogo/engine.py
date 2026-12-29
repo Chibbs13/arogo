@@ -338,8 +338,9 @@ class Engine:
                     "This reply's own messages and tool results exceed the context limit.",
                 )
             input_tokens, prompt = self._estimate(agent, run_id, provider, request, ids)
+            budget = limits.max_total_tokens - used_tokens - input_tokens
             remaining = min(
-                limits.max_total_tokens - used_tokens - input_tokens,
+                budget,
                 capabilities.context_tokens - input_tokens,
                 limits.max_output_tokens,
             )
@@ -352,15 +353,31 @@ class Engine:
                     remaining, self.billing.offer(provider_id, selection.model).max_output_tokens
                 )
             request = replace(request, max_output_tokens=remaining)
+            # The setting behind this limit, as the interface names it; otherwise it is the model's.
+            setting = {
+                budget: "Total tokens per reply",
+                limits.max_output_tokens: "Output tokens per model call",
+            }.get(remaining)
+            advice = " Ask for less" + (
+                f", or raise \u201c{setting}\u201d in this agent\u2019s settings."
+                if setting
+                else "."
+            )
             try:
                 # Model request and output validation only: no tool has run in this block.
                 response = await self._complete(
                     agent, run_id, step, provider_id, provider, request, input_tokens, prompt
                 )
                 used_tokens += response.usage.input_tokens + response.usage.output_tokens
+                if response.usage.output_tokens > remaining:
+                    raise ArogoError(
+                        "token_limit",
+                        f"This reply used {response.usage.output_tokens:,} output tokens, over the "
+                        f"{remaining:,} it was allowed. It was discarded and nothing was retried."
+                        + advice,
+                    )
                 if (
                     response.usage.input_tokens > input_tokens
-                    or response.usage.output_tokens > remaining
                     or used_tokens > limits.max_total_tokens
                 ):
                     raise ArogoError(
@@ -368,7 +385,9 @@ class Engine:
                     )
                 if response.finish_reason == "length":
                     raise ArogoError(
-                        "output_limit", "Provider reached its output limit; no complete answer."
+                        "output_limit",
+                        f"The model reached its limit of {remaining:,} output tokens before "
+                        "finishing. The incomplete reply was discarded and nothing was retried.",
                     )
                 if (
                     len(response.content.encode())
@@ -430,6 +449,8 @@ class Engine:
             except ArogoError as exc:
                 if escalated(exc.code):
                     continue
+                if exc.code == "output_limit":
+                    exc.message += advice
                 raise
             if response.finish_reason == "stop":
                 check = agent.verification

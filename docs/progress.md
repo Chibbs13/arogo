@@ -1,6 +1,6 @@
 # Development progress
 
-`main` includes PR #26. Updated 2026-12-29.
+`main` includes PR #27. Updated 2026-12-29.
 
 ## Direction (accepted 2026-12-21)
 
@@ -102,6 +102,8 @@ Decided with it:
 - The control center is a separate future consideration, not part of the overhaul. Keep the main interface simple.
 - A Windows PC that can run the local 9B model is acceptable for initial technical testing.
 - Still deferred from before: direct ChatGPT sign-in.
+- Added 2026-12-29: before any external distribution, sequential delegation and the UI overhaul are finished, and
+  real ChatGPT onboarding and installation on a clean machine are tested.
 - **Arogo is local-first, not local-only** (clarifies milestone 2, not a new milestone). It must launch with no
   inference provider. Onboarding offers local (Ollama), subscription (official programs, within their
   distribution limits) or cloud (the user's own key and an approved spending limit), changeable later. Ollama and
@@ -110,7 +112,8 @@ Decided with it:
   calibration stay frozen. Significant architectural changes for this need approval first.
 
 Milestones 4 and 5 each need an approved contract before code, and reuse the engine, identities,
-workspaces, permissions, verification and receipts; no second orchestration engine. The mockups stay outside
+workspaces, permissions, verification and receipts; no second orchestration engine. Both contracts should consider
+the receiving agents' execution limits (see the pilot findings below). The mockups stay outside
 this repository; the operator has them.
 
 ## Current: milestone 2, portable installation, automatic backups and onboarding
@@ -123,10 +126,30 @@ Plan approved 2026-12-28, as three pull requests, each reviewed before the next 
    identical after the restart, and the final zip passed the local-model and database-copy checks). One zip with
    Python and the interface built in, shared privately with the pilot tester. CI installs and uses it with no
    Ollama, model or provider. Design: "Starting without a provider" in [architecture.md](architecture.md).
-3. **Onboarding** (branch `onboarding`, in review; design: "Onboarding" in [architecture.md](architecture.md)): provider choice and setup inside Arogo; API keys only in Windows Credential Manager, failing
+3. **Onboarding** (PR #27, merged 2026-12-29, `4e2a927`; the real database was identical after the restart; design: "Onboarding" in [architecture.md](architecture.md)): provider choice and setup inside Arogo; API keys only in Windows Credential Manager, failing
    safely without it, never in SQLite, backups, logs, browser storage or files; new agents may use a provider the
    user set up, but send nothing before the user approves it and keep $0 spending; guided WSL setup with
    automatic detection and no administrator rights for Arogo itself; and one confirmation for a folder that keeps both permission checks and records.
+
+## Internal pilot findings
+
+**1. The first live handoff failed with the wrong reason** (2026-12-29; fix on branch `reply-cutoff`, in review).
+Senior Software Engineer, on ChatGPT, was asked for a written plan of about 1,500 words with a limit of 2,048 output
+tokens. Codex was still sending text when Arogo stopped it, and the card said "Codex reported no usage" and
+"Model requests: 0".
+
+- Cause: Codex has no output limit, so Arogo stops a reply by size, at 8 bytes per allowed token. Codex reports usage
+  only after a reply, and the missing usage was checked before the cutoff. The old test had them in the other order.
+- Evidence: the run lasted 67 of 120 seconds; Codex's own log ends in the middle of the reply text, with no error or
+  completion; the same order reproduces the message offline. The size received was not recorded, so the cutoff is
+  a strong inference, not a measurement. The failed run is kept unchanged.
+- Fix: the cutoff is reported as such, with the setting to raise. The request counts as attempted with unknown usage. A
+  finished reply over its limit now also states its measured tokens. Limits and budgets are unchanged, and nothing is retried.
+- Not included: recovering the partial reply.
+
+**For milestones 4 and 5:** Arogo planned that task without seeing the receiver's limits; its catalogue does not list them.
+Planning and delegating should consider the receiving agent's execution limits (output tokens per call, total tokens,
+time, steps and tool calls), so a task is sized to fit, split, or shown to the operator with the limit it is likely to reach.
 
 ## Milestone 1: complete (PR #23, merged 2026-12-28, `192f421`)
 
@@ -147,11 +170,9 @@ not paged; changed tests are recognised by file name; agent search misses names 
 
 ## Exact next actions, in order
 
-1. The operator reviews the onboarding pull request. After it, milestone 3 (the internal technical pilot) needs approval to start.
-   Not verified yet: a real API request with a saved key, and a PC that never had Arogo's tools.
-2. The operator approves Claude for Arogo again under About; its profile gained the handoff tool.
-3. Senior Software Engineer in the real database often times out: its 10-second limit is shorter than its
-   model's load time. The operator can raise it to 120 seconds in that agent's settings.
+1. The operator reviews the reply cutoff pull request. Deploying it needs separate approval.
+2. The sequential delegation contract needs the operator's approval before it is written, including whether one approval covers a whole sequence.
+3. Not verified yet: a real API request with a saved key, and a PC that never had Arogo's tools.
 
 The operator accepted the gaps listed in [providers-verification.md](providers-verification.md)
 on 2026-12-23. PR #11:
@@ -166,7 +187,7 @@ migration 011. All suites were rerun on PR #17: Windows 646 passed, 15 skipped; 
 Environment notes: the normal app on port 8000 runs from `main`
 (`scripts\start-windows.cmd`). The real database has no scoped grants, so the
 stale `execution_run`/`file_create` grants after this branch affect no real agent. The real
-database is at schema 13. Backups: `.local/backup/before-pr26-schema-13/` (current), `.local/backup/before-pr23-schema-13/`,
+database is at schema 13. Backups: `.local/backup/before-pr27-schema-13/` (current), `.local/backup/before-pr26-schema-13/`, `.local/backup/before-pr23-schema-13/`,
 `.local/backup/before-pr22-schema-13/`, `.local/backup/before-lifecycle-schema-12/`,
 `.local/backup/after-pr19-schema-12/`, `.local/backup/before-handoffs-schema-11/`,
 `.local/backup/after-pr17-merge/` and `.local/backup/before-learning-schema-10/`. Develop branches in a separate Git worktree: the running

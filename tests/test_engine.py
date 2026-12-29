@@ -267,6 +267,32 @@ def test_reported_over_budget_usage_is_recorded_then_stops(engine, store):
     assert len(store.run(caught.value.run_id)["provider_calls"]) == 1
 
 
+def test_an_over_limit_reply_says_which_setting_to_raise(engine, store, config):
+    def failed(behavior, **limits):
+        set_limits(store, config, **limits)
+        provider = with_provider(engine, behavior)
+        with pytest.raises(ArogoError) as caught:
+            send(engine)
+        assert len(provider.requests) == 1
+        return caught.value
+
+    def cut(request):
+        return response(request, text="Part", reason="length")
+
+    error = failed(cut, max_output_tokens=64)
+    assert error.code == "output_limit" and "64 output tokens" in error.message
+    assert "discarded" in error.message and "Output tokens per model call" in error.message
+    # The model finished, but over its limit: a measured count, and still refused.
+    error = failed(lambda r: response(r, output_tokens=65), max_output_tokens=64)
+    assert error.code == "token_limit"
+    assert "used 65 output tokens" in error.message and "64" in error.message
+    assert "discarded" in error.message and "Output tokens per model call" in error.message
+    # Here the total is what ran out, so raising the output limit would not help.
+    error = failed(cut, max_output_tokens=8_192, max_total_tokens=8_000)
+    assert "Total tokens per reply" in error.message
+    assert "Output tokens per model call" not in error.message
+
+
 @pytest.mark.parametrize("cost", ["paid", "unknown"])
 def test_paid_and_unknown_cost_never_invoke_provider(engine, cost):
     provider = with_provider(engine, lambda r: response(r))
